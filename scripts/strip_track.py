@@ -370,6 +370,12 @@ def _path_refusal(path: Path, root: Path | None) -> str | None:
         return "symlink -- refused"
     if root is None:
         return None  # a journal from before the root was recorded
+    # Before containment: relative_to() compares text, so "/vault/../song.m4a"
+    # counts as inside "/vault" while the operating system opens a file outside
+    # it. Only a component that IS ".." is traversal; "album..remaster" is a
+    # name (CodeRabbit on #340, third review).
+    if ".." in path.parts:
+        return "parent traversal -- refused"
     try:
         path.relative_to(root)
     except ValueError:

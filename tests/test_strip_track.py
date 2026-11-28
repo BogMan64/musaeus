@@ -758,3 +758,51 @@ def test_scan_does_not_enter_a_symlinked_folder(tmp_path):
     assert names == ["linked-file.m4a", "song.m4a"], f"scan entered a link: {names}"
     assert tally["symlinked folder -- not entered"] == 1
     assert tally["symlink -- refused"] == 1
+
+
+def test_undo_refuses_a_journal_path_that_climbs_out_of_its_root(tmp_path):
+    """relative_to() is lexical, so "root/../outside.m4a" passes containment and
+    the operating system resolves it to a file outside the root. A journal that
+    was edited, or written by something else, could therefore steer a write out
+    of the library it names (CodeRabbit on #340, third review)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    outside = tmp_path / "outside.m4a"
+    _make_m4a(outside, track=5)
+    before = outside.stat().st_mtime_ns
+    journal = tmp_path / "j.jsonl"
+    journal.write_text(
+        json.dumps(
+            {
+                "path": str(root / ".." / "outside.m4a"),
+                "track": "5",
+                "root": str(root),
+                "when": "2026-11-27T00:00:00+00:00",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    counts = st.undo(journal)
+
+    assert counts["restored"] == 0
+    assert counts["parent traversal -- refused"] == 1
+    assert outside.stat().st_mtime_ns == before, "undo wrote outside the recorded root"
+    assert MP4(str(outside)).tags["trkn"] == [(5, 0)], "the outside file was changed"
+
+
+def test_a_folder_named_with_two_dots_is_still_an_ordinary_descendant(tmp_path):
+    """Only a component that IS ".." is traversal; a name merely containing dots
+    is a normal folder and must keep working."""
+    root = tmp_path / "vault"
+    album = root / "album..remaster"
+    album.mkdir(parents=True)
+    song = album / "song.m4a"
+    _make_m4a(song, track=9)
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    assert st.undo(journal)["restored"] == 1
+    assert MP4(str(song)).tags["trkn"] == [(9, 0)]

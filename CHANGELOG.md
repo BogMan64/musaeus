@@ -69,6 +69,10 @@ month, newest first, and name the pull requests. The full record is
   from the root down is checked now, and `scan` walks with
   `followlinks=False`, so an apply run cannot enter a linked folder either. The
   root itself is not checked: where the library lives is the operator's choice.
+  A third review found that `relative_to` compares text, so a journal naming
+  `root/../song.m4a` passed the containment check while the operating system
+  opened a file outside the root; a component that is `..` is refused before
+  containment now, and a folder merely named `album..remaster` still restores.
   MP3 is read and written at its own ID3 version, and `--root` alone is enough
   for a dry run.
 - Album fill reads through an edition label and accepts a single version. A
