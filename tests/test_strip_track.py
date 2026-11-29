@@ -1088,3 +1088,58 @@ def test_the_summary_counts_each_field_separately(tmp_path):
     assert "Track numbers removed: 1" in r.stdout, r.stdout
     assert "Comments removed: 1" in r.stdout, r.stdout
     assert "Disc numbers removed: 0" in r.stdout, r.stdout  # asked for, none found
+
+
+def test_a_flac_with_two_track_values_does_not_crash_the_examination(tmp_path):
+    """`tracknumber` can hold several values. `_display()` did int(value[0]),
+    so ["5/12", "6/12"] raised ValueError and the dry run -- and the apply --
+    died during examination, before a single file was considered
+    (CodeRabbit on #342, second round)."""
+    from mutagen.flac import FLAC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.flac"
+    if not _make_flac(song):
+        pytest.skip("this ffmpeg cannot make a flac")
+    audio = FLAC(str(song))
+    audio["tracknumber"] = ["5/12", "6/12"]
+    audio.save()
+
+    r = _cli(root, tmp_path)  # dry run
+
+    assert r.returncode == 0, f"the examination crashed: {r.stderr[-400:]}"
+    assert "With a track number: 1" in r.stdout, r.stdout
+
+
+def test_undo_keeps_a_flac_with_two_track_values_as_two_values(tmp_path):
+    """`_track_text()` joins a list with "/", so ["5", "12"] came back as the
+    single value "5/12" -- a position and a total that never existed -- and
+    undo reported success because it only checked that the field was there
+    (CodeRabbit on #342, second round)."""
+    from mutagen.flac import FLAC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.flac"
+    if not _make_flac(song):
+        pytest.skip("this ffmpeg cannot make a flac")
+    audio = FLAC(str(song))
+    audio["tracknumber"] = ["5", "12"]
+    audio["discnumber"] = ["1/2", "2/2"]
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--disc", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    audio = FLAC(str(song))
+    assert "tracknumber" not in audio and "discnumber" not in audio
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    assert record["values"]["track"] == ["5", "12"], record["values"]
+    assert record["values"]["disc"] == ["1/2", "2/2"], record["values"]
+
+    assert st.undo(journal)["restored"] == 1
+    audio = FLAC(str(song))
+    assert audio["tracknumber"] == ["5", "12"], audio["tracknumber"]
+    assert audio["discnumber"] == ["1/2", "2/2"], audio["discnumber"]

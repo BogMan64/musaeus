@@ -28,6 +28,13 @@ month, newest first, and name the pull requests. The full record is
   its identity is (lang, desc) -- was never recorded, and undo rebuilt one
   frame with `eng`/`""`; and the batch summary counted files, not fields, so
   a track-only file was reported as a removed comment.
+- Two more from CodeRabbit's second round on #342, both on FLAC files whose
+  `tracknumber` or `discnumber` holds several values: `_display()` read a
+  string list as an integer pair and raised `ValueError`, so the dry run and
+  the apply died during examination; and undo joined `["5", "12"]` into the
+  single value `"5/12"`, inventing a position/total pair, then reported
+  success. A Vorbis field now keeps its list, and a list of strings is shown
+  side by side rather than parsed as numbers.
 - The default batch is **10**, not 20. Grey, 2026-11-28: run 10 until a run is
   clean, then the next 10, then 100, then the rest.
 

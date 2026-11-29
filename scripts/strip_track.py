@@ -282,7 +282,13 @@ def _write_field(tmp: Path, suffix: str, field: str, value: Any) -> bool:
 
         audio = FLAC(str(tmp))
         key = {"track": "tracknumber", "disc": "discnumber", "comment": "comment"}[field]
-        if field == "comment":
+        if field == "comment" or _is_text_list(value):
+            # A Vorbis field keeps its values as a list. `_track_text()` joins a
+            # list with "/", which turned ["5", "12"] into the single value
+            # "5/12" -- a position and a total that never existed -- and undo
+            # called that a success (CodeRabbit on #342). Scalars from an older
+            # journal still write as one value, and an MP4-shaped integer pair
+            # still becomes "5/12" text.
             audio[key] = [str(x) for x in value] if isinstance(value, list) else str(value)
         else:
             audio[key] = _track_text(value)
@@ -337,11 +343,20 @@ def _frame_spec(text: list[str]) -> dict[str, Any]:
 
 
 def _display(value: Any) -> str:
-    """The value as one readable number, for the journal's "track" field."""
+    """The value as one readable string, for the journal and the examination.
+
+    An MP4 track or disc is a pair of INTEGERS, [(7, 12)], and its display is
+    "7/12". A FLAC or Vorbis field is a list of STRINGS, which are separate
+    values -- ["5/12", "6/12"] is two of them, not a pair -- so they are shown
+    side by side. Reading a string list as an integer pair is what crashed the
+    examination on a FLAC with two tracknumber values (CodeRabbit on #342).
+    """
     if isinstance(value, (list, tuple)):
-        position = int(value[0])
-        total = int(value[1]) if len(value) > 1 and value[1] else 0
-        return f"{position}/{total}" if total else str(position)
+        if value and all(isinstance(x, int) and not isinstance(x, bool) for x in value):
+            position = int(value[0])
+            total = int(value[1]) if len(value) > 1 and value[1] else 0
+            return f"{position}/{total}" if total else str(position)
+        return ", ".join(str(x) for x in value)
     return str(value)
 
 
@@ -485,6 +500,11 @@ def _m4a_track_pair(value: Any) -> tuple[int, int]:
         return position, total
     position, _, total = str(value).partition("/")
     return int(position), int(total) if total.isdigit() else 0
+
+
+def _is_text_list(value: Any) -> bool:
+    """True for a list of strings -- several Vorbis values, not a number pair."""
+    return isinstance(value, list) and bool(value) and all(isinstance(x, str) for x in value)
 
 
 def _track_text(value: Any) -> str:
