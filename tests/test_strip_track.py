@@ -955,3 +955,25 @@ def test_a_flac_loses_and_regains_its_disc_and_comment(tmp_path):
     assert audio["discnumber"] == ["1/2"]
     assert audio["comment"] == ["Car.Library"]
     assert audio["tracknumber"] == ["5"]
+
+
+def test_a_dry_run_counts_every_field_it_was_asked_about(tmp_path):
+    """The dry run printed only the track count even with --disc --comment:
+    main() called _examine() without the fields, so the operator would have
+    been told about 1,402 files when 2,229 comments were also about to go.
+    Found by running the dry run on the real ARCHIVE, not by the tests."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=5)
+    audio = MP4(str(song))
+    audio.tags["disk"] = [(1, 2)]
+    audio.tags["\xa9cmt"] = ["TId"]
+    audio.save()
+
+    r = _cli(root, tmp_path, "--disc", "--comment")
+
+    assert r.returncode == 0, r.stderr[-400:]
+    assert "With a track number: 1" in r.stdout
+    assert "With a disc number: 1" in r.stdout, r.stdout
+    assert "With a comment: 1" in r.stdout, r.stdout

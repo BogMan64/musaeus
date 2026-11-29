@@ -651,7 +651,10 @@ def main() -> int:
             return _apply(root, args, cfg)
 
     files, tally = scan(root, args.limit)
-    _examine(root, files, tally)
+    # The fields, not the default: a dry run that says "1,402 files" while
+    # 2,229 comments are also in scope under-reports what is about to go
+    # (found by running the new dry run on the real ARCHIVE, 2026-11-29).
+    _examine(root, files, tally, _fields_from_args(args))
     print("\nDRY RUN -- nothing written. Add --apply to remove them.")
     return 0
 
