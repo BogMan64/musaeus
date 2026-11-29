@@ -21,6 +21,13 @@ month, newest first, and name the pull requests. The full record is
   a comment, in three values only -- `TId` 1,240, `Dee` 988, `Car.Library` 1.
   They are old process markers. The journal now records the whole value for
   every field, so an MP4 disc total and a comment come back on `--undo`.
+- Three defects from the CodeRabbit review of #342, all found by tests that
+  fail on the pre-fix code: an MP4 `©cmt` or FLAC comment with more than one
+  value was journaled as its first value only, so undo silently dropped the
+  rest; an MP3's second `COMM` frame -- a comment in its own right, because
+  its identity is (lang, desc) -- was never recorded, and undo rebuilt one
+  frame with `eng`/`""`; and the batch summary counted files, not fields, so
+  a track-only file was reported as a removed comment.
 - The default batch is **10**, not 20. Grey, 2026-11-28: run 10 until a run is
   clean, then the next 10, then 100, then the rest.
 

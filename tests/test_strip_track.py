@@ -977,3 +977,114 @@ def test_a_dry_run_counts_every_field_it_was_asked_about(tmp_path):
     assert "With a track number: 1" in r.stdout
     assert "With a disc number: 1" in r.stdout, r.stdout
     assert "With a comment: 1" in r.stdout, r.stdout
+
+
+def test_an_mp4_keeps_every_comment_value(tmp_path):
+    """CodeRabbit on #342: `\xa9cmt` can hold more than one string, and the
+    reader returned only the first. Removal deletes the whole tag, so undo put
+    back one value and the others were gone for good. Measured on the real
+    ARCHIVE there are no multi-value comments today -- but the script takes any
+    --root, and a journal has to record what the run destroys."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=5)
+    audio = MP4(str(song))
+    audio.tags["\xa9cmt"] = ["TId", "second value"]
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    assert "\xa9cmt" not in MP4(str(song)).tags
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    assert record["values"]["comment"] == ["TId", "second value"], record["values"]
+
+    assert st.undo(journal)["restored"] == 1
+    assert MP4(str(song)).tags["\xa9cmt"] == ["TId", "second value"]
+
+
+def test_a_flac_keeps_every_comment_value(tmp_path):
+    """The Vorbis field is a list too, and the same loss applied."""
+    from mutagen.flac import FLAC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.flac"
+    if not _make_flac(song):
+        pytest.skip("this ffmpeg cannot make a flac")
+    audio = FLAC(str(song))
+    audio["comment"] = ["Dee", "second value"]
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    assert "comment" not in FLAC(str(song))
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    assert record["values"]["comment"] == ["Dee", "second value"], record["values"]
+
+    assert st.undo(journal)["restored"] == 1
+    assert FLAC(str(song))["comment"] == ["Dee", "second value"]
+
+
+def test_an_mp3_keeps_every_comment_frame(tmp_path):
+    """A COMM frame's identity is (lang, desc): two frames are two comments.
+    The reader kept the first frame's first text, `_remove_field` deleted every
+    frame, and undo built one frame with lang="eng", desc="" -- so the second
+    comment and both identities were lost (CodeRabbit on #342)."""
+    from mutagen.id3 import COMM, ID3
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.mp3"
+    if not _make_mp3(song):
+        pytest.skip("this ffmpeg cannot make an mp3")
+    major = _id3_major(song)
+    tag = ID3(str(song), translate=False, v2_version=major)
+    tag.add(COMM(encoding=3, lang="eng", desc="", text=["Dee"]))
+    tag.add(COMM(encoding=1, lang="nld", desc="notes", text=["tweede"]))
+    tag.save(v2_version=major)
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    assert not ID3(str(song), translate=False, v2_version=major).getall("COMM")
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    frames = record["values"]["comment"]
+    assert len(frames) == 2, f"only {len(frames)} of 2 frames journaled: {frames}"
+    assert {f["desc"] for f in frames} == {"", "notes"}
+    assert {f["lang"] for f in frames} == {"eng", "nld"}
+
+    assert st.undo(journal)["restored"] == 1
+    back = ID3(str(song), translate=False, v2_version=major).getall("COMM")
+    assert len(back) == 2, f"undo restored {len(back)} of 2 frames"
+    assert {(f.lang, f.desc, tuple(f.text)) for f in back} == {
+        ("eng", "", ("Dee",)),
+        ("nld", "notes", ("tweede",)),
+    }
+
+
+def test_the_summary_counts_each_field_separately(tmp_path):
+    """`changed` counts files. With one track-only file and one comment-only
+    file, --comment reported "Comments removed: 2" when it removed one
+    (CodeRabbit on #342). The batch limit stays file-based."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    _make_m4a(root / "a.m4a", track=3)
+    _make_m4a(root / "b.m4a", track=None)
+    audio = MP4(str(root / "b.m4a"))
+    audio.tags["\xa9cmt"] = ["Dee"]
+    audio.save()
+
+    r = _cli(
+        root, tmp_path, "--apply", "--disc", "--comment", "--journal", str(tmp_path / "j.jsonl")
+    )
+
+    assert r.returncode == 0, r.stderr[-400:]
+    assert "Track numbers removed: 1" in r.stdout, r.stdout
+    assert "Comments removed: 1" in r.stdout, r.stdout
+    assert "Disc numbers removed: 0" in r.stdout, r.stdout  # asked for, none found

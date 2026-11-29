@@ -158,8 +158,11 @@ def read_field(path: Path, field: str) -> Any:
         if suffix in (".m4a", ".mp4", ".alac"):
             tags = _m4a(path).tags or {}
             if field == "comment":
-                v = tags.get("\xa9cmt")
-                return str(v[0]) if v else None
+                # `\xa9cmt` is a LIST of strings. The first reader returned only
+                # v[0]; removal deletes the whole tag, so every other value was
+                # lost on undo (CodeRabbit on #342). One value still reads as a
+                # bare string, so a single-value journal looks the same as before.
+                return _one_or_many([str(x) for x in tags.get("\xa9cmt") or []])
             pair = tags.get("trkn" if field == "track" else "disk")
             if not pair or not pair[0]:
                 return None
@@ -170,15 +173,27 @@ def read_field(path: Path, field: str) -> Any:
 
             key = {"track": "tracknumber", "disc": "discnumber", "comment": "comment"}[field]
             v = FLAC(str(path)).get(key, [])
-            return str(v[0]) if v else None
+            # A Vorbis field is a list as well, with the same loss as `\xa9cmt`.
+            return _one_or_many([str(x) for x in v])
         if suffix == ".mp3":
             if field == "comment":
                 audio, _ = _mp3(path)
                 frames = audio.getall("COMM")
                 if not frames:
                     return None
-                texts = getattr(frames[0], "text", [])
-                return str(texts[0]) if texts else None
+                # A COMM frame's identity is (lang, desc), so two frames are two
+                # comments. Recording the first frame's first text and then
+                # delall("COMM") destroyed the rest and both identities
+                # (CodeRabbit on #342). Always a list, even for one frame.
+                return [
+                    {
+                        "text": [str(t) for t in getattr(f, "text", [])],
+                        "lang": getattr(f, "lang", None) or "eng",
+                        "desc": getattr(f, "desc", None) or "",
+                        "encoding": int(getattr(f, "encoding", 3)),
+                    }
+                    for f in frames
+                ]
             from mutagen.easyid3 import EasyID3  # type: ignore[import-untyped]
 
             key = {"track": "tracknumber", "disc": "discnumber"}[field]
@@ -187,6 +202,17 @@ def read_field(path: Path, field: str) -> Any:
     except Exception as exc:
         raise Unreadable(f"{path.name}: {exc}") from exc
     return None
+
+
+def _one_or_many(values: list[str]) -> Any:
+    """A bare string for one value, the list for several -- or None for none.
+
+    The journal of a single-value tag stays a plain string, so records written
+    before 2026-11-29 and readers that expect a scalar still work.
+    """
+    if not values:
+        return None
+    return values[0] if len(values) == 1 else values
 
 
 def read_track_value(path: Path) -> Any:
@@ -244,7 +270,10 @@ def _write_field(tmp: Path, suffix: str, field: str, value: Any) -> bool:
         if audio.tags is None:
             return False
         if field == "comment":
-            audio.tags["\xa9cmt"] = [str(value)]
+            # Scalars (an older journal) and lists both restore in full.
+            audio.tags["\xa9cmt"] = (
+                [str(x) for x in value] if isinstance(value, list) else [str(value)]
+            )
         else:
             audio.tags["trkn" if field == "track" else "disk"] = [_m4a_track_pair(value)]
         audio.save()
@@ -253,7 +282,10 @@ def _write_field(tmp: Path, suffix: str, field: str, value: Any) -> bool:
 
         audio = FLAC(str(tmp))
         key = {"track": "tracknumber", "disc": "discnumber", "comment": "comment"}[field]
-        audio[key] = str(value) if field == "comment" else _track_text(value)
+        if field == "comment":
+            audio[key] = [str(x) for x in value] if isinstance(value, list) else str(value)
+        else:
+            audio[key] = _track_text(value)
         audio.save()
     elif suffix == ".mp3":
         if field == "comment":
@@ -261,7 +293,15 @@ def _write_field(tmp: Path, suffix: str, field: str, value: Any) -> bool:
 
             audio, version = _mp3(tmp)
             audio.delall("COMM")
-            audio.add(COMM(encoding=3, lang="eng", desc="", text=[str(value)]))
+            for spec in _comment_frames(value):
+                audio.add(
+                    COMM(
+                        encoding=int(spec["encoding"]),
+                        lang=spec["lang"],
+                        desc=spec["desc"],
+                        text=list(spec["text"]),
+                    )
+                )
             audio.save(v2_version=version)
         else:
             from mutagen.id3 import TPOS, TRCK
@@ -274,6 +314,26 @@ def _write_field(tmp: Path, suffix: str, field: str, value: Any) -> bool:
     else:
         return False
     return True
+
+
+def _comment_frames(value: Any) -> list[dict[str, Any]]:
+    """A journal comment value as COMM-frame specs, for every shape it can take.
+
+    Current records are a list of frames. An older record is one string, or a
+    list of strings from the MP4/FLAC shapes; both become one frame each, with
+    the identity such a record always implied.
+    """
+    if isinstance(value, str):
+        return [_frame_spec([value])]
+    if isinstance(value, list) and all(isinstance(x, str) for x in value):
+        return [_frame_spec([str(x)]) for x in value]
+    if isinstance(value, list):
+        return [dict(x) if isinstance(x, dict) else _frame_spec([str(x)]) for x in value]
+    return [_frame_spec([str(value)])]
+
+
+def _frame_spec(text: list[str]) -> dict[str, Any]:
+    return {"text": text, "lang": "eng", "desc": "", "encoding": 3}
 
 
 def _display(value: Any) -> str:
@@ -766,6 +826,10 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
 
     changed = 0
     not_removed = 0
+    # Per field, not per file: `changed` counts files, and a file with a track
+    # number and no comment counted as a comment removal in every field's line
+    # (CodeRabbit on #342).
+    removed: Counter = Counter()
     with fh:
         for path, values in numbered:
             if changed >= args.max_strip:
@@ -776,6 +840,8 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
                 journal_values(fh, path, values, root)
                 if strip_one(path, apply=True, fields=fields):
                     changed += 1
+                    for found_field in values:
+                        removed[found_field] += 1
                     print(f"  removed {changed:>4}  {path.relative_to(root)}")
                 else:
                     not_removed += 1
@@ -784,10 +850,10 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
                 print(f"  Journal: {journal_path}  (--undo puts them back)", file=sys.stderr)
                 return 1
 
-    print(f"\nTrack numbers removed: {changed:,}")
+    print(f"\nTrack numbers removed: {removed['track']:,}")
     for extra in ("disc", "comment"):
         if extra in fields:
-            print(f"{_LABEL[extra].capitalize()}s removed: {changed:,}")
+            print(f"{_LABEL[extra].capitalize()}s removed: {removed[extra]:,}")
     if not_removed:
         print(f"Not removed: {not_removed:,}  (the write was refused; the file is as it was)")
     left = len(numbered) - changed
