@@ -23,16 +23,24 @@ change, and this script removes the ones already there.
 
 What is stripped
 ----------------
-The track number only: `trkn` on MP4, `tracknumber` on FLAC and MP3.
+The track number always: `trkn` on MP4, `tracknumber` on FLAC and MP3.
 
-NOT stripped:
-  - the disc number (`disk`). Nine files carry one, and it is the only thing
-    that records disc order in a multi-disc set.
-  - the track TOTAL (`trkn`'s second value, `tracktotal`). It is part of the
-    same tag on MP4, so it goes with it; on FLAC and MP3 the separate total
-    tag is left alone.
-  - comments. The doctor check added 2026-11-26 found 5,091 edition copies
-    that had lost a comment their master still has -- they are not junk here.
+Two more tags only when asked: `--disc` removes the disc number (`disk`,
+`discnumber`, `TPOS`) and `--comment` removes the comment (`\xa9cmt`,
+`comment`, `COMM`). Both are off by default, so nothing is removed that was
+not asked for.
+
+Grey, 2026-11-28, on the disc numbers and the comments: "Remove all please,
+unless musaeus needs them for something it does, I have no use for them."
+Nothing in MUSAEUS reads either: grepped across the package, no stage, check
+or export touches `disk` or the MP4 comment tag. Measured over the ARCHIVE,
+read-only, all 7,975 files: 9 carry a disc number (7 x disc 1, 2 x disc 2,
+scattered single files -- no album is a complete set) and 2,229 carry a
+comment, in exactly three values: `TId` 1,240, `Dee` 988, `Car.Library` 1.
+They are old process markers, not provenance.
+
+The track TOTAL (`trkn`'s or `disk`'s second value) goes with its own tag: it
+is part of the same frame, and undo records the whole value, so it comes back.
 
 Safety
 ------
@@ -53,14 +61,17 @@ Safety
   - `--apply` and `--undo` take the masters lock. A dry run never does.
   - An MP3 is read and written at its own ID3 version, so removing the track
     number cannot drop a frame only v2.3 defines.
-  - The batch size defaults to 20 (`--max-strip`). Grey, 2026-11-27: batches
-    of 20 until one is clean, then 100.
+  - The batch size defaults to 10 (`--max-strip`). Grey, 2026-11-28: run 10;
+    if the run reports an error, fix it and run the same 10 again until a run
+    is clean; then the next 10; when 10 is clean repeatedly, move to 100 until
+    clean, then the rest.
 
 Usage:
     python3 scripts/strip_track.py                      # dry run, whole ARCHIVE
     python3 scripts/strip_track.py --limit 20           # dry run, 20 files
     python3 scripts/strip_track.py --apply --limit 20
-    python3 scripts/strip_track.py --apply             # 20 files; this is the batch
+    python3 scripts/strip_track.py --apply             # 10 files; this is the batch
+    python3 scripts/strip_track.py --apply --disc --comment
     python3 scripts/strip_track.py --apply --max-strip 100
     python3 scripts/strip_track.py --undo JOURNAL.jsonl
 """
@@ -132,27 +143,46 @@ def _m4a(path: Path) -> Any:
     return MP4(str(path))
 
 
-def read_track(path: Path) -> str | None:
-    """The file's track number as a plain string, or None when it has none.
+def read_field(path: Path, field: str) -> Any:
+    """The whole tag for *field* -- "track", "disc" or "comment" -- or None.
 
-    Raises Unreadable when the tags cannot be read. The two answers are kept
-    apart on purpose: "no number" means the file is already as it should be,
-    and a corrupt file is not that.
+    One reader for every format and every field, so the value a strip removes
+    and the value undo writes back can never be read two different ways.
+
+    Raises Unreadable when the tags cannot be read at all: "no disc number" and
+    "this file is corrupt" are different answers, and a run that confuses them
+    reports a library it never read.
     """
     suffix = path.suffix.lower()
     try:
         if suffix in (".m4a", ".mp4", ".alac"):
-            trkn = (_m4a(path).tags or {}).get("trkn")
-            return str(trkn[0][0]) if trkn and trkn[0] else None
+            tags = _m4a(path).tags or {}
+            if field == "comment":
+                v = tags.get("\xa9cmt")
+                return str(v[0]) if v else None
+            pair = tags.get("trkn" if field == "track" else "disk")
+            if not pair or not pair[0]:
+                return None
+            first = pair[0]
+            return [int(x) for x in first] if len(first) > 1 else [int(first[0])]
         if suffix == ".flac":
             from mutagen.flac import FLAC  # type: ignore[import-untyped]
 
-            v = FLAC(str(path)).get("tracknumber", [])
+            key = {"track": "tracknumber", "disc": "discnumber", "comment": "comment"}[field]
+            v = FLAC(str(path)).get(key, [])
             return str(v[0]) if v else None
         if suffix == ".mp3":
+            if field == "comment":
+                audio, _ = _mp3(path)
+                frames = audio.getall("COMM")
+                if not frames:
+                    return None
+                texts = getattr(frames[0], "text", [])
+                return str(texts[0]) if texts else None
             from mutagen.easyid3 import EasyID3  # type: ignore[import-untyped]
 
-            v = EasyID3(str(path)).get("tracknumber", [])
+            key = {"track": "tracknumber", "disc": "discnumber"}[field]
+            v = EasyID3(str(path)).get(key, [])
             return str(v[0]) if v else None
     except Exception as exc:
         raise Unreadable(f"{path.name}: {exc}") from exc
@@ -171,27 +201,79 @@ def read_track_value(path: Path) -> Any:
     JSON-safe: a list for MP4, a string for FLAC and MP3 (which keep the total
     in the same tag as text, "7/12").
     """
-    suffix = path.suffix.lower()
-    try:
-        if suffix in (".m4a", ".mp4", ".alac"):
-            trkn = (_m4a(path).tags or {}).get("trkn")
-            if not trkn or not trkn[0]:
-                return None
-            pair = trkn[0]
-            return [int(v) for v in pair] if len(pair) > 1 else [int(pair[0])]
-        if suffix == ".flac":
-            from mutagen.flac import FLAC  # type: ignore[import-untyped]
+    return read_field(path, "track")
 
-            v = FLAC(str(path)).get("tracknumber", [])
-            return str(v[0]) if v else None
-        if suffix == ".mp3":
-            from mutagen.easyid3 import EasyID3  # type: ignore[import-untyped]
 
-            v = EasyID3(str(path)).get("tracknumber", [])
-            return str(v[0]) if v else None
-    except Exception as exc:
-        raise Unreadable(f"{path.name}: {exc}") from exc
-    return None
+def read_track(path: Path) -> str | None:
+    """The file's track number as a plain string, or None when it has none."""
+    value = read_field(path, "track")
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        return str(value[0])
+    return str(value).split("/")[0]
+
+
+def _remove_field(tmp: Path, suffix: str, field: str) -> bool:
+    """Remove one tag from the copy beside the file. False if the format cannot."""
+    if suffix in (".m4a", ".mp4", ".alac"):
+        audio = _m4a(tmp)
+        if audio.tags is None:
+            return False
+        audio.tags.pop({"track": "trkn", "disc": "disk", "comment": "\xa9cmt"}[field], None)
+        audio.save()
+    elif suffix == ".flac":
+        from mutagen.flac import FLAC  # type: ignore[import-untyped]
+
+        audio = FLAC(str(tmp))
+        audio.pop({"track": "tracknumber", "disc": "discnumber", "comment": "comment"}[field], None)
+        audio.save()
+    elif suffix == ".mp3":
+        audio, version = _mp3(tmp)
+        audio.delall({"track": "TRCK", "disc": "TPOS", "comment": "COMM"}[field])
+        audio.save(v2_version=version)
+    else:
+        return False
+    return True
+
+
+def _write_field(tmp: Path, suffix: str, field: str, value: Any) -> bool:
+    """Put one tag back on the copy. False if the format cannot."""
+    if suffix in (".m4a", ".mp4", ".alac"):
+        audio = _m4a(tmp)
+        if audio.tags is None:
+            return False
+        if field == "comment":
+            audio.tags["\xa9cmt"] = [str(value)]
+        else:
+            audio.tags["trkn" if field == "track" else "disk"] = [_m4a_track_pair(value)]
+        audio.save()
+    elif suffix == ".flac":
+        from mutagen.flac import FLAC  # type: ignore[import-untyped]
+
+        audio = FLAC(str(tmp))
+        key = {"track": "tracknumber", "disc": "discnumber", "comment": "comment"}[field]
+        audio[key] = str(value) if field == "comment" else _track_text(value)
+        audio.save()
+    elif suffix == ".mp3":
+        if field == "comment":
+            from mutagen.id3 import COMM
+
+            audio, version = _mp3(tmp)
+            audio.delall("COMM")
+            audio.add(COMM(encoding=3, lang="eng", desc="", text=[str(value)]))
+            audio.save(v2_version=version)
+        else:
+            from mutagen.id3 import TPOS, TRCK
+
+            audio, version = _mp3(tmp)
+            frame_id = "TRCK" if field == "track" else "TPOS"
+            audio.delall(frame_id)
+            audio.add((TRCK if field == "track" else TPOS)(encoding=3, text=[_track_text(value)]))
+            audio.save(v2_version=version)
+    else:
+        return False
+    return True
 
 
 def _display(value: Any) -> str:
@@ -224,17 +306,22 @@ def read_title(path: Path) -> str | None:
     return None
 
 
-def strip_one(path: Path, *, apply: bool) -> bool:
-    """Remove the track number from *path*. True when it changed the file.
+def strip_one(path: Path, *, apply: bool, fields: tuple[str, ...] = ("track",)) -> bool:
+    """Remove the requested tags from *path*. True when it changed the file.
 
     The write goes beside the file and replaces it only if the copy still
     reads: a master is never edited in place (review of slice A, findings
-    4-6). The title is read before and after -- if it moved, something wrote
-    more than was asked for and the copy is refused.
+    4-6). Every removed tag is read again afterwards, and the title is read
+    before and after -- if it moved, something wrote more than was asked for
+    and the copy is refused.
     """
     suffix = path.suffix.lower()
-    before = read_track(path)
-    if not before:
+    values: dict[str, Any] = {}
+    for field in fields:
+        found = read_field(path, field)
+        if found is not None and found != "":
+            values[field] = found
+    if not values:
         return False
     if not apply:
         return True
@@ -244,32 +331,14 @@ def strip_one(path: Path, *, apply: bool) -> bool:
     title_before = read_title(path)
 
     def write(tmp: Path) -> bool:
-        if suffix in (".m4a", ".mp4", ".alac"):
-            audio = _m4a(tmp)
-            if audio.tags is None:
-                return False
-            audio.tags.pop("trkn", None)
-            audio.save()
-        elif suffix == ".flac":
-            from mutagen.flac import FLAC  # type: ignore[import-untyped]
+        return all(_remove_field(tmp, suffix, field) for field in values)
 
-            audio = FLAC(str(tmp))
-            audio.pop("tracknumber", None)
-            audio.save()
-        elif suffix == ".mp3":
-            audio, version = _mp3(tmp)
-            audio.delall("TRCK")
-            audio.save(v2_version=version)
-        else:
-            return False
-        return True
-
-    wrote = write_beside(path, write, failed=False)
-    if not wrote:
+    if not write_beside(path, write, failed=False):
         return False
 
-    if read_track(path) is not None:
-        raise AssertionError(f"{path.name}: the track number is still there after the write")
+    for field in values:
+        if read_field(path, field) is not None:
+            raise AssertionError(f"{path.name}: the {field} tag is still there after the write")
     if read_title(path) != title_before:
         raise AssertionError(
             f"{path.name}: the title changed ({title_before!r} -> {read_title(path)!r})"
@@ -320,25 +389,31 @@ def _sync(fh: Any) -> None:
 
 
 def journal(fh: Any, path: Path, value: Any, root: Path | None = None) -> None:
+    """A track-only record. Kept so an older caller and an older journal work."""
+    journal_values(fh, path, {"track": value}, root)
+
+
+def journal_values(fh: Any, path: Path, values: dict[str, Any], root: Path | None = None) -> None:
     """Durable before the file is touched, so --undo can put it back.
 
-    "track" is the readable number; "value" is the whole tag, because an MP4
-    track is a position AND a total and a scalar cannot restore the second.
-    "root" is what the run was made against, so undo knows where its own tree
-    ends. Older journals have neither, and undo still reads them.
+    "values" is the whole tag for every field removed -- an MP4 track or disc
+    is a position AND a total, and a scalar cannot restore the second. The
+    track fields are also written at the top level ("track", "value"), because
+    that is the shape every journal written before 2026-11-29 has, and undo
+    still reads those. "root" is what the run was made against, so undo knows
+    where its own tree ends.
     """
-    fh.write(
-        json.dumps(
-            {
-                "path": str(_absolute(path)),
-                "track": _display(value),
-                "value": value,
-                "root": str(root) if root is not None else None,
-                "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            }
-        )
-        + "\n"
-    )
+    record: dict[str, Any] = {
+        "path": str(_absolute(path)),
+        "root": str(root) if root is not None else None,
+        "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "fields": sorted(values),
+        "values": values,
+    }
+    if "track" in values:
+        record["track"] = _display(values["track"])
+        record["value"] = values["track"]
+    fh.write(json.dumps(record) + "\n")
     _sync(fh)
 
 
@@ -389,7 +464,7 @@ def _path_refusal(path: Path, root: Path | None) -> str | None:
 
 
 def undo(journal_path: Path) -> Counter:
-    """Put the recorded track numbers back."""
+    """Put the recorded tags back."""
     from musaeus.safe_save import write_beside
 
     counts: Counter = Counter()
@@ -409,45 +484,27 @@ def undo(journal_path: Path) -> Counter:
             # whole undo (CodeRabbit on #340).
             counts["missing"] += 1
             continue
-        # "value" is the whole tag; "track" alone is a journal from before it
-        # was recorded, and still restores.
-        value = rec.get("value", rec["track"])
+        # "values" is every tag the run removed. A journal written before
+        # 2026-11-29 has "value" (the whole track tag) or "track" (a scalar),
+        # and still restores.
+        values = rec.get("values")
+        if not isinstance(values, dict):
+            values = {"track": rec.get("value", rec.get("track"))}
 
         suffix = path.suffix.lower()  # NOT tmp's: the copy is "<name>.tagging"
 
-        def write(tmp: Path, value: Any = value, suffix: str = suffix) -> bool:
-            if suffix in (".m4a", ".mp4", ".alac"):
-                audio = _m4a(tmp)
-                if audio.tags is None:
-                    return False
-                audio.tags["trkn"] = [_m4a_track_pair(value)]
-                audio.save()
-            elif suffix == ".flac":
-                from mutagen.flac import FLAC  # type: ignore[import-untyped]
-
-                audio = FLAC(str(tmp))
-                audio["tracknumber"] = _track_text(value)
-                audio.save()
-            elif suffix == ".mp3":
-                from mutagen.id3 import TRCK
-
-                audio, version = _mp3(tmp)
-                audio.delall("TRCK")
-                audio.add(TRCK(encoding=3, text=[_track_text(value)]))
-                audio.save(v2_version=version)
-            else:
-                return False
-            return True
+        def write(tmp: Path, values: dict[str, Any] = values, suffix: str = suffix) -> bool:
+            return all(_write_field(tmp, suffix, f, v) for f, v in values.items())
 
         if not write_beside(path, write, failed=False):
             counts["failed"] += 1
             continue
         try:
-            restored = read_track(path)
+            missing = [f for f in values if read_field(path, f) is None]
         except Unreadable:
             counts["failed"] += 1  # wrote it, and cannot prove it: say so
             continue
-        if restored is None:
+        if missing:
             counts["failed"] += 1  # wrote it, and it is not there: say so
         else:
             counts["restored"] += 1
@@ -532,10 +589,20 @@ def main() -> int:
     ap.add_argument(
         "--max-strip",
         type=_at_least_one,
-        default=20,
+        default=10,
         metavar="N",
-        help="stop after removing N track numbers (a batch, 20 by default); "
+        help="stop after changing N files (a batch, 10 by default); "
         "the next run carries on where this one stopped",
+    )
+    ap.add_argument(
+        "--disc",
+        action="store_true",
+        help="also remove the disc number (off by default)",
+    )
+    ap.add_argument(
+        "--comment",
+        action="store_true",
+        help="also remove the comment (off by default)",
     )
     ap.add_argument("--journal", type=Path, help="where to record the numbers removed")
     ap.add_argument("--undo", type=Path, metavar="JOURNAL", help="put recorded numbers back")
@@ -589,40 +656,60 @@ def main() -> int:
     return 0
 
 
+def _fields_from_args(args: argparse.Namespace) -> tuple[str, ...]:
+    """The tags this run was asked to remove. Track is always one of them."""
+    fields = ["track"]
+    if getattr(args, "disc", False):
+        fields.append("disc")
+    if getattr(args, "comment", False):
+        fields.append("comment")
+    return tuple(fields)
+
+
+_LABEL = {"track": "track number", "disc": "disc number", "comment": "comment"}
+
+
 def _examine(
-    root: Path, files: list[Path], tally: Counter
-) -> tuple[list[tuple[Path, Any]], list[tuple[Path, str]]]:
+    root: Path, files: list[Path], tally: Counter, fields: tuple[str, ...] = ("track",)
+) -> tuple[list[tuple[Path, dict[str, Any]]], list[tuple[Path, str]]]:
     """Print what was found, and what could not be read at all."""
     print(f"Root: {root}")
     print(f"Audio files: {len(files):,}")
     for k, v in tally.most_common():
         print(f"  {v:6d}  {k}")
 
-    numbered: list[tuple[Path, Any]] = []
+    found: list[tuple[Path, dict[str, Any]]] = []
     unreadable: list[tuple[Path, str]] = []
+    per_field: Counter = Counter()
     for p in files:
         try:
-            t = read_track_value(p)  # the whole tag: undo needs all of it
+            values = {f: read_field(p, f) for f in fields}
         except Unreadable as exc:
             unreadable.append((p, str(exc)))
             continue
-        if t:
-            numbered.append((p, t))
-    print(f"With a track number: {len(numbered):,}")
+        values = {f: v for f, v in values.items() if v is not None and v != ""}
+        for f in values:
+            per_field[f] += 1
+        if values:
+            found.append((p, values))
+    print(f"Files carrying at least one of these: {len(found):,}")
+    for field in fields:
+        print(f"With a {_LABEL[field]}: {per_field[field]:,}")
     if unreadable:
         print(f"Unreadable: {len(unreadable):,}  (NOT examined; nothing was assumed)")
         for path, why in unreadable[:10]:
             print(f"  {path.relative_to(root)}: {why}")
         if len(unreadable) > 10:
             print(f"  ... and {len(unreadable) - 10:,} more")
-    if numbered:
-        for path, value in numbered[:10]:
-            print(f"  {_display(value):>4}  {path.relative_to(root)}")
-        if len(numbered) > 10:
-            print(f"  ... and {len(numbered) - 10:,} more")
+    if found:
+        for path, values in found[:10]:
+            shown = _display(values["track"]) if "track" in values else ", ".join(sorted(values))
+            print(f"  {shown:>4}  {path.relative_to(root)}")
+        if len(found) > 10:
+            print(f"  ... and {len(found) - 10:,} more")
     else:
         print("\nNothing to do.")
-    return numbered, unreadable
+    return found, unreadable
 
 
 def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
@@ -646,8 +733,9 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
         )
         return 2
 
+    fields = _fields_from_args(args)
     files, tally = scan(root, args.limit)
-    numbered, _ = _examine(root, files, tally)
+    numbered, _ = _examine(root, files, tally, fields)
     if not numbered:
         return 0
 
@@ -676,12 +764,14 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
     changed = 0
     not_removed = 0
     with fh:
-        for path, value in numbered:
+        for path, values in numbered:
             if changed >= args.max_strip:
                 break
             try:
-                journal(fh, path, value, root)  # durable before the file is touched
-                if strip_one(path, apply=True):
+                # Durable before the file is touched: every value that is about
+                # to go, not only the track number.
+                journal_values(fh, path, values, root)
+                if strip_one(path, apply=True, fields=fields):
                     changed += 1
                     print(f"  removed {changed:>4}  {path.relative_to(root)}")
                 else:
@@ -692,6 +782,9 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
                 return 1
 
     print(f"\nTrack numbers removed: {changed:,}")
+    for extra in ("disc", "comment"):
+        if extra in fields:
+            print(f"{_LABEL[extra].capitalize()}s removed: {changed:,}")
     if not_removed:
         print(f"Not removed: {not_removed:,}  (the write was refused; the file is as it was)")
     left = len(numbered) - changed

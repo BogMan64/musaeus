@@ -9,6 +9,21 @@ month, newest first, and name the pull requests. The full record is
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/strip_track.py` can remove the disc number and the comment too
+  (`--disc`, `--comment`), off by default, through the same journal, lock and
+  `--undo` as the track number. Grey, 2026-11-28: "Remove all please, unless
+  musaeus needs them for something it does, I have no use for them." Nothing in
+  MUSAEUS reads either tag (grepped across the package). Measured over the
+  ARCHIVE, read-only, all 7,975 files: 9 carry a disc number (7 x disc 1,
+  2 x disc 2, scattered single files, no album a complete set) and 2,229 carry
+  a comment, in three values only -- `TId` 1,240, `Dee` 988, `Car.Library` 1.
+  They are old process markers. The journal now records the whole value for
+  every field, so an MP4 disc total and a comment come back on `--undo`.
+- The default batch is **10**, not 20. Grey, 2026-11-28: run 10 until a run is
+  clean, then the next 10, then 100, then the rest.
+
 ### Added
 
 - `musaeus lock status`: names every live holder of the masters lock
