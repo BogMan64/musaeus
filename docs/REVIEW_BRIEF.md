@@ -63,11 +63,14 @@ Found in the last month, each by checking the files rather than a report:
 - A folder's `cover.jpg` and the songs in the folder: one picture shared by
   every artist in a mixed folder. Fixed in #72.
 - The network gate refusing a lookup, and the lookup reporting "no cover
-  found". A refusal read as an answer. **Still open in one place**:
-  `stages/albumart.py` marks a song checked before fetching its cover
-  (:476-479), and the next run selects only unchecked songs (:433), so a
-  refused or timed-out lookup leaves the song without a cover for good
-  unless someone passes `--force`.
+  found". A refusal read as an answer. **Closed**: `_ask_again`
+  (`stages/albumart.py:309`) clears `art_checked_at` on both refusal paths, so
+  the next run asks again. The same omission survived on the local-write side
+  -- the cover arrived, `write_new` raised `OSError`, and the row stayed
+  stamped as checked: fixed 2026-11-30, with the undersized-upgrade path
+  (`tests/test_albumart_write_failure.py`). `verify_effect` also returned an
+  all-clear after probing zero files when every sampled row was a ghost; it
+  now returns `NO_VERIFICATION` (`tests/test_albumart_verify_effect.py`).
 - The safety layer's checkpoint rooted at `STAGING` while the boundary was
   rooted at the vault, so the checkpoint was never consulted. Every test
   passed. Fixed in #82.
