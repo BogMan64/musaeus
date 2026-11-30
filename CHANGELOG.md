@@ -20,6 +20,17 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/album_names/propose_album_names.py --only-file`: retry exactly the
+  rows a service failed to answer, one archive id or file path per line.
+  A transport failure is not an answer -- album fill leaves those rows
+  unstamped so they are asked again, and on 2026-11-30 MusicBrainz returned
+  HTTP 503 for two hours and left 79 blank-album rows waiting. Re-asking all
+  258 blank rows would have put back the 177 a source had already answered.
+  `tests/test_album_names_only_file.py` fails on the old code (argparse:
+  `unrecognized arguments: --only-file`).
+
 ### Fixed
 
 - Two AlbumArt defects from the 2026-11-30 audit. A cover that arrived but

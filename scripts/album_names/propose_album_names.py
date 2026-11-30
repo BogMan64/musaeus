@@ -700,8 +700,26 @@ def _load_musaeus_credentials(config_dir: Path | None = None) -> list[str]:
     return loaded
 
 
+def read_only_list(path: Path) -> set[str]:
+    """The rows named in a file, one archive id or file path per line.
+
+    Built for a retry: after a run where MusicBrainz answered with 503, the
+    rows it could not be asked about are known exactly. Re-asking the whole
+    blank-album set would put the rows a source already answered back in the
+    queue, which is the one thing album-fill is careful never to do.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise SystemExit(f"Cannot read --only-file: {exc}") from exc
+    return {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+
+
 def load_targets(
-    db: Path, limit: int, path_prefix: str | None = None
+    db: Path,
+    limit: int,
+    path_prefix: str | None = None,
+    only: set[str] | None = None,
 ) -> list[tuple[int, str, str, str]]:
     if not db.is_file():
         raise SystemExit(f"Vault database not found: {db}")
@@ -728,7 +746,13 @@ def load_targets(
     sql += " ORDER BY artist, title"
     try:
         rows = con.execute(sql, params).fetchall()
-        return [tuple(r) for r in rows][:limit] if limit else [tuple(r) for r in rows]
+        out = [tuple(r) for r in rows]
+        if only is not None:
+            # id or full path: the caller may have either in hand. An EMPTY
+            # selection is a selection: a file of only comments must select
+            # nothing, not silently fall back to every blank-album row.
+            out = [r for r in out if str(r[0]) in only or r[3] in only]
+        return out[:limit] if limit else out
     finally:
         con.close()
 
@@ -792,6 +816,14 @@ def main(argv: list[str] | None = None) -> int:
         help="only consider rows whose file_path starts with this "
              "(e.g. /mnt/.../Libraries/ALAC-Archival)",
     )
+    ap.add_argument(
+        "--only-file",
+        type=Path,
+        default=None,
+        help="only consider the rows named in this file: one archive id or one "
+             "file path per line, '#' starts a comment. For retrying the rows a "
+             "source answered with 503 instead of re-asking the whole set.",
+    )
     args = ap.parse_args(argv)
     if args.db is None:
         from musaeus.config import get_config
@@ -824,9 +856,16 @@ def main(argv: list[str] | None = None) -> int:
         active_sources = [s for s in active_sources if s[0] != "discogs"]
         print("  note: no Discogs key/secret -- Discogs not asked")
 
-    targets = load_targets(args.db, args.limit, args.path_prefix)
+    targets = load_targets(
+        args.db,
+        args.limit,
+        args.path_prefix,
+        read_only_list(args.only_file) if args.only_file else None,
+    )
     if args.path_prefix:
         print(f"restricted to             : {args.path_prefix}")
+    if args.only_file:
+        print(f"restricted to             : the rows named in {args.only_file}")
     print(f"tracks with no album name : {len(targets):,}")
     print(f"sources active            : {', '.join(n for n, _ in active_sources)}")
 
