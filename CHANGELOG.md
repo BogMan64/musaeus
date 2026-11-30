@@ -7,6 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
+## [0.2.1] - 2026-11-29
+
+Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.
+`musaeus lock status`; a locked master now says so instead of failing
+silently; preflight FAIL stops a real run; artist tags spell "and" as "&";
+album fill reads edition labels without writing them; a run never creates
+the vault; seven scripts take the masters lock; the doctor reports edition
+copies that lost a master's tag; `.coderabbit.yaml` asks for one review per
+PR; the tagger stops writing track numbers and `scripts/strip_track.py`
+removes them in reviewed batches. Full detail in the sections below.
+
 ## [Unreleased]
 
 ### Changed
