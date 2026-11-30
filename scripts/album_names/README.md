@@ -43,6 +43,22 @@ import `musaeus.artist_form`, and on the Desktop it could not.
 against rows a later pass already filled would otherwise replace real album
 names with guesses.
 
+## Retrying only the rows a service failed to answer
+
+A transport failure is not an answer: a row whose lookup died on HTTP 503 is
+left out of the CSV's tiers and asked again another day. When those rows are
+known exactly, `--only-file` narrows the run to them:
+
+```bash
+python3 scripts/album_names/propose_album_names.py --only-file /tmp/to_ask.txt --rate 2.5
+```
+
+One archive id or one file path per line; blank lines and `#` comments are
+ignored. Measured 2026-11-30: MusicBrainz answered 503 for two hours and left
+79 blank-album rows unstamped in album fill. Re-asking all 258 blank rows
+would have put back the 177 a source had already answered, which album fill
+is careful never to do.
+
 ## Sources
 
 iTunes, Deezer, MusicBrainz. No API key is needed for any of them.
