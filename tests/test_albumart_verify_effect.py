@@ -28,6 +28,7 @@ import pytest
 from musaeus.config import MusicConfig
 from musaeus.db import open_db
 from musaeus.stages.albumart import AlbumArtStage
+from musaeus.stages.base import NO_VERIFICATION
 
 needs_ffmpeg = pytest.mark.skipif(
     not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
@@ -184,7 +185,22 @@ def test_no_rows_means_no_complaint(conn) -> None:
 
 def test_a_missing_file_is_not_counted_as_artless(conn, tmp_path: Path) -> None:
     """A file gone from disk is a different fault, and belongs to whichever
-    stage moves files -- not to a false 'has no art' report here."""
+    stage moves files -- not to a false 'has no art' report here.
+
+    With every sampled file gone there is nothing to probe, so this is
+    NO_VERIFICATION (the seal stays unprinted), never an all-clear.
+    """
     ghost = tmp_path / "gone.m4a"
     _row(conn, ghost, 1)
+    assert AlbumArtStage().verify_effect(_Ctx(conn), None) is NO_VERIFICATION
+
+
+@needs_ffmpeg
+def test_one_real_file_among_ghosts_is_still_probed(conn, tmp_path: Path) -> None:
+    """A ghost in the sample must not stop the real file beside it being read."""
+    ghost = tmp_path / "gone.m4a"
+    real = tmp_path / "real.m4a"
+    _alac(real, with_art=True)
+    _row(conn, ghost, 1)
+    _row(conn, real, 1)
     assert AlbumArtStage().verify_effect(_Ctx(conn), None) == []

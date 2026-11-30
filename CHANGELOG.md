@@ -20,6 +20,18 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ## [Unreleased]
 
+### Fixed
+
+- Two AlbumArt defects from the 2026-11-30 audit. A cover that arrived but
+  whose local write failed (`write_new` raising `OSError`: full disk,
+  read-only folder) left the row stamped `art_checked_at` with `has_art = 0`,
+  and a normal run selects only unchecked rows -- so the song was never
+  retried. The undersized-upgrade path had the same omission. Both now call
+  `_ask_again`, proven by `tests/test_albumart_write_failure.py`, which fails
+  on the pre-fix code. `verify_effect` also returned `[]` -- an all-clear --
+  when every sampled row was a ghost file, so nothing was probed at all; it
+  now returns `NO_VERIFICATION`.
+
 ### Changed
 
 - `scripts/strip_track.py` can remove the disc number and the comment too

@@ -355,9 +355,13 @@ next. [CHANGELOG.md](CHANGELOG.md) is the history.
 - **A base install fails two stages.** Without `rapidfuzz` and `essentia`
   the `neardupe` and `bpm` stages fail and `run` exits 1 (see "What it
   needs").
-- **A wrong `MUSAEUS_VAULT_ROOT` makes a new, empty vault** instead of an
-  error. Check `musaeus status` shows the vault you expect.
-- **A failed preflight check does not stop the run.** Read its lines.
+- **A wrong `MUSAEUS_VAULT_ROOT` stops the run** instead of making a new, empty
+  vault (`VaultRootMissing`, exit 2, before any lock folder is created). Check
+  `musaeus status` shows the vault you expect.
+- **A failed preflight check stops a real run.** A FAIL is measured evidence
+  the next stage cannot be trusted with the files, so the pipeline stops
+  there. A dry run still reports and carries on; a WARN, such as the archive's
+  lock, is a note and does not stop anything.
 - **Linux only.** `iphone-sync` and the USB transfer need Linux tools.
 - **One run at a time, one machine.** There is no server and no sharing.
 - Two songs are left out of the maintainer's iPhone edition on purpose
@@ -374,7 +378,7 @@ ruff check musaeus tests && ruff format --check musaeus tests && mypy musaeus
 ```
 
 The suite needs `ffmpeg` and `fdkaac`; without them the tests that cover
-conversion and deletion skip. It is about 5,200 tests and takes about ten
+conversion and deletion skip. It is about 5,570 tests and takes about thirteen
 minutes.
 
 ---

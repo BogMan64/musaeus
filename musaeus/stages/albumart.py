@@ -35,7 +35,7 @@ from ..art_quality import MIN_EDGE_PX, describe, image_dimensions
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
 from ..safe_save import write_new
-from .base import BaseStage, StageError
+from .base import NO_VERIFICATION, BaseStage, StageError, VerifyResult
 
 logger = logging.getLogger(__name__)
 
@@ -369,6 +369,10 @@ def _fetch_sidecar(
         write_new(target, blob)
     except OSError as exc:
         logger.warning("[albumart] could not write %s: %s", target, exc)
+        # A cover that arrived but could not be written is not "no cover".
+        # The row was stamped checked before this fetch, so without this it is
+        # never asked again (audit 2026-11-30, F1).
+        _ask_again(ctx, fp)
         return None
 
     ctx.log_event(
@@ -458,7 +462,7 @@ class AlbumArtStage(BaseStage):
 
     NAME = "albumart"
 
-    def verify_effect(self, ctx: RunContext, result: StageResult) -> list[str]:
+    def verify_effect(self, ctx: RunContext, result: StageResult) -> VerifyResult:
         """A file this stage says it gave art to must actually have art.
 
         This is the stage that made the case for the whole mechanism. On
@@ -487,7 +491,10 @@ class AlbumArtStage(BaseStage):
 
         checked = [r for r in rows if Path(r["file_path"]).is_file()]
         if not checked:
-            return []
+            # Five rows claimed art and not one of their files is on disk:
+            # nothing was probed, so this is "I did not look", not "I looked
+            # and found nothing wrong" (audit 2026-11-30, F2).
+            return NO_VERIFICATION
 
         artless = [
             Path(r["file_path"]).name for r in checked if not _has_embedded_art(r["file_path"])
@@ -609,6 +616,10 @@ class AlbumArtStage(BaseStage):
                             write_new(target, blob)
                         except OSError as exc:
                             logger.warning("[albumart] could not write %s: %s", target, exc)
+                            # A better cover arrived but could not be written:
+                            # leave the row unchecked so the upgrade is tried
+                            # again (audit 2026-11-30, F1).
+                            _ask_again(ctx, fp)
                         else:
                             if _embed_art(fp, target, embed_reasons):
                                 upgraded_count += 1
