@@ -20,6 +20,35 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ## [Unreleased]
 
+### Changed
+
+- `scripts/strip_track.py` can remove the disc number and the comment too
+  (`--disc`, `--comment`), off by default, through the same journal, lock and
+  `--undo` as the track number. Grey, 2026-11-28: "Remove all please, unless
+  musaeus needs them for something it does, I have no use for them." Nothing in
+  MUSAEUS reads either tag (grepped across the package). Measured over the
+  ARCHIVE, read-only, all 7,975 files: 9 carry a disc number (7 x disc 1,
+  2 x disc 2, scattered single files, no album a complete set) and 2,229 carry
+  a comment, in three values only -- `TId` 1,240, `Dee` 988, `Car.Library` 1.
+  They are old process markers. The journal now records the whole value for
+  every field, so an MP4 disc total and a comment come back on `--undo`.
+- Three defects from the CodeRabbit review of #342, all found by tests that
+  fail on the pre-fix code: an MP4 `©cmt` or FLAC comment with more than one
+  value was journaled as its first value only, so undo silently dropped the
+  rest; an MP3's second `COMM` frame -- a comment in its own right, because
+  its identity is (lang, desc) -- was never recorded, and undo rebuilt one
+  frame with `eng`/`""`; and the batch summary counted files, not fields, so
+  a track-only file was reported as a removed comment.
+- Two more from CodeRabbit's second round on #342, both on FLAC files whose
+  `tracknumber` or `discnumber` holds several values: `_display()` read a
+  string list as an integer pair and raised `ValueError`, so the dry run and
+  the apply died during examination; and undo joined `["5", "12"]` into the
+  single value `"5/12"`, inventing a position/total pair, then reported
+  success. A Vorbis field now keeps its list, and a list of strings is shown
+  side by side rather than parsed as numbers.
+- The default batch is **10**, not 20. Grey, 2026-11-28: run 10 until a run is
+  clean, then the next 10, then 100, then the rest.
+
 ### Added
 
 - `musaeus lock status`: names every live holder of the masters lock

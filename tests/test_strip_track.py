@@ -510,9 +510,10 @@ def test_undo_carries_on_after_a_missing_file(tmp_path):
     assert "TRCK" in _frames(song)
 
 
-def test_an_apply_run_with_no_batch_size_stops_at_twenty(tmp_path):
-    """Grey, 2026-11-27: batches of 20 first. Without default=20 an apply run
-    removed every track number it found -- all 1,402 at once."""
+def test_an_apply_run_with_no_batch_size_stops_at_ten(tmp_path):
+    """Grey, 2026-11-28: "Run 10 files until the code runs clean". Without a
+    default an apply run removed every track number it found -- all 1,402 at
+    once (CodeRabbit on #340). The default is 10 now."""
     root = tmp_path / "vault"
     root.mkdir(parents=True)
     songs = [root / f"s{i:02d}.m4a" for i in range(1, 22)]
@@ -522,10 +523,10 @@ def test_an_apply_run_with_no_batch_size_stops_at_twenty(tmp_path):
     r = _cli(root, tmp_path, "--apply", "--journal", str(tmp_path / "j.jsonl"))
 
     assert r.returncode == 0, r.stderr[-400:]
-    assert "Track numbers removed: 20" in r.stdout, r.stdout[-600:]
-    assert "Still numbered after this run: 1" in r.stdout
-    assert "Batch limit reached (20)" in r.stdout
-    assert len([s for s in songs if MP4(str(s)).tags.get("trkn")]) == 1
+    assert "Track numbers removed: 10" in r.stdout, r.stdout[-600:]
+    assert "Still numbered after this run: 11" in r.stdout
+    assert "Batch limit reached (10)" in r.stdout
+    assert len([s for s in songs if MP4(str(s)).tags.get("trkn")]) == 11
 
 
 def test_undo_takes_the_masters_lock(tmp_path):
@@ -806,3 +807,339 @@ def test_a_folder_named_with_two_dots_is_still_an_ordinary_descendant(tmp_path):
     assert applied.returncode == 0, applied.stderr[-400:]
     assert st.undo(journal)["restored"] == 1
     assert MP4(str(song)).tags["trkn"] == [(9, 0)]
+
+
+def _id3_major(path: Path) -> int:
+    """The ID3 major version in the file's header: 3 or 4."""
+    with open(path, "rb") as fh:
+        return fh.read(5)[3]
+
+
+def _make_flac(path: Path, *, track: int = 5) -> bool:
+    cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=d=0.3",
+        "-c:a",
+        "flac",
+        "-metadata",
+        "title=Rosanna",
+        "-metadata",
+        f"track={track}",
+        str(path),
+    ]
+    return subprocess.run(cmd, capture_output=True).returncode == 0
+
+
+def test_disc_and_comment_go_only_when_the_flags_are_given(tmp_path):
+    """Grey, 2026-11-28: "Remove all please" -- but a run that was not asked
+    must not remove them. Both flags are off by default (same script, one
+    journal, one lock)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=5)
+    audio = MP4(str(song))
+    audio.tags["disk"] = [(1, 2)]
+    audio.tags["\xa9cmt"] = ["TId"]
+    audio.save()
+
+    first = _cli(root, tmp_path, "--apply", "--journal", str(tmp_path / "j1.jsonl"))
+    assert first.returncode == 0, first.stderr[-400:]
+    tags = MP4(str(song)).tags
+    assert "trkn" not in tags
+    assert tags["disk"] == [(1, 2)], "a run without --disc removed the disc number"
+    assert tags["\xa9cmt"] == ["TId"], "a run without --comment removed the comment"
+
+    second = _cli(
+        root, tmp_path, "--apply", "--disc", "--comment", "--journal", str(tmp_path / "j2.jsonl")
+    )
+    assert second.returncode == 0, second.stderr[-400:]
+    tags = MP4(str(song)).tags
+    assert "disk" not in tags, "the disc number is still there"
+    assert "\xa9cmt" not in tags, "the comment is still there"
+    assert tags.get("\xa9nam") == ["Rosanna"], "the write changed more than the three tags"
+
+
+def test_undo_puts_the_disc_and_the_comment_back_exactly(tmp_path):
+    """The journal records the whole value for every field: an MP4 disc is a
+    position AND a total, and a comment is text, so a track-only record could
+    not restore either."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=5)
+    audio = MP4(str(song))
+    audio.tags["disk"] = [(2, 3)]
+    audio.tags["\xa9cmt"] = ["Dee"]
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--disc", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    tags = MP4(str(song)).tags
+    assert "disk" not in tags and "\xa9cmt" not in tags
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    assert record["values"]["disc"] == [2, 3], f"the disc total was not recorded: {record}"
+    assert record["values"]["comment"] == "Dee"
+    assert sorted(record["fields"]) == ["comment", "disc", "track"]
+
+    counts = st.undo(journal)
+
+    assert counts["restored"] == 1
+    tags = MP4(str(song)).tags
+    assert tags["disk"] == [(2, 3)], "the disc total was not restored"
+    assert tags["\xa9cmt"] == ["Dee"], "the comment was not restored"
+    assert tags["trkn"] == [(5, 0)], "the track number was not restored"
+
+
+def test_an_mp3_loses_and_regains_its_disc_and_comment(tmp_path):
+    """TPOS and COMM, read and written at the file's own ID3 version."""
+    from mutagen.id3 import COMM, ID3, TPOS
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.mp3"
+    if not _make_mp3(song):
+        pytest.skip("this ffmpeg cannot make an mp3")
+    major = _id3_major(song)
+    tag = ID3(str(song), translate=False, v2_version=major)
+    tag.add(TPOS(encoding=3, text=["2/2"]))
+    tag.add(COMM(encoding=3, lang="eng", desc="", text=["Dee"]))
+    tag.save(v2_version=major)
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--disc", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+
+    tag = ID3(str(song), translate=False, v2_version=major)
+    assert not tag.getall("TPOS"), "the disc number is still there"
+    assert not tag.getall("COMM"), "the comment is still there"
+    assert _id3_major(song) == major, "the ID3 version changed"
+
+    assert st.undo(journal)["restored"] == 1
+    tag = ID3(str(song), translate=False, v2_version=major)
+    assert tag.getall("TPOS")[0].text == ["2/2"], "the disc total was not restored"
+    assert tag.getall("COMM")[0].text == ["Dee"], "the comment was not restored"
+    assert _id3_major(song) == major, "the ID3 version changed on undo"
+
+
+def test_a_flac_loses_and_regains_its_disc_and_comment(tmp_path):
+    """discnumber and comment are Vorbis fields, not frames."""
+    from mutagen.flac import FLAC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.flac"
+    if not _make_flac(song):
+        pytest.skip("this ffmpeg cannot make a flac")
+    audio = FLAC(str(song))
+    audio["discnumber"] = "1/2"
+    audio["comment"] = "Car.Library"
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--disc", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    audio = FLAC(str(song))
+    assert "discnumber" not in audio and "comment" not in audio
+
+    assert st.undo(journal)["restored"] == 1
+    audio = FLAC(str(song))
+    assert audio["discnumber"] == ["1/2"]
+    assert audio["comment"] == ["Car.Library"]
+    assert audio["tracknumber"] == ["5"]
+
+
+def test_a_dry_run_counts_every_field_it_was_asked_about(tmp_path):
+    """The dry run printed only the track count even with --disc --comment:
+    main() called _examine() without the fields, so the operator would have
+    been told about 1,402 files when 2,229 comments were also about to go.
+    Found by running the dry run on the real ARCHIVE, not by the tests."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=5)
+    audio = MP4(str(song))
+    audio.tags["disk"] = [(1, 2)]
+    audio.tags["\xa9cmt"] = ["TId"]
+    audio.save()
+
+    r = _cli(root, tmp_path, "--disc", "--comment")
+
+    assert r.returncode == 0, r.stderr[-400:]
+    assert "With a track number: 1" in r.stdout
+    assert "With a disc number: 1" in r.stdout, r.stdout
+    assert "With a comment: 1" in r.stdout, r.stdout
+
+
+def test_an_mp4_keeps_every_comment_value(tmp_path):
+    """CodeRabbit on #342: `\xa9cmt` can hold more than one string, and the
+    reader returned only the first. Removal deletes the whole tag, so undo put
+    back one value and the others were gone for good. Measured on the real
+    ARCHIVE there are no multi-value comments today -- but the script takes any
+    --root, and a journal has to record what the run destroys."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=5)
+    audio = MP4(str(song))
+    audio.tags["\xa9cmt"] = ["TId", "second value"]
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    assert "\xa9cmt" not in MP4(str(song)).tags
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    assert record["values"]["comment"] == ["TId", "second value"], record["values"]
+
+    assert st.undo(journal)["restored"] == 1
+    assert MP4(str(song)).tags["\xa9cmt"] == ["TId", "second value"]
+
+
+def test_a_flac_keeps_every_comment_value(tmp_path):
+    """The Vorbis field is a list too, and the same loss applied."""
+    from mutagen.flac import FLAC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.flac"
+    if not _make_flac(song):
+        pytest.skip("this ffmpeg cannot make a flac")
+    audio = FLAC(str(song))
+    audio["comment"] = ["Dee", "second value"]
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    assert "comment" not in FLAC(str(song))
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    assert record["values"]["comment"] == ["Dee", "second value"], record["values"]
+
+    assert st.undo(journal)["restored"] == 1
+    assert FLAC(str(song))["comment"] == ["Dee", "second value"]
+
+
+def test_an_mp3_keeps_every_comment_frame(tmp_path):
+    """A COMM frame's identity is (lang, desc): two frames are two comments.
+    The reader kept the first frame's first text, `_remove_field` deleted every
+    frame, and undo built one frame with lang="eng", desc="" -- so the second
+    comment and both identities were lost (CodeRabbit on #342)."""
+    from mutagen.id3 import COMM, ID3
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.mp3"
+    if not _make_mp3(song):
+        pytest.skip("this ffmpeg cannot make an mp3")
+    major = _id3_major(song)
+    tag = ID3(str(song), translate=False, v2_version=major)
+    tag.add(COMM(encoding=3, lang="eng", desc="", text=["Dee"]))
+    tag.add(COMM(encoding=1, lang="nld", desc="notes", text=["tweede"]))
+    tag.save(v2_version=major)
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--comment", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    assert not ID3(str(song), translate=False, v2_version=major).getall("COMM")
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    frames = record["values"]["comment"]
+    assert len(frames) == 2, f"only {len(frames)} of 2 frames journaled: {frames}"
+    assert {f["desc"] for f in frames} == {"", "notes"}
+    assert {f["lang"] for f in frames} == {"eng", "nld"}
+
+    assert st.undo(journal)["restored"] == 1
+    back = ID3(str(song), translate=False, v2_version=major).getall("COMM")
+    assert len(back) == 2, f"undo restored {len(back)} of 2 frames"
+    assert {(f.lang, f.desc, tuple(f.text)) for f in back} == {
+        ("eng", "", ("Dee",)),
+        ("nld", "notes", ("tweede",)),
+    }
+
+
+def test_the_summary_counts_each_field_separately(tmp_path):
+    """`changed` counts files. With one track-only file and one comment-only
+    file, --comment reported "Comments removed: 2" when it removed one
+    (CodeRabbit on #342). The batch limit stays file-based."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    _make_m4a(root / "a.m4a", track=3)
+    _make_m4a(root / "b.m4a", track=None)
+    audio = MP4(str(root / "b.m4a"))
+    audio.tags["\xa9cmt"] = ["Dee"]
+    audio.save()
+
+    r = _cli(
+        root, tmp_path, "--apply", "--disc", "--comment", "--journal", str(tmp_path / "j.jsonl")
+    )
+
+    assert r.returncode == 0, r.stderr[-400:]
+    assert "Track numbers removed: 1" in r.stdout, r.stdout
+    assert "Comments removed: 1" in r.stdout, r.stdout
+    assert "Disc numbers removed: 0" in r.stdout, r.stdout  # asked for, none found
+
+
+def test_a_flac_with_two_track_values_does_not_crash_the_examination(tmp_path):
+    """`tracknumber` can hold several values. `_display()` did int(value[0]),
+    so ["5/12", "6/12"] raised ValueError and the dry run -- and the apply --
+    died during examination, before a single file was considered
+    (CodeRabbit on #342, second round)."""
+    from mutagen.flac import FLAC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.flac"
+    if not _make_flac(song):
+        pytest.skip("this ffmpeg cannot make a flac")
+    audio = FLAC(str(song))
+    audio["tracknumber"] = ["5/12", "6/12"]
+    audio.save()
+
+    r = _cli(root, tmp_path)  # dry run
+
+    assert r.returncode == 0, f"the examination crashed: {r.stderr[-400:]}"
+    assert "With a track number: 1" in r.stdout, r.stdout
+
+
+def test_undo_keeps_a_flac_with_two_track_values_as_two_values(tmp_path):
+    """`_track_text()` joins a list with "/", so ["5", "12"] came back as the
+    single value "5/12" -- a position and a total that never existed -- and
+    undo reported success because it only checked that the field was there
+    (CodeRabbit on #342, second round)."""
+    from mutagen.flac import FLAC
+
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.flac"
+    if not _make_flac(song):
+        pytest.skip("this ffmpeg cannot make a flac")
+    audio = FLAC(str(song))
+    audio["tracknumber"] = ["5", "12"]
+    audio["discnumber"] = ["1/2", "2/2"]
+    audio.save()
+    journal = tmp_path / "j.jsonl"
+
+    applied = _cli(root, tmp_path, "--apply", "--disc", "--journal", str(journal))
+    assert applied.returncode == 0, applied.stderr[-400:]
+    audio = FLAC(str(song))
+    assert "tracknumber" not in audio and "discnumber" not in audio
+
+    record = json.loads(journal.read_text().splitlines()[0])
+    assert record["values"]["track"] == ["5", "12"], record["values"]
+    assert record["values"]["disc"] == ["1/2", "2/2"], record["values"]
+
+    assert st.undo(journal)["restored"] == 1
+    audio = FLAC(str(song))
+    assert audio["tracknumber"] == ["5", "12"], audio["tracknumber"]
+    assert audio["discnumber"] == ["1/2", "2/2"], audio["discnumber"]
