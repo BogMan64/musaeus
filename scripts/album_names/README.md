@@ -45,9 +45,10 @@ names with guesses.
 
 ## Retrying only the rows a service failed to answer
 
-A transport failure is not an answer: a row whose lookup died on HTTP 503 is
-left out of the CSV's tiers and asked again another day. When those rows are
-known exactly, `--only-file` narrows the run to them:
+A transport failure is not an answer: the row is still written to the CSV, but
+that source's lookup is not cached, so a later healthy run asks again instead
+of reading a poisoned "nothing here" forever. When the rows that hit such a
+failure are known exactly, `--only-file` narrows the run to them:
 
 ```bash
 python3 scripts/album_names/propose_album_names.py --only-file /tmp/to_ask.txt --rate 2.5

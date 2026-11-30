@@ -73,6 +73,25 @@ def test_a_row_that_already_has_an_album_is_never_included(tmp_path, capsys, mon
     assert "tracks with no album name : 0" in capsys.readouterr().out
 
 
+def test_an_empty_selection_selects_nothing(tmp_path, capsys, monkeypatch):
+    """A file of only comments is a selection of zero rows, not "no filter".
+
+    With `if only:` an empty set fell through to the unrestricted query and the
+    run would ask every blank-album row, replacing the whole CSV.
+    """
+    db = _db(tmp_path / "catalogue.db")
+    only = tmp_path / "only.txt"
+    only.write_text("\n\n# nothing to do\n", encoding="utf-8")
+    assert propose.main(["--db", str(db), "--only-file", str(only), "--dry-run"]) == 0
+    assert "tracks with no album name : 0" in capsys.readouterr().out
+
+
+def test_without_the_option_every_blank_row_is_considered(tmp_path, capsys, monkeypatch):
+    db = _db(tmp_path / "catalogue.db")
+    assert propose.main(["--db", str(db), "--dry-run"]) == 0
+    assert "tracks with no album name : 3" in capsys.readouterr().out
+
+
 def test_a_missing_only_file_says_so(tmp_path, monkeypatch):
     db = _db(tmp_path / "catalogue.db")
     with pytest.raises(SystemExit) as exc:

@@ -747,8 +747,10 @@ def load_targets(
     try:
         rows = con.execute(sql, params).fetchall()
         out = [tuple(r) for r in rows]
-        if only:
-            # id or full path: the caller may have either in hand.
+        if only is not None:
+            # id or full path: the caller may have either in hand. An EMPTY
+            # selection is a selection: a file of only comments must select
+            # nothing, not silently fall back to every blank-album row.
             out = [r for r in out if str(r[0]) in only or r[3] in only]
         return out[:limit] if limit else out
     finally:
