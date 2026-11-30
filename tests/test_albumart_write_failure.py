@@ -26,7 +26,10 @@ from musaeus.db import open_db, upsert_archive
 from musaeus.stages import albumart
 from musaeus.stages.albumart import AlbumArtStage
 
-pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffmpeg")
+pytestmark = pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
+    reason="requires ffmpeg and ffprobe",
+)
 
 
 def _context(tmp_path):
