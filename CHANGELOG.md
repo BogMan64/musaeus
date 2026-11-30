@@ -34,6 +34,12 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Changed
 
+- Health no longer reports `MISSING_TRACK`. Grey ruled track numbers out of the
+  library on 2026-11-27 and the tags were stripped on 2026-11-30, so the check
+  asked the operator to restore the tag that was deliberately removed -- 6,573
+  rows without a track before the catalogue clear, 7,975 after. The `track`
+  column and its ingest stay; only the warning goes.
+  `tests/test_health_no_missing_track.py` fails on the old code.
 - `scripts/strip_track.py` can remove the disc number and the comment too
   (`--disc`, `--comment`), off by default, through the same journal, lock and
   `--undo` as the track number. Grey, 2026-11-28: "Remove all please, unless

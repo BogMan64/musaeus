@@ -17,7 +17,6 @@ Checks performed:
   MISSING_GENRE      — genre tag is NULL or blank
   ZERO_DURATION      — duration is NULL, 0, or < 1 second
   SUSPICIOUS_BITRATE — bitrate is NULL, < 64 kbps, or > 10,000 kbps
-  MISSING_TRACK      — track number is NULL (warning only)
   LOW_QUALITY        — bitrate < 128 kbps (warning)
   LOSSLESS_EXPECTED  — .flac/.alac file has bitrate < 300 kbps (warning)
   NO_AUDIO_HASH      — audio_hash is NULL (Sentinel hasn't run yet)
@@ -60,9 +59,6 @@ def _check_row(row: dict) -> list[tuple[str, str]]:
         issues.append(("MISSING_YEAR", "warning"))
     if _blank(row.get("genre")):
         issues.append(("MISSING_GENRE", "warning"))
-    if row.get("track") is None:
-        issues.append(("MISSING_TRACK", "warning"))
-
     # Duration checks
     dur = row.get("duration")
     if dur is None or float(dur) < 1.0:
