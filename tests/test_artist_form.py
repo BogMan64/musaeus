@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from musaeus.artist_form import (
+    folder_artist,
     has_article,
     natural_form,
     sort_form,
@@ -149,3 +150,22 @@ def test_and_as_a_whole_word_is_left_alone():
 
 def test_an_ampersand_already_there_is_left_alone():
     assert tag_values("Simon & Garfunkel")["artist"] == "Simon & Garfunkel"
+
+
+# ── Grey, 2026-12-01: a protected act keeps its whole name as the folder ──────
+#
+# The splitter's rule 4 splits on "&" when the tail is two or more words, so
+# "Bob & Doug McKenzie" filed under "Bob". A protected name is one act, and
+# the protected list exists precisely to stop this -- but _performing_head
+# never consulted it. These tests fail on the old code with the wrong folder
+# (not an ImportError): folder_artist("Bob & Doug McKenzie") == "Bob".
+
+
+def test_a_protected_duo_is_not_split_for_the_folder():
+    assert folder_artist("Bob & Doug McKenzie") == "Bob & Doug McKenzie"
+    assert folder_artist("Ike & Tina Turner") == "Ike & Tina Turner"
+
+
+def test_the_protected_list_does_not_stop_a_real_duet_credit_splitting():
+    """The rule that protects a band must not swallow the split it exists for."""
+    assert folder_artist("Johnny Mathis & Deniece Williams") == "Johnny Mathis"

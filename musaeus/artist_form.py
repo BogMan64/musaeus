@@ -45,6 +45,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .canon.protected_artists import is_protected
+
 # The two implementations live in stage modules, and stages import THIS
 # module (organize builds its paths from sort_form, tagger writes both
 # forms). Importing them at module scope closes that loop and Python raises
@@ -270,6 +272,13 @@ def _performing_head(name: str, mb_artist_name: str | None = None) -> str:
     harder to notice than a duplicated one.
     """
     if not name:
+        return name
+    # A name on the protected list is ONE act, whatever shape it has. Rule 4
+    # below reads "& Doug McKenzie" as a duet with a personal-name tail and
+    # filed the act under "Bob" (Grey, 2026-12-01). The list exists to stop
+    # exactly that, and it is worthless if this function does not ask.
+    # Guarded as a whole-name test, so a real duet credit still splits.
+    if is_protected(name):
         return name
     head = _COLLAB.split(name, maxsplit=1)[0].strip()
     if head != name.strip():
