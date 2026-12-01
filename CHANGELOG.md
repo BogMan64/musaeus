@@ -33,6 +33,20 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- The album title-case rule no longer re-cases a word it cannot read. Grey
+  chose title case for albums on 2026-12-01, reversing the every-word rule of
+  2026-10-11. Measured over the live catalogue before switching it on, 56 of
+  the 1,362 albums that would have changed came out wrong: contraction words
+  (`All 'n All` -> `All 'N All`, `(Pronounced 'lĕh-'nérd 'skin-'nérd)` ->
+  `'Lĕh-'Nérd`), credit joins (`Duets (feat. Orion)` -> `(Feat. Orion)`),
+  parentheticals (`Clash (The)` -> `Clash (the)`), hyphenated compounds
+  (`Five-a-Side` -> `Five-A-Side`, `L-o-v-e` -> `L-O-V-E`), quoted phrases
+  (`"The Hunt"` -> `"the Hunt"`) and truncated words (`A'` -> `a'`). Each
+  shape is now guarded, and the re-measurement is 1,323 albums, all of them a
+  clean lowering of a minor word, 0 others, idempotent. Six new test classes
+  in `tests/test_title_case.py` fail on the old code (12 failures, all value
+  mismatches). The rule is not yet wired into `normalize._normalise_album`;
+  that is a separate, batched change.
 - A protected act is no longer split for its folder. `Bob & Doug McKenzie`
   filed under a folder called `Bob`, because `artist_form._performing_head`
   reads "& Doug McKenzie" as a duet with a personal-name tail and never asked
