@@ -12,6 +12,8 @@ with the wrong value ("Never A Dull Moment"), not an ImportError.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from musaeus.album_case import AlbumCaseError, load, pinned_album
@@ -72,3 +74,37 @@ def test_a_two_column_line_is_refused(tmp_path):
     meta = _write(tmp_path, "Never A Dull Moment\tNever a Dull Moment\n")
     with pytest.raises(AlbumCaseError, match="found a tab"):
         load(meta)
+
+
+# ── Review of #347: the resolver must behave like the configuration ──────────
+#
+# Both of these fail on the reviewed head (3a1c0c4's parent, 44fd3c6): the
+# first returns None because "~/meta" is never expanded, the second returns
+# None because every stat failure was read as "no file".
+
+
+def test_a_tilde_path_in_the_environment_is_expanded(tmp_path, monkeypatch):
+    """settings.env is read without a shell, so ~ must be expanded here too."""
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    (meta / "album_case.tsv").write_text("Never a Dull Moment\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MUSAEUS_META_DIR", "~/meta")
+    monkeypatch.delenv("MUSAEUS_VAULT_ROOT", raising=False)
+    assert stored_album("Never A Dull Moment") == "Never a Dull Moment"
+
+
+def test_an_unreadable_metadata_dir_is_an_error_not_a_missing_file(tmp_path, monkeypatch):
+    """An authority that cannot be read must stop the run, not vanish."""
+    if os.geteuid() == 0:  # pragma: no cover - root ignores the mode bits
+        pytest.skip("root can stat through mode 000")
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    (meta / "album_case.tsv").write_text("Never a Dull Moment\n", encoding="utf-8")
+    monkeypatch.setenv("MUSAEUS_META_DIR", str(meta))
+    meta.chmod(0o000)
+    try:
+        with pytest.raises(AlbumCaseError, match="could not be read"):
+            pinned_album("Never A Dull Moment")
+    finally:
+        meta.chmod(0o755)

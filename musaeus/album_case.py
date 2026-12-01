@@ -47,6 +47,14 @@ import logging
 import os
 from pathlib import Path
 
+# The same expansion config.from_env() applies. Imported rather than copied:
+# settings.env is read without a shell, so "~/vault" would otherwise be a
+# literal folder named "~" -- a second, empty vault -- and a copy of the rule
+# is a copy that can drift from it. The import also loads settings.env into
+# os.environ, so a caller that never built a MusicConfig still sees
+# MUSAEUS_META_DIR.
+from .config import _expand
+
 logger = logging.getLogger(__name__)
 
 FILENAME = "album_case.tsv"
@@ -124,21 +132,38 @@ def stored(meta_dir: Path, album: str) -> str | None:
 def _default_meta_dir() -> Path | None:
     """MetaData/, resolved the same way config.from_env() resolves it.
 
+    `MUSAEUS_META_DIR` and `MUSAEUS_VAULT_ROOT` arrive from settings.env,
+    which is read without a shell, so "~/vault" is a literal folder named
+    "~" unless it is expanded -- the second empty vault that config._expand
+    exists to prevent, and the reason this uses that function rather than a
+    second copy of it.
+
     Nothing is cached from import time: the environment can change between
     a test and a run, and the run must see the file that is there now.
     """
-    explicit = os.environ.get("MUSAEUS_META_DIR")
+    explicit = os.environ.get("MUSAEUS_META_DIR", "").strip()
     if explicit:
-        return Path(explicit)
-    root = os.environ.get("MUSAEUS_VAULT_ROOT")
-    return Path(root) / "MetaData" if root else None
+        return _expand(explicit)
+    root = os.environ.get("MUSAEUS_VAULT_ROOT", "").strip()
+    return _expand(root) / "MetaData" if root else None
 
 
 def _cache_key(path: Path) -> tuple[str, int, int] | None:
+    """(path, mtime, size) for the cache, or None when there is no file.
+
+    A missing file is the normal state and means no exceptions. Any other
+    stat failure -- no permission on MetaData/, a parent that is not a
+    directory -- must NOT read as "no exceptions": that would silently
+    apply the every-word rule to the albums this file exists to protect.
+    The class docstring promises the caller is never left guessing, so it
+    raises.
+    """
     try:
         st = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise AlbumCaseError(f"{FILENAME} could not be read: {exc}") from exc
     return (str(path), st.st_mtime_ns, st.st_size)
 
 
