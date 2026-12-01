@@ -615,8 +615,20 @@ def _normalise_album(value: str) -> str | None:
     SOUR, DAMN. -- and the repair turned all 23 live ones into "Ram",
     "Ou812", "Csn", undoing Grey's 2026-10-06 fixes (pre-merge review of
     #190). every_word_capitalised only ever raises a first letter.
+
+    One exception, and it is a file rather than a rule: an album listed in
+    MetaData/album_case.tsv is stored with the spelling the file gives
+    (Grey, 2026-12-01: "Never a Dull Moment" is lower-case on the record
+    and stays that way). Applied last, because it overrides the line above.
     """
     fixed = every_word_capitalised(value)
+
+    from ..album_case import pinned_album
+
+    pinned = pinned_album(value)
+    if pinned is not None:
+        fixed = pinned
+
     return fixed if fixed != value else None
 
 
