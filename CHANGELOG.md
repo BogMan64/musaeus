@@ -33,6 +33,13 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- A protected act is no longer split for its folder. `Bob & Doug McKenzie`
+  filed under a folder called `Bob`, because `artist_form._performing_head`
+  reads "& Doug McKenzie" as a duet with a personal-name tail and never asked
+  `canon/protected_artists.py` -- the list that exists to stop exactly that
+  split. `Ike & Tina Turner` had the same shape. A genuine duet credit still
+  splits (`Johnny Mathis & Deniece Williams` -> `Johnny Mathis`), pinned by
+  `tests/test_artist_form.py` (#346).
 - Two AlbumArt defects from the 2026-11-30 audit. A cover that arrived but
   whose local write failed (`write_new` raising `OSError`: full disk,
   read-only folder) left the row stamped `art_checked_at` with `has_art = 0`,
@@ -45,6 +52,15 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Changed
 
+- Albums keep a listed spelling from `MetaData/album_case.tsv`. Grey's
+  2026-10-11 rule capitalises every word, which is right for the library but
+  turns "Never a Dull Moment" into "Never A Dull Moment" on the record's own
+  spelling. An album on this list is stored exactly as the file writes it, in
+  the tag and in the folder, and the next normalize run brings a drifted row
+  back to it. An absent file changes nothing; two lines differing only by case
+  are refused, because they would silently pin two albums to one spelling.
+  `tests/test_album_case.py` fails on the old code with the wrong value
+  (`"Never A Dull Moment"`), not an import error.
 - Health no longer reports `MISSING_TRACK`. Grey ruled track numbers out of the
   library on 2026-11-27 and the tags were stripped on 2026-11-30, so the check
   asked the operator to restore the tag that was deliberately removed -- 6,573
