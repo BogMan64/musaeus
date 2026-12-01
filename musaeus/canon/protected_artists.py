@@ -54,6 +54,11 @@ from .genre_law import GenreLaw
 PROTECTED_ARTIST_NAMES: frozenset[str] = frozenset(
     {
         "adam & the ants",
+        # Two-person acts whose second half reads like a personal name, so the
+        # "&" splitter's rule 4 took them apart: Bob & Doug McKenzie filed
+        # under "Bob" (Grey, 2026-12-01), Ike & Tina Turner under "Ike".
+        "bob & doug mckenzie",
+        "ike & tina turner",
         "andrews sisters (the)",
         "barney bentall & the legendary hearts",
         "big brother & the holding company",
