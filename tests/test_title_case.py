@@ -100,3 +100,124 @@ class TestItDoesNotMangleSpacing:
 
     def test_a_bracketed_word_is_still_cased(self):
         assert album_title_case("greatest hits (live)") == "Greatest Hits (Live)"
+
+
+class TestGuardsBeforeItCanBeTheAlbumRule:
+    """Grey said yes to title case for albums on 2026-12-01.
+
+    Before the rule can be switched on, three shapes had to be measured. Over
+    the live catalogue, 1,362 albums would change: 1,306 were a clean lowering
+    of a minor word, and 56 were wrong -- every one of them one of these
+    three shapes. Each test below fails on the code that shipped before this.
+    """
+
+    def test_a_word_that_starts_with_an_apostrophe_is_never_recased(self):
+        # 'n and 'til are contractions, not words to capitalise: "All 'N All"
+        # is not a spelling anyone released.
+        assert album_title_case("All 'n All") == "All 'n All"
+        assert album_title_case("American Stars 'n Bars") == "American Stars 'n Bars"
+        assert album_title_case("(Pronounced 'lĕh-'nérd 'skin-'nérd)") == (
+            "(Pronounced 'lĕh-'nérd 'skin-'nérd)"
+        )
+        # The minor words around them still follow the rule.
+        assert (
+            album_title_case("Dance 'til Quarter To Three With U.S. Bonds")
+            == "Dance 'til Quarter to Three with U.S. Bonds"
+        )
+
+    def test_a_credit_join_is_left_exactly_as_written(self):
+        assert album_title_case("Duets (feat. Orion)") == "Duets (feat. Orion)"
+        assert (
+            album_title_case(
+                "Day After Day (feat. Ian Anderson, Terry Reid & Manchester String Quartet) - Single"
+            )
+            == "Day After Day (feat. Ian Anderson, Terry Reid & Manchester String Quartet) - Single"
+        )
+
+    def test_a_parenthetical_is_its_own_phrase(self):
+        # Its first and last words keep their capitals, so "(The)" stays a
+        # title reference rather than becoming prose.
+        assert album_title_case("Clash (The) - Singles") == "Clash (The) - Singles"
+        assert (
+            album_title_case("All I Could Do Was Cry (The Argo Singles)")
+            == "All I Could Do Was Cry (The Argo Singles)"
+        )
+        assert (
+            album_title_case("(Sittin' On) The Dock Of The Bay")
+            == "(Sittin' On) The Dock of the Bay"
+        )
+
+    def test_the_rule_still_lowers_the_minor_words_around_them(self):
+        assert album_title_case("Toys In The Attic") == "Toys in the Attic"
+        assert album_title_case("Back In Black") == "Back in Black"
+
+
+class TestAHyphenatedCompoundIsOneWord:
+    """A hyphen glued to both neighbours never splits a title into words.
+
+    Measured over the live catalogue on 2026-12-01: treating a glued hyphen as
+    a phrase break shouted the second half of twelve albums ("Five-A-Side",
+    "Son-Of-A Preacher Man", "Sing-A-Longs"), and re-casing an unbroken
+    spelled-out word turned "L-o-v-e" into "L-O-V-E". There is no safe rule
+    for the inside of a compound, so the whole word is left as written.
+    """
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Five-a-Side",
+            "L-o-v-e",
+            "O-o-h Child / Dear Prudence",
+            "Son-of-a Preacher Man",
+            "The Times They Are A-Changin'",
+            "Voulez-vous",
+            "Rock-A-Hula Baby",
+        ],
+    )
+    def test_it_is_left_exactly_as_written(self, name):
+        assert album_title_case(name) == name
+
+    @pytest.mark.parametrize(
+        "given,wanted",
+        [
+            # The compound keeps its shape; the free-standing minor word still
+            # follows the rule.
+            ("Sing-A-Longs And Lullabies", "Sing-A-Longs and Lullabies"),
+            ("Lesley Gore Sings Of Mixed-Up Hearts", "Lesley Gore Sings of Mixed-Up Hearts"),
+            ("Trick-Or-Treaters And Friends", "Trick-Or-Treaters and Friends"),
+        ],
+    )
+    def test_only_the_free_standing_minor_words_follow_the_rule(self, given, wanted):
+        assert album_title_case(given) == wanted
+
+    def test_a_hyphen_standing_apart_still_starts_a_phrase(self):
+        """The compound guard must not disarm the spaced-hyphen rule."""
+        assert (
+            album_title_case("Live 1964 - At Philharmonic Hall")
+            == "Live 1964 - At Philharmonic Hall"
+        )
+
+
+class TestAQuotationMarksAPhrase:
+    """A quoted title inside an album is its own phrase, like a parenthetical.
+
+    Without this, `"The Hunt"` became `"the Hunt"` and `"In Tromba Marina"`
+    became `"in Tromba Marina"` -- two albums, measured 2026-12-01.
+    """
+
+    def test_the_first_word_inside_quotes_keeps_its_capital(self):
+        assert (
+            album_title_case('Wolfgang Amadeus Mozart: String Quartets No. 15, K. 421 "The Hunt"')
+            == 'Wolfgang Amadeus Mozart: String Quartets No. 15, K. 421 "The Hunt"'
+        )
+
+    def test_a_quote_does_not_leak_past_its_closing_mark(self):
+        assert album_title_case('The Four Seasons "In Tromba Marina" And More') == (
+            'The Four Seasons "In Tromba Marina" and More'
+        )
+
+
+class TestATruncatedWordIsNotAnArticle:
+    def test_a_word_with_an_apostrophe_is_not_lowercased_as_a_minor_word(self):
+        """ "The Supremes A' Go-Go" is not the article `a`."""
+        assert album_title_case("The Supremes A' Go-Go") == "The Supremes A' Go-Go"
