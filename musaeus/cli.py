@@ -474,11 +474,31 @@ def _only_file_request(args: argparse.Namespace) -> dict:
     raised inside the lock instead of just before it.
     """
     raw = getattr(args, "only_file", None)
-    if not raw:
+    if raw is None:
         return {}
     from .only_files import PATH_KEY
 
-    return {PATH_KEY: str(raw)}
+    return {PATH_KEY: _require_only_file_path(raw)}
+
+
+def _require_only_file_path(value: object) -> str:
+    """The list path, refusing an option that is present but empty.
+
+    `--only-file "$BATCH"` with `BATCH` unset expands to `--only-file ""`.
+    Reading that as "no scope" ran the whole catalogue while the operator
+    believed a batch of ten was running -- the exact failure the switch
+    exists to prevent, and the reverse of what the empty list is refused
+    for (CodeRabbit on #350, 2026-12-02). A path of spaces is no better.
+    """
+    text = str(value)
+    if not text.strip():
+        print(
+            "ERROR: --only-file was given an empty value; it must name a list "
+            "file. Leave the option out to run the whole catalogue.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return text
 
 
 def _resolve_only_file(stash: dict | None) -> dict:
@@ -493,8 +513,9 @@ def _resolve_only_file(stash: dict | None) -> dict:
     from .only_files import PATH_KEY, STASH_KEY
 
     raw = stash.get(PATH_KEY)
-    if not raw:
+    if raw is None:
         return stash
+    raw = _require_only_file_path(raw)  # an empty path never reaches `load`
     from .only_files import OnlyFileError, load
 
     try:

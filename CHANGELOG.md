@@ -40,7 +40,11 @@ removes them in reviewed batches. Full detail in the sections below.
   `rebuild-from-disk --promote` holds that lock and renumbers the catalogue
   (it carries the rows over without their id), so an id resolved in the gap
   could name a different song. Errors name the list's physical line, so a
-  comment or a blank line does not point the reader at the wrong one.
+  comment or a blank line does not point the reader at the wrong one. An
+  option that is present but empty (`--only-file "$BATCH"` with `BATCH`
+  unset) is refused with exit 2 rather than read as "no scope" -- reading it
+  that way ran the whole catalogue while the operator believed a batch of ten
+  was running.
 
 - `scripts/album_names/propose_album_names.py --only-file`: retry exactly the
   rows a service failed to answer, one archive id or file path per line.

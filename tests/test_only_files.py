@@ -623,3 +623,81 @@ def test_a_direct_resolve_caller_keeps_entry_numbering(conn):
     with pytest.raises(OnlyFileError) as exc:
         resolve(conn, ["1", "999"])
     assert "line 2" in str(exc.value), str(exc.value)
+
+
+# ── CodeRabbit on 97b2d65: an empty value is not an absent option ───────────
+
+
+def test_an_empty_only_file_value_is_refused_not_treated_as_absent():
+    """`--only-file "$BACKUP"` with an empty variable must stop the run.
+
+    `_only_file_request` began `if not raw: return {}`, and `{}` is how the
+    function says "no scope". So an empty value -- a shell variable that was
+    never set, a typo in a script -- turned a batch of 10 into a run over the
+    whole catalogue: the exact failure the switch exists to prevent
+    (CodeRabbit on #350, 2026-12-02).
+    """
+    from musaeus.cli import _build_parser, _only_file_request
+
+    args = _build_parser().parse_args(["organize", "--only-file", ""])
+    with pytest.raises(SystemExit) as exc:
+        _only_file_request(args)
+    assert exc.value.code == 2
+
+
+def test_a_whitespace_only_only_file_value_is_refused_too():
+    """A path of spaces is not a list file, and must not mean "no scope"."""
+    from musaeus.cli import _build_parser, _only_file_request
+
+    args = _build_parser().parse_args(["organize", "--only-file", "   "])
+    with pytest.raises(SystemExit) as exc:
+        _only_file_request(args)
+    assert exc.value.code == 2
+
+
+def test_an_absent_only_file_still_means_no_scope():
+    """The control: leaving the option out is still a whole-catalogue run.
+
+    If this ever starts raising, the fix went too far -- every ordinary
+    `musaeus organize` would refuse to run.
+    """
+    from musaeus.cli import _build_parser, _only_file_request
+
+    args = _build_parser().parse_args(["organize"])
+    assert _only_file_request(args) == {}
+
+
+def test_an_empty_value_stops_the_run_before_any_stage(tmp_path, monkeypatch):
+    """End to end at the seam: the refusal happens before the pipeline."""
+    from types import SimpleNamespace
+
+    from musaeus import cli
+    from musaeus import masters_lock as lock_mod
+
+    ran = []
+    monkeypatch.setattr(cli, "_run_pipeline_inner", lambda *a, **k: ran.append(1) or 0)
+    monkeypatch.setattr(
+        cli,
+        "get_config",
+        lambda: SimpleNamespace(
+            db_path=tmp_path / "musaeus.db",
+            runs_root=tmp_path / "RUNS",
+            ensure_dirs=lambda **_k: None,
+        ),
+    )
+    monkeypatch.setattr(lock_mod, "masters_lock", lambda *a, **k: _null_ctx())
+
+    with pytest.raises(SystemExit) as exc:
+        cli._run_pipeline([], dry_run=False, stash={"only_file_path": ""})
+    assert exc.value.code == 2
+    assert ran == [], "the pipeline ran with an empty selection"
+
+
+def _null_ctx():
+    import contextlib
+
+    @contextlib.contextmanager
+    def _c():
+        yield
+
+    return _c()
