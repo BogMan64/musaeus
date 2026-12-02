@@ -319,3 +319,103 @@ def test_the_three_batch_stages_accept_the_flag_and_nothing_else_does():
     )
     holders = {name for name, sub in subs.choices.items() if "--only-file" in sub.format_help()}
     assert holders == {"normalize", "tagger", "organize"}, holders
+
+
+# ── CodeRabbit on #350: two ways a batch could widen ────────────────────────
+
+
+def test_a_checkpoint_from_another_batch_is_not_resumed(tmp_path, monkeypatch):
+    """A checkpoint is a promise about WHICH rows were being processed.
+
+    Batch 1 stops after saving a checkpoint. Batch 2 starts, `_load_resume`
+    sees a finished NormalizeStage, skips it, and reports success without
+    touching a file. The selection has to be part of the identity.
+    Written as raw JSON so this test fails on the parent commit for the right
+    reason -- it resumes and returns a stage list -- rather than on a
+    signature it does not know.
+    """
+    import json
+
+    from musaeus import cli
+
+    resume = tmp_path / "resume_state.json"
+    monkeypatch.setattr(cli, "_RESUME_FILE", resume)
+    resume.write_text(
+        json.dumps(
+            {
+                "completed": ["NormalizeStage"],
+                "all_stages": ["NormalizeStage", "TaggerStage"],
+                "vault": "",
+                "selection": "ids:1",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert cli._load_resume(["NormalizeStage", "TaggerStage"]) is None
+
+
+def test_a_checkpoint_for_the_same_batch_still_resumes(tmp_path, monkeypatch):
+    """The fix must not throw away a legitimate resume."""
+    from musaeus import cli
+
+    monkeypatch.setattr(cli, "_RESUME_FILE", tmp_path / "resume_state.json")
+    stages = ["NormalizeStage", "TaggerStage"]
+    cli._save_resume(["NormalizeStage"], stages, "", "ids:1")
+
+    assert cli._load_resume(stages, "", "ids:1") == ["NormalizeStage"]
+    assert cli._load_resume(stages, "", "ids:2") is None
+    assert cli._load_resume(stages, "", "") is None
+
+
+def test_the_selection_key_is_order_and_duplicate_insensitive():
+    from musaeus.cli import _selection_key
+
+    assert _selection_key(None) == ""
+    assert _selection_key([]) == ""
+    assert _selection_key([1, 2, 1]) == "ids:1,2"
+    assert _selection_key([2, 1]) == _selection_key([1, 2])
+
+
+def test_organize_preview_plans_only_the_named_row(tmp_path):
+    """A preview that lists moves the run will not make is worse than none.
+
+    CodeRabbit on #350: `plan_actions` read every catalogued row, while the
+    run was scoped, so `--dry-run --only-file` over-reported. On the parent
+    commit this returns 2 actions for a one-row batch.
+    """
+    from musaeus.stages.organize import OrganizeStage
+
+    alac = tmp_path / "ALAC-Library"
+    (alac / "loose").mkdir(parents=True)
+    cfg = SimpleNamespace(
+        alac_library=alac,
+        alac_archive=None,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        meta_dir=None,
+    )
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT, "
+        "artist TEXT, album TEXT, title TEXT, genre TEXT, audio_hash TEXT)"
+    )
+    rows = []
+    for i, artist in ((1, "Toto"), (2, "Chicago")):
+        p = alac / "loose" / f"{artist} - Song{i}.m4a"
+        p.write_bytes(b"")
+        rows.append((i, str(p), "CATALOGUED", artist, "An Album", f"Song{i}", "Rock", None))
+    conn.executemany(
+        "INSERT INTO archive (id, file_path, status, artist, album, title, genre, audio_hash) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+
+    unscoped, _ = OrganizeStage.plan_actions(conn, cfg)
+    assert len(unscoped) == 2, "the control case must still plan both moves"
+
+    install(conn, [1])
+    scoped, what = OrganizeStage.plan_actions(conn, cfg)
+    assert len(scoped) == 1, f"the preview planned {len(scoped)} moves for a one-row batch"
+    assert "only-file" in what or "batch" in what

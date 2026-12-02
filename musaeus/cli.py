@@ -254,15 +254,38 @@ def _pin_modules() -> tuple[int, list[tuple[str, str]]]:
 _RESUME_FILE = Path.home() / ".config" / "musaeus" / "resume_state.json"
 
 
-def _save_resume(completed: list[str], all_stages: list[str], vault: str = "") -> None:
+def _selection_key(ids: list[int] | None) -> str:
+    """A stable identity for a run's scope, "" when the run is not scoped.
+
+    A scoped run must not resume an unscoped one, or the other way round: a
+    checkpoint left by batch 1 would let batch 2 skip normalize entirely and
+    report success without touching a file (CodeRabbit on #350). "" cannot
+    collide with a real key because a list with no rows is refused.
+    """
+    if not ids:
+        return ""
+    return "ids:" + ",".join(str(i) for i in sorted(set(ids)))
+
+
+def _save_resume(
+    completed: list[str], all_stages: list[str], vault: str = "", selection: str = ""
+) -> None:
     _RESUME_FILE.parent.mkdir(parents=True, exist_ok=True)
     _RESUME_FILE.write_text(
-        json.dumps({"completed": completed, "all_stages": all_stages, "vault": vault}, indent=2),
+        json.dumps(
+            {
+                "completed": completed,
+                "all_stages": all_stages,
+                "vault": vault,
+                "selection": selection,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
 
 
-def _load_resume(all_stages: list[str], vault: str = "") -> list[str] | None:
+def _load_resume(all_stages: list[str], vault: str = "", selection: str = "") -> list[str] | None:
     """The stages a resume may skip: the unbroken run of finished stages from
     the start of the pipeline.
 
@@ -281,6 +304,8 @@ def _load_resume(all_stages: list[str], vault: str = "") -> list[str] | None:
         if state.get("all_stages") != all_stages:
             return None
         if vault and state.get("vault", "") != vault:
+            return None
+        if state.get("selection", "") != selection:
             return None
         done = set(state.get("completed", []))
         prefix: list[str] = []
@@ -614,9 +639,12 @@ def _run_pipeline_inner(
     completed_names: list[str] = []
     stopped = False
 
-    # Check for resume
+    # Check for resume. The selection is part of the identity: a checkpoint
+    # left by batch 1 must not let batch 2 skip normalize and report success
+    # without touching a file (CodeRabbit on #350).
     vault_key = str(cfg.db_path)
-    resume_from = _load_resume(stage_names, vault_key)
+    selection_key = _selection_key(only_ids)
+    resume_from = _load_resume(stage_names, vault_key, selection_key)
     new_work = (
         _inbox_new_work(conn, cfg)
         if resume_from and _resume_would_skip_new_work(resume_from, cfg.inbox)
@@ -664,7 +692,7 @@ def _run_pipeline_inner(
         except KeyboardInterrupt:
             print(f"\n\n  ⚠  Interrupted during {stage_name}.")
             print("  Progress saved — run 'musaeus run' again to resume.\n")
-            _save_resume(completed_names, stage_names, vault_key)
+            _save_resume(completed_names, stage_names, vault_key, selection_key)
             # A run cut short after Finalize has still added tracks, and its
             # records are copied beside the library at the END of a run --
             # which this one never reaches. 2026-09-25: Act 3 was interrupted
@@ -738,7 +766,7 @@ def _run_pipeline_inner(
         # the FAIL it had just reported (CodeRabbit, #333).
         if result.success and not failed_before and not stopping:
             completed_names.append(stage_name)
-            _save_resume(completed_names, stage_names, vault_key)
+            _save_resume(completed_names, stage_names, vault_key, selection_key)
         if not result.success:
             exit_code = 1
             failed_before = True
