@@ -10,8 +10,10 @@ one standard, applied in Act 1, to artist names and song titles:
       after an apostrophe      "Don't", never "Don'T"
       feat. and vs.            left exactly as written
 
-Album names take it too since 2026-10-11 (Grey), without the ALL-CAPS
-repair: RAM, OU812 and BEYONCÉ are written so on purpose.
+Album names took it from 2026-10-11 to 2026-12-01; Grey reversed that, and
+albums are back on title_case.album_title_case (normalize._normalise_album,
+tests/test_album_rule_wiring.py). The ALL-CAPS guard is shared: RAM, OU812 and
+BEYONCÉ are written so on purpose and neither rule touches them.
 
 The rule has to be the LAST word on a name, or two steps rewrite each other
 on every run. Normalize applies it to every catalogued row, and every other
@@ -116,15 +118,16 @@ def test_after_an_apostrophe_the_letter_stays_small(tmp_path):
     assert _normalized(tmp_path, "Dion", "don't stop")[1] == "Don't Stop"
 
 
-def test_album_names_take_every_word_capitalised_too(tmp_path):
-    """Grey, 2026-10-11: albums follow artists and titles, in tags and folders.
-    The 2026-09-16 small-words rule was never wired into any step."""
+def test_albums_do_not_take_every_word_since_2026_12_01(tmp_path):
+    """Grey reversed the album ruling on 2026-12-01: albums take title case,
+    while artist names and song titles keep every word. The wiring and its
+    own tests are in tests/test_album_rule_wiring.py."""
     assert (
-        _normalized(tmp_path, "AC/DC", "Hells Bells", album="Back in Black")[2] == "Back In Black"
+        _normalized(tmp_path, "AC/DC", "Hells Bells", album="Back In Black")[2] == "Back in Black"
     )
     assert _normalized(tmp_path, "Elton John", "Daniel",
-                       album="Don't Shoot Me I'm only the Piano Player")[2] == (
-        "Don't Shoot Me I'm Only The Piano Player"
+                       album="Don't Shoot Me I'm Only The Piano Player")[2] == (
+        "Don't Shoot Me I'm Only the Piano Player"
     )  # fmt: skip
 
 

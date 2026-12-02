@@ -226,10 +226,11 @@ def album_title_case(text: str) -> str:
 # chose every word capitalised for albums too (normalize._normalise_album).
 #
 # Grey reversed that for albums on 2026-12-01 -- "yes on title case for
-# albums" -- so album_title_case above is the album rule again. The guards it
-# needed were measured and added first; wiring it back into
-# normalize._normalise_album is a separate, batched change. Every-word
-# capitalisation still governs artist names and song titles, unchanged.
+# albums" -- so album_title_case above is the album rule again, and it is
+# wired back in: normalize._normalise_album is the one place an album is
+# spelled. The guards it needed were measured and added first, so the wiring
+# changed nothing but the minor words. Every-word capitalisation still
+# governs artist names and song titles, unchanged.
 #
 # It only ever RAISES a first letter. Nothing is lowercased, so every spelling
 # someone chose on purpose survives: ABBA, AC/DC, McCartney, eBay (_is_fixed).

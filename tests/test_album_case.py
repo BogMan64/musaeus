@@ -6,8 +6,10 @@ and stays that way. The exception is a file, not a second rule.
 
 These tests pin both directions: a listed album keeps its spelling and is
 brought back to it if the catalogue already drifted, and an album that is not
-listed still takes the every-word rule. On the old code the first test fails
-with the wrong value ("Never A Dull Moment"), not an ImportError.
+listed takes the rule underneath -- title case since Grey reversed the
+every-word ruling on 2026-12-01 (see tests/test_album_rule_wiring.py). On the
+old code the first test fails with the wrong value ("Never A Dull Moment"),
+not an ImportError.
 """
 
 from __future__ import annotations
@@ -39,17 +41,21 @@ def test_a_listed_album_is_left_alone_once_it_matches(tmp_path, monkeypatch):
     assert stored_album("Never a Dull Moment") == "Never a Dull Moment"
 
 
-def test_an_unlisted_album_still_takes_every_word_capitalised(tmp_path, monkeypatch):
+def test_an_unlisted_album_takes_the_title_case(tmp_path, monkeypatch):
+    """Grey, 2026-12-01: title case again, after the every-word rule of
+    2026-10-11. The pin above overrides it for the albums named; every other
+    album takes the rule."""
     meta = _write(tmp_path, "Never a Dull Moment\n")
     monkeypatch.setenv("MUSAEUS_META_DIR", str(meta))
-    assert stored_album("Back in Black") == "Back In Black"
-    assert stored_album("Never A Dull Moment Live") == "Never A Dull Moment Live"
+    assert stored_album("Back In Black") == "Back in Black"
+    assert stored_album("Never A Dull Moment Live") == "Never a Dull Moment Live"
 
 
 def test_no_file_means_no_exception(tmp_path, monkeypatch):
+    """No pin file: the rule alone decides, and it is title case now."""
     monkeypatch.setenv("MUSAEUS_META_DIR", str(tmp_path))
     assert pinned_album("Never a Dull Moment") is None
-    assert stored_album("Never A Dull Moment") == "Never A Dull Moment"
+    assert stored_album("Never A Dull Moment") == "Never a Dull Moment"
 
 
 def test_the_loader_ignores_comments_and_blank_lines(tmp_path):
