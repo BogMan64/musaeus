@@ -123,6 +123,7 @@ import atexit
 import contextlib
 import json
 import logging
+import sqlite3
 import sys
 import traceback
 from pathlib import Path
@@ -253,15 +254,38 @@ def _pin_modules() -> tuple[int, list[tuple[str, str]]]:
 _RESUME_FILE = Path.home() / ".config" / "musaeus" / "resume_state.json"
 
 
-def _save_resume(completed: list[str], all_stages: list[str], vault: str = "") -> None:
+def _selection_key(ids: list[int] | None) -> str:
+    """A stable identity for a run's scope, "" when the run is not scoped.
+
+    A scoped run must not resume an unscoped one, or the other way round: a
+    checkpoint left by batch 1 would let batch 2 skip normalize entirely and
+    report success without touching a file (CodeRabbit on #350). "" cannot
+    collide with a real key because a list with no rows is refused.
+    """
+    if not ids:
+        return ""
+    return "ids:" + ",".join(str(i) for i in sorted(set(ids)))
+
+
+def _save_resume(
+    completed: list[str], all_stages: list[str], vault: str = "", selection: str = ""
+) -> None:
     _RESUME_FILE.parent.mkdir(parents=True, exist_ok=True)
     _RESUME_FILE.write_text(
-        json.dumps({"completed": completed, "all_stages": all_stages, "vault": vault}, indent=2),
+        json.dumps(
+            {
+                "completed": completed,
+                "all_stages": all_stages,
+                "vault": vault,
+                "selection": selection,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
 
 
-def _load_resume(all_stages: list[str], vault: str = "") -> list[str] | None:
+def _load_resume(all_stages: list[str], vault: str = "", selection: str = "") -> list[str] | None:
     """The stages a resume may skip: the unbroken run of finished stages from
     the start of the pipeline.
 
@@ -280,6 +304,8 @@ def _load_resume(all_stages: list[str], vault: str = "") -> list[str] | None:
         if state.get("all_stages") != all_stages:
             return None
         if vault and state.get("vault", "") != vault:
+            return None
+        if state.get("selection", "") != selection:
             return None
         done = set(state.get("completed", []))
         prefix: list[str] = []
@@ -432,6 +458,85 @@ def _reject_unsafe_dry_run(stages: list[type[BaseStage]], dry_run: bool) -> int 
     return 2
 
 
+def _only_file_request(args: argparse.Namespace) -> dict:
+    """Carry the list's path into the run. The list is read under the lock.
+
+    Resolving here instead used to be the whole design -- a typo stopped the
+    run before anything was written. It also read the list BEFORE the masters
+    lock was taken, and `rebuild-from-disk --promote` holds that same lock and
+    inserts the carried rows WITHOUT their id (`rebuild_from_disk.promote`),
+    so a promotion in the gap renumbers `archive`. An id read before it then
+    names a different song: organize would move the wrong file, normalize or
+    tagger would edit the wrong row (CodeRabbit on #350).
+
+    So the path travels and `_resolve_only_file` reads the list with the lock
+    already held. A bad list still stops the run before any stage -- it is
+    raised inside the lock instead of just before it.
+    """
+    raw = getattr(args, "only_file", None)
+    if raw is None:
+        return {}
+    from .only_files import PATH_KEY
+
+    return {PATH_KEY: _require_only_file_path(raw)}
+
+
+def _require_only_file_path(value: object) -> str:
+    """The list path, refusing an option that is present but empty.
+
+    `--only-file "$BATCH"` with `BATCH` unset expands to `--only-file ""`.
+    Reading that as "no scope" ran the whole catalogue while the operator
+    believed a batch of ten was running -- the exact failure the switch
+    exists to prevent, and the reverse of what the empty list is refused
+    for (CodeRabbit on #350, 2026-12-02). A path of spaces is no better.
+    """
+    text = str(value)
+    if not text.strip():
+        print(
+            "ERROR: --only-file was given an empty value; it must name a list "
+            "file. Leave the option out to run the whole catalogue.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return text
+
+
+def _resolve_only_file(stash: dict | None) -> dict:
+    """Read the `--only-file` list and put its ids in the stash.
+
+    Called with the masters lock already held for a real run (see
+    `_only_file_request`), or with no lock for a preview -- a preview changes
+    nothing, so nothing can renumber the catalogue under it. Raises
+    SystemExit(2) on an unusable list, with nothing touched.
+    """
+    stash = dict(stash or {})
+    from .only_files import PATH_KEY, STASH_KEY
+
+    raw = stash.get(PATH_KEY)
+    if raw is None:
+        return stash
+    raw = _require_only_file_path(raw)  # an empty path never reaches `load`
+    from .only_files import OnlyFileError, load
+
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    try:
+        conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
+        try:
+            ids = load(conn, Path(raw))
+        finally:
+            conn.close()
+    except OnlyFileError as exc:
+        print(f"ERROR: --only-file {raw}: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    print(f"  --only-file {raw}: {len(ids)} row(s)")
+    stash[STASH_KEY] = ids
+    return stash
+
+
 def _run_pipeline(
     stages: list[type[BaseStage]],
     dry_run: bool,
@@ -443,9 +548,13 @@ def _run_pipeline(
     backup, repair or second run reads or changes them meanwhile (review of
     #87, findings 9 and 10). A dry run changes nothing and takes no lock.
     Returns EXIT_BUSY (75) when another job holds it.
+
+    A `--only-file` list is read inside that lock, not before it: the ids it
+    resolves to are only true while nothing can swap `archive` underneath them
+    (CodeRabbit on #350). See `_only_file_request`.
     """
     if dry_run:
-        return _run_pipeline_inner(stages, dry_run, stash)
+        return _run_pipeline_inner(stages, dry_run, _resolve_only_file(stash))
     try:
         cfg = get_config()
     except ValueError:
@@ -478,7 +587,11 @@ def _run_pipeline(
     names = ", ".join(cls.__name__ for cls in stages)
     try:
         with masters_lock(runs_root, exclusive=True, what=f"musaeus pipeline ({names})"):
-            return _run_pipeline_inner(stages, dry_run, stash)
+            # The --only-file list is read HERE, under the lock. An id read
+            # before it can be renumbered by a promotion in the gap, because
+            # promote() keeps the carried rows without their id (CodeRabbit
+            # on #350).
+            return _run_pipeline_inner(stages, dry_run, _resolve_only_file(stash))
     except MastersBusy as exc:
         print(f"  NOT RUN: {exc}", file=sys.stderr)
         return EXIT_BUSY
@@ -509,7 +622,12 @@ def _run_pipeline_inner(
         from .planner import RunMode, build_plan
 
         cfg = get_config()
-        plan = build_plan(cfg, list(stages), RunMode.PREVIEW)
+        plan = build_plan(
+            cfg,
+            list(stages),
+            RunMode.PREVIEW,
+            only_ids=(stash or {}).get("only_file_ids"),
+        )
         print("\n  MUSAEUS — plan (--dry-run)\n")
         print(plan.render())
         print()
@@ -551,6 +669,15 @@ def _run_pipeline_inner(
     if stash:
         for k, v in stash.items():
             ctx.set(k, v)
+    # A scoped run installs its selection once, here, before any stage can
+    # read a row. The stages join against this temp table (only_files.py),
+    # so "a batch of 10" is one fact for the whole pipeline rather than three
+    # stages each filtering their own copy of the list.
+    only_ids = ctx.get("only_file_ids")
+    if only_ids:
+        from .only_files import install
+
+        install(conn, only_ids)
 
     mode = " [DRY RUN]" if dry_run else ""
     print(f"\nMusaeus pipeline{mode}  —  run_id={ctx.run_id}")
@@ -569,9 +696,12 @@ def _run_pipeline_inner(
     completed_names: list[str] = []
     stopped = False
 
-    # Check for resume
+    # Check for resume. The selection is part of the identity: a checkpoint
+    # left by batch 1 must not let batch 2 skip normalize and report success
+    # without touching a file (CodeRabbit on #350).
     vault_key = str(cfg.db_path)
-    resume_from = _load_resume(stage_names, vault_key)
+    selection_key = _selection_key(only_ids)
+    resume_from = _load_resume(stage_names, vault_key, selection_key)
     new_work = (
         _inbox_new_work(conn, cfg)
         if resume_from and _resume_would_skip_new_work(resume_from, cfg.inbox)
@@ -619,7 +749,7 @@ def _run_pipeline_inner(
         except KeyboardInterrupt:
             print(f"\n\n  ⚠  Interrupted during {stage_name}.")
             print("  Progress saved — run 'musaeus run' again to resume.\n")
-            _save_resume(completed_names, stage_names, vault_key)
+            _save_resume(completed_names, stage_names, vault_key, selection_key)
             # A run cut short after Finalize has still added tracks, and its
             # records are copied beside the library at the END of a run --
             # which this one never reaches. 2026-09-25: Act 3 was interrupted
@@ -693,7 +823,7 @@ def _run_pipeline_inner(
         # the FAIL it had just reported (CodeRabbit, #333).
         if result.success and not failed_before and not stopping:
             completed_names.append(stage_name)
-            _save_resume(completed_names, stage_names, vault_key)
+            _save_resume(completed_names, stage_names, vault_key, selection_key)
         if not result.success:
             exit_code = 1
             failed_before = True
@@ -1959,12 +2089,30 @@ def _build_parser() -> argparse.ArgumentParser:
     # normalize
     normalize_p = sub.add_parser("normalize", help="Article-suffix fix + ALL-CAPS repair")
     normalize_p.add_argument("--dry-run", action="store_true", help="Preview only, no DB changes")
+    normalize_p.add_argument(
+        "--only-file",
+        metavar="PATH",
+        help=(
+            "Limit this run to the rows named in PATH: one archive id or one "
+            "path per line, # for comments. Fails on an unknown or ambiguous "
+            "entry before anything is written."
+        ),
+    )
 
     # organize
     organize_p = sub.add_parser(
         "organize", help="Rename and reorganize files into Artist/Album/ structure"
     )
     organize_p.add_argument("--dry-run", action="store_true", help="Preview only, no file moves")
+    organize_p.add_argument(
+        "--only-file",
+        metavar="PATH",
+        help=(
+            "Limit this run to the rows named in PATH: one archive id or one "
+            "path per line, # for comments. Fails on an unknown or ambiguous "
+            "entry before anything is written."
+        ),
+    )
 
     # sanitize
     sanitize_p = sub.add_parser("sanitize", help="Filesystem-safe metadata (Windows/ExFAT/Android)")
@@ -2028,6 +2176,15 @@ def _build_parser() -> argparse.ArgumentParser:
     # tagger
     tagger_p = sub.add_parser("tagger", help="Write normalised DB metadata back to file tags")
     tagger_p.add_argument("--dry-run", action="store_true", help="Preview only")
+    tagger_p.add_argument(
+        "--only-file",
+        metavar="PATH",
+        help=(
+            "Limit this run to the rows named in PATH: one archive id or one "
+            "path per line, # for comments. Fails on an unknown or ambiguous "
+            "entry before anything is written."
+        ),
+    )
 
     # ghost
     ghost_p = sub.add_parser("ghost", help="Sweep archive for files missing from disk")
@@ -2736,10 +2893,14 @@ def main() -> None:
             sys.exit(_run_pipeline([ScholarStage], dry_run=dry_run))
 
         elif command == "normalize":
-            sys.exit(_run_pipeline([NormalizeStage], dry_run=dry_run))
+            sys.exit(
+                _run_pipeline([NormalizeStage], dry_run=dry_run, stash=_only_file_request(args))
+            )
 
         elif command == "organize":
-            sys.exit(_run_pipeline([OrganizeStage], dry_run=dry_run))
+            sys.exit(
+                _run_pipeline([OrganizeStage], dry_run=dry_run, stash=_only_file_request(args))
+            )
 
         elif command == "sanitize":
             sys.exit(_run_pipeline([SanitizeStage], dry_run=dry_run))
@@ -2773,7 +2934,7 @@ def main() -> None:
             sys.exit(_run_pipeline([ForgeStage], dry_run=dry_run, stash=stash))
 
         elif command == "tagger":
-            sys.exit(_run_pipeline([TaggerStage], dry_run=dry_run))
+            sys.exit(_run_pipeline([TaggerStage], dry_run=dry_run, stash=_only_file_request(args)))
 
         elif command == "ghost":
             sys.exit(_run_pipeline([GhostStage], dry_run=dry_run))

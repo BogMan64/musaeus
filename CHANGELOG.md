@@ -22,6 +22,30 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Added
 
+- `--only-file PATH` on `normalize`, `tagger` and `organize`: a run limited
+  to the rows a list names, one archive id or one path per line. Grey's
+  batch rule (10, then 50, then 100, stopping on anything to repair) needed a
+  switch rather than an edited stage, and a scope that cannot quietly widen.
+  Every ambiguity is an error raised before the first stage runs: an unknown
+  id, an id whose row is not `CATALOGUED`, a path matching nothing, a path
+  matching more than one row, an empty list. `--dry-run` reports the batch
+  size, not the library's. The scope is one temp table for the whole
+  pipeline, so a moved file cannot escape the batch it was selected in, and
+  `normalize` now verifies idempotence over the batch instead of the whole
+  catalogue -- otherwise the first 10-row batch would fail on the 1,313
+  albums the rule had not reached. A scoped run also leaves a shared folder's
+  capitals alone: renaming "Dead or Alive" to "Dead Or Alive" while filing one
+  song takes every other file in that folder with it, and refiles their rows.
+  The list itself is read under the masters lock, not before it: a
+  `rebuild-from-disk --promote` holds that lock and renumbers the catalogue
+  (it carries the rows over without their id), so an id resolved in the gap
+  could name a different song. Errors name the list's physical line, so a
+  comment or a blank line does not point the reader at the wrong one. An
+  option that is present but empty (`--only-file "$BATCH"` with `BATCH`
+  unset) is refused with exit 2 rather than read as "no scope" -- reading it
+  that way ran the whole catalogue while the operator believed a batch of ten
+  was running.
+
 - `scripts/album_names/propose_album_names.py --only-file`: retry exactly the
   rows a service failed to answer, one archive id or file path per line.
   A transport failure is not an answer -- album fill leaves those rows

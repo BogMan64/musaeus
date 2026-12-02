@@ -91,6 +91,7 @@ from ..canon.protected_artists import PROTECTED_ARTIST_NAMES
 from ..context import RunContext, StageResult
 from ..filing import load as filing_load
 from ..filing import ruling_for
+from ..only_files import scope_sql
 from ..windows_paths import MAX_PATH_CHARS
 from .base import BaseStage
 from .normalize import stored_artist
@@ -722,7 +723,17 @@ def _match_folder_capitals(conn: sqlite3.Connection, folder: Path, root: Path) -
     has just made the exact name, so nothing here renames anything. Every
     file in a renamed folder goes with it, so every row naming one follows
     (CodeRabbit on #308: a PENDING file in INBOX would be scanned in again).
+
+    A `--only-file` run does not do it at all (CodeRabbit on #350). The
+    rename is a directory operation: one selected song in a folder of forty
+    would move the other thirty-nine files and refile their rows, so a
+    10-row batch would touch the library. The row of the file this batch
+    did move keeps the capitals the rule asks for, and on a case-blind disk
+    that spelling resolves to the same directory, so nothing is left at a
+    path its row does not name. The capitals wait for an unscoped run.
     """
+    if scope_sql(conn):
+        return
     here = root
     for part in folder.relative_to(root).parts:
         try:
@@ -889,16 +900,24 @@ class OrganizeStage(BaseStage):
         Model earlier moves in file-path order so collision suffixes agree
         with the real stage. The plan describes today's database and disk;
         later pipeline stages may change either before Organize runs.
+
+        A `--only-file` run is previewed as that run: the planner installs the
+        selection on this connection, so the candidates are the batch's, not
+        the library's. Without it the preview listed moves the real run would
+        not make -- a preview that disagrees with the run is worse than none.
+        The `owned` set below stays the whole catalogue on purpose: collision
+        detection needs every path, including rows this batch will not move.
         """
         mb_column = "mb_artist_name" in {
             r[1] for r in conn.execute("PRAGMA table_info(archive)").fetchall()
         }
         mb_sql = "mb_artist_name" if mb_column else "NULL AS mb_artist_name"
+        scope = scope_sql(conn)
         rows = conn.execute(
             f"""SELECT file_path, artist, album, title, genre, {mb_sql}, audio_hash
                   FROM archive
                  WHERE status = 'CATALOGUED' AND artist IS NOT NULL
-                   AND title IS NOT NULL ORDER BY file_path"""
+                   AND title IS NOT NULL{scope} ORDER BY file_path"""
         ).fetchall()
         filing = filing_load(cfg.meta_dir) if getattr(cfg, "meta_dir", None) else {}
         typos = [a for a, near in unmatched_person_acts(conn, filing).items() if near]
@@ -978,7 +997,8 @@ class OrganizeStage(BaseStage):
             owned.add(str(target))
         moves = sum(a["action"] == "move" for a in actions)
         renames = sum(a["action"] == "rename" for a in actions)
-        desc = f"{moves} move(s), {renames} rename(s) on current disk/DB"
+        where = "in the --only-file batch, on current disk/DB" if scope else "on current disk/DB"
+        desc = f"{moves} move(s), {renames} rename(s) {where}"
         if blocked:
             desc += f", {blocked} blocked by a catalogue row at the destination"
         if missing or outside or set_aside:
@@ -1160,13 +1180,15 @@ class OrganizeStage(BaseStage):
         }
         _mb_sql = "mb_artist_name" if _has_mb else "NULL AS mb_artist_name"
 
+        # --only-file: move the rows the batch named, not the library.
+        scope = scope_sql(ctx)
         rows = ctx.conn.execute(
             f"""
             SELECT id, file_path, artist, album, title, genre, {_mb_sql}, audio_hash
             FROM archive
             WHERE status = 'CATALOGUED'
               AND artist IS NOT NULL
-              AND title IS NOT NULL
+              AND title IS NOT NULL{scope}
             ORDER BY file_path
             """
         ).fetchall()

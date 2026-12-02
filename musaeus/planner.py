@@ -191,6 +191,7 @@ def build_plan(
     mode: RunMode = RunMode.PREVIEW,
     *,
     deep: bool = False,
+    only_ids: list[int] | None = None,
 ) -> Plan:
     """Compute what `pipeline` would do, touching nothing.
 
@@ -222,6 +223,13 @@ def build_plan(
     else:
         conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    # A `--only-file` preview counts the batch, not the library. The scope is
+    # installed on this same read-only connection, so a stage's own query --
+    # run or preview -- reads one fact about what was selected.
+    if only_ids:
+        from .only_files import install
+
+        install(conn, only_ids)
     try:
         for st in pipeline:
             action_fn = getattr(st, "plan_actions", None)
