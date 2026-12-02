@@ -723,7 +723,17 @@ def _match_folder_capitals(conn: sqlite3.Connection, folder: Path, root: Path) -
     has just made the exact name, so nothing here renames anything. Every
     file in a renamed folder goes with it, so every row naming one follows
     (CodeRabbit on #308: a PENDING file in INBOX would be scanned in again).
+
+    A `--only-file` run does not do it at all (CodeRabbit on #350). The
+    rename is a directory operation: one selected song in a folder of forty
+    would move the other thirty-nine files and refile their rows, so a
+    10-row batch would touch the library. The row of the file this batch
+    did move keeps the capitals the rule asks for, and on a case-blind disk
+    that spelling resolves to the same directory, so nothing is left at a
+    path its row does not name. The capitals wait for an unscoped run.
     """
+    if scope_sql(conn):
+        return
     here = root
     for part in folder.relative_to(root).parts:
         try:

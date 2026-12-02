@@ -33,7 +33,9 @@ removes them in reviewed batches. Full detail in the sections below.
   pipeline, so a moved file cannot escape the batch it was selected in, and
   `normalize` now verifies idempotence over the batch instead of the whole
   catalogue -- otherwise the first 10-row batch would fail on the 1,313
-  albums the rule had not reached.
+  albums the rule had not reached. A scoped run also leaves a shared folder's
+  capitals alone: renaming "Dead or Alive" to "Dead Or Alive" while filing one
+  song takes every other file in that folder with it, and refiles their rows.
 
 - `scripts/album_names/propose_album_names.py --only-file`: retry exactly the
   rows a service failed to answer, one archive id or file path per line.

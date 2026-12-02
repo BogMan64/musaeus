@@ -9,6 +9,7 @@ every row is still processed, not because of an ImportError.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from types import SimpleNamespace
 
@@ -419,3 +420,71 @@ def test_organize_preview_plans_only_the_named_row(tmp_path):
     scoped, what = OrganizeStage.plan_actions(conn, cfg)
     assert len(scoped) == 1, f"the preview planned {len(scoped)} moves for a one-row batch"
     assert "only-file" in what or "batch" in what
+
+
+def _case_blind_case(tmp_path, name):
+    """A folder under old capitals holding two songs, with a row each.
+
+    This is what a case-blind disk looks like from Python on any disk: the
+    directory on disk spells "Dead or Alive" and the rule asks for "Dead Or
+    Alive", which is the one state `_match_folder_capitals` renames.
+    """
+    root = tmp_path / name
+    album = root / "Rock" / "Dead or Alive" / "Album"
+    album.mkdir(parents=True)
+    picked = album / "Dead or Alive - Song.m4a"
+    other = album / "Dead or Alive - Other.m4a"
+    picked.write_bytes(b"a")
+    other.write_bytes(b"b")
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT)")
+    conn.executemany(
+        "INSERT INTO archive (id, file_path, status) VALUES (?, ?, ?)",
+        [(1, str(picked), "CATALOGUED"), (2, str(other), "CATALOGUED")],
+    )
+    return root, album, conn
+
+
+def test_a_scoped_run_does_not_rename_a_shared_folder(tmp_path):
+    """One selected song must not drag the other thirty-nine along.
+
+    Filing one song on a case-blind disk renames "Dead or Alive" to "Dead Or
+    Alive", and every file in that folder moves with it; `_refile_folder_rows`
+    then rewrites every row under it. Right for a whole-library run (CodeRabbit
+    on #308: a PENDING file would be scanned in again), wrong for a batch: a
+    10-row run would move rows it never named (CodeRabbit on #350).
+
+    The row this batch did move keeps the capitals the rule asks for, and on a
+    case-blind disk that spelling resolves to the same directory, so nothing is
+    left at a path its row does not name.
+    """
+    from musaeus.stages.organize import _match_folder_capitals
+
+    root, album, conn = _case_blind_case(tmp_path, "scoped")
+    install(conn, [1])
+    _match_folder_capitals(conn, root / "Rock" / "Dead Or Alive" / "Album", root)
+
+    assert sorted(os.listdir(root / "Rock")) == ["Dead or Alive"], (
+        "a scoped run renamed a folder it does not own"
+    )
+    paths = [r[0] for r in conn.execute("SELECT file_path FROM archive ORDER BY id")]
+    assert paths == [
+        str(album / "Dead or Alive - Song.m4a"),
+        str(album / "Dead or Alive - Other.m4a"),
+    ], f"a scoped run refiled rows it did not select: {paths}"
+
+
+def test_an_unscoped_run_still_renames_the_folder_and_its_rows_follow(tmp_path):
+    """The control: the fix must not disarm #308 for a whole-library run."""
+    from musaeus.stages.organize import _match_folder_capitals
+
+    root, _album, conn = _case_blind_case(tmp_path, "unscoped")
+    _match_folder_capitals(conn, root / "Rock" / "Dead Or Alive" / "Album", root)
+
+    assert sorted(os.listdir(root / "Rock")) == ["Dead Or Alive"]
+    refiled = conn.execute(
+        "SELECT COUNT(*) FROM archive WHERE file_path LIKE ?",
+        (str(root / "Rock" / "Dead Or Alive" / "Album") + "%",),
+    ).fetchone()[0]
+    assert refiled == 2, "the folder moved but its rows did not follow it"
