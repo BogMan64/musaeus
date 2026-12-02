@@ -41,6 +41,7 @@ from typing import Any
 
 from ..artist_form import ampersand, has_article, sort_form, tag_artist
 from ..context import RunContext, StageResult
+from ..only_files import scope_sql
 from ..playlist_album import is_playlist_album
 from ..safe_save import write_beside
 from .album_fill import CLEARED_BY_CHECK
@@ -433,8 +434,14 @@ class TaggerStage(BaseStage):
     @classmethod
     def plan_candidates(cls, conn, cfg) -> tuple[int, str]:
         """Rows this stage would act on. Read-only; see planner.py."""
-        n = conn.execute("SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'").fetchone()[0]
-        return int(n), "catalogued files whose tags would be checked"
+        scope = scope_sql(conn)
+        n = conn.execute(
+            f"SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'{scope}"
+        ).fetchone()[0]
+        what = "catalogued files whose tags would be checked"
+        if scope:
+            what = "files in the --only-file batch whose tags would be checked"
+        return int(n), what
 
     NAME = "tagger"
 
@@ -450,11 +457,13 @@ class TaggerStage(BaseStage):
         # album_verified_at belongs to album-fill and may not exist yet.
         cols = {r[1] for r in ctx.conn.execute("PRAGMA table_info(archive)")}
         verified = ", album_verified_at" if "album_verified_at" in cols else ""
+        # --only-file: a batch writes the rows it named, not the library.
+        scope = scope_sql(ctx)
         rows = ctx.conn.execute(
             f"""
             SELECT file_path, artist, album, title, genre, year, track{verified}
               FROM archive
-             WHERE status = 'CATALOGUED'
+             WHERE status = 'CATALOGUED'{scope}
              ORDER BY artist, album, track
             """
         ).fetchall()

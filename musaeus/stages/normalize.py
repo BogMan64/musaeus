@@ -57,6 +57,7 @@ import re
 import unicodedata
 
 from ..context import RunContext, StageResult
+from ..only_files import scope_sql
 from ..title_case import every_word_capitalised
 from .base import BaseStage
 
@@ -648,8 +649,14 @@ class NormalizeStage(BaseStage):
     @classmethod
     def plan_candidates(cls, conn, cfg) -> tuple[int, str]:
         """Rows this stage would act on. Read-only; see planner.py."""
-        n = conn.execute("SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'").fetchone()[0]
-        return int(n), "rows whose artist/title would be normalised"
+        scope = scope_sql(conn)
+        n = conn.execute(
+            f"SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'{scope}"
+        ).fetchone()[0]
+        what = "rows whose artist/title would be normalised"
+        if scope:
+            what = "rows in the --only-file batch whose artist/title would be normalised"
+        return int(n), what
 
     NAME = "normalize"
 
@@ -669,10 +676,16 @@ class NormalizeStage(BaseStage):
         normalisation ran over a name it no longer recognised. A check that
         the output is a fixed point catches that on the next pass instead of
         letting it compound.
+        A batch is checked as a batch. `--only-file` limits this post-condition
+        to the rows the run was scoped to: otherwise the first 10-row batch
+        would be failed by the 1,313 albums the rule has not reached yet, and
+        the check would say "the stage left work undone" about work the batch
+        was never asked to do.
         """
+        scope = scope_sql(ctx)
         rows = ctx.conn.execute(
             "SELECT DISTINCT artist FROM archive "
-            "WHERE status='CATALOGUED' AND artist IS NOT NULL AND trim(artist)!=''"
+            f"WHERE status='CATALOGUED' AND artist IS NOT NULL AND trim(artist)!=''{scope}"
         ).fetchall()
         unstable = []
         for r in rows:
@@ -689,7 +702,7 @@ class NormalizeStage(BaseStage):
         # Titles too, since this stage rewrites them (2026-09-25).
         titles = ctx.conn.execute(
             "SELECT DISTINCT title FROM archive "
-            "WHERE status='CATALOGUED' AND title IS NOT NULL AND trim(title)!=''"
+            f"WHERE status='CATALOGUED' AND title IS NOT NULL AND trim(title)!=''{scope}"
         ).fetchall()
         loose = [(r["title"], t) for r in titles if (t := _normalise_title(r["title"])) is not None]
         if loose:
@@ -700,7 +713,7 @@ class NormalizeStage(BaseStage):
         # And albums, since 2026-10-11.
         albums = ctx.conn.execute(
             "SELECT DISTINCT album FROM archive "
-            "WHERE status='CATALOGUED' AND album IS NOT NULL AND trim(album)!=''"
+            f"WHERE status='CATALOGUED' AND album IS NOT NULL AND trim(album)!=''{scope}"
         ).fetchall()
         loose_albums = [
             (r["album"], a) for r in albums if (a := _normalise_album(r["album"])) is not None
@@ -726,12 +739,15 @@ class NormalizeStage(BaseStage):
     def _normalize(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
 
+        # --only-file: one batch, not the library. See only_files.py for why
+        # the scope is a temp table rather than an IN list.
+        scope = scope_sql(ctx)
         rows = ctx.conn.execute(
-            """
+            f"""
             SELECT file_path, artist, title, album
             FROM archive
             WHERE status = 'CATALOGUED'
-              AND (artist IS NOT NULL OR title IS NOT NULL OR album IS NOT NULL)
+              AND (artist IS NOT NULL OR title IS NOT NULL OR album IS NOT NULL){scope}
             ORDER BY file_path
             """
         ).fetchall()

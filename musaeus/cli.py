@@ -123,6 +123,7 @@ import atexit
 import contextlib
 import json
 import logging
+import sqlite3
 import sys
 import traceback
 from pathlib import Path
@@ -432,6 +433,36 @@ def _reject_unsafe_dry_run(stages: list[type[BaseStage]], dry_run: bool) -> int 
     return 2
 
 
+def _only_file_stash(args: argparse.Namespace) -> dict:
+    """Resolve `--only-file` to archive ids before any stage can run.
+
+    Done here, not inside a stage, so a typo in the list stops the run with
+    nothing written -- and so the same error appears in a `--dry-run`, which
+    never builds a RunContext. Raises SystemExit(2) on an unusable list.
+    """
+    raw = getattr(args, "only_file", None)
+    if not raw:
+        return {}
+    from .only_files import OnlyFileError, load
+
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    try:
+        conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
+        try:
+            ids = load(conn, Path(raw))
+        finally:
+            conn.close()
+    except OnlyFileError as exc:
+        print(f"ERROR: --only-file {raw}: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    print(f"  --only-file {raw}: {len(ids)} row(s)")
+    return {"only_file_ids": ids, "only_file_path": str(raw)}
+
+
 def _run_pipeline(
     stages: list[type[BaseStage]],
     dry_run: bool,
@@ -509,7 +540,12 @@ def _run_pipeline_inner(
         from .planner import RunMode, build_plan
 
         cfg = get_config()
-        plan = build_plan(cfg, list(stages), RunMode.PREVIEW)
+        plan = build_plan(
+            cfg,
+            list(stages),
+            RunMode.PREVIEW,
+            only_ids=(stash or {}).get("only_file_ids"),
+        )
         print("\n  MUSAEUS — plan (--dry-run)\n")
         print(plan.render())
         print()
@@ -551,6 +587,15 @@ def _run_pipeline_inner(
     if stash:
         for k, v in stash.items():
             ctx.set(k, v)
+    # A scoped run installs its selection once, here, before any stage can
+    # read a row. The stages join against this temp table (only_files.py),
+    # so "a batch of 10" is one fact for the whole pipeline rather than three
+    # stages each filtering their own copy of the list.
+    only_ids = ctx.get("only_file_ids")
+    if only_ids:
+        from .only_files import install
+
+        install(conn, only_ids)
 
     mode = " [DRY RUN]" if dry_run else ""
     print(f"\nMusaeus pipeline{mode}  —  run_id={ctx.run_id}")
@@ -1959,12 +2004,30 @@ def _build_parser() -> argparse.ArgumentParser:
     # normalize
     normalize_p = sub.add_parser("normalize", help="Article-suffix fix + ALL-CAPS repair")
     normalize_p.add_argument("--dry-run", action="store_true", help="Preview only, no DB changes")
+    normalize_p.add_argument(
+        "--only-file",
+        metavar="PATH",
+        help=(
+            "Limit this run to the rows named in PATH: one archive id or one "
+            "path per line, # for comments. Fails on an unknown or ambiguous "
+            "entry before anything is written."
+        ),
+    )
 
     # organize
     organize_p = sub.add_parser(
         "organize", help="Rename and reorganize files into Artist/Album/ structure"
     )
     organize_p.add_argument("--dry-run", action="store_true", help="Preview only, no file moves")
+    organize_p.add_argument(
+        "--only-file",
+        metavar="PATH",
+        help=(
+            "Limit this run to the rows named in PATH: one archive id or one "
+            "path per line, # for comments. Fails on an unknown or ambiguous "
+            "entry before anything is written."
+        ),
+    )
 
     # sanitize
     sanitize_p = sub.add_parser("sanitize", help="Filesystem-safe metadata (Windows/ExFAT/Android)")
@@ -2028,6 +2091,15 @@ def _build_parser() -> argparse.ArgumentParser:
     # tagger
     tagger_p = sub.add_parser("tagger", help="Write normalised DB metadata back to file tags")
     tagger_p.add_argument("--dry-run", action="store_true", help="Preview only")
+    tagger_p.add_argument(
+        "--only-file",
+        metavar="PATH",
+        help=(
+            "Limit this run to the rows named in PATH: one archive id or one "
+            "path per line, # for comments. Fails on an unknown or ambiguous "
+            "entry before anything is written."
+        ),
+    )
 
     # ghost
     ghost_p = sub.add_parser("ghost", help="Sweep archive for files missing from disk")
@@ -2736,10 +2808,10 @@ def main() -> None:
             sys.exit(_run_pipeline([ScholarStage], dry_run=dry_run))
 
         elif command == "normalize":
-            sys.exit(_run_pipeline([NormalizeStage], dry_run=dry_run))
+            sys.exit(_run_pipeline([NormalizeStage], dry_run=dry_run, stash=_only_file_stash(args)))
 
         elif command == "organize":
-            sys.exit(_run_pipeline([OrganizeStage], dry_run=dry_run))
+            sys.exit(_run_pipeline([OrganizeStage], dry_run=dry_run, stash=_only_file_stash(args)))
 
         elif command == "sanitize":
             sys.exit(_run_pipeline([SanitizeStage], dry_run=dry_run))
@@ -2773,7 +2845,7 @@ def main() -> None:
             sys.exit(_run_pipeline([ForgeStage], dry_run=dry_run, stash=stash))
 
         elif command == "tagger":
-            sys.exit(_run_pipeline([TaggerStage], dry_run=dry_run))
+            sys.exit(_run_pipeline([TaggerStage], dry_run=dry_run, stash=_only_file_stash(args)))
 
         elif command == "ghost":
             sys.exit(_run_pipeline([GhostStage], dry_run=dry_run))

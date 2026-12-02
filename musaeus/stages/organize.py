@@ -91,6 +91,7 @@ from ..canon.protected_artists import PROTECTED_ARTIST_NAMES
 from ..context import RunContext, StageResult
 from ..filing import load as filing_load
 from ..filing import ruling_for
+from ..only_files import scope_sql
 from ..windows_paths import MAX_PATH_CHARS
 from .base import BaseStage
 from .normalize import stored_artist
@@ -1160,13 +1161,15 @@ class OrganizeStage(BaseStage):
         }
         _mb_sql = "mb_artist_name" if _has_mb else "NULL AS mb_artist_name"
 
+        # --only-file: move the rows the batch named, not the library.
+        scope = scope_sql(ctx)
         rows = ctx.conn.execute(
             f"""
             SELECT id, file_path, artist, album, title, genre, {_mb_sql}, audio_hash
             FROM archive
             WHERE status = 'CATALOGUED'
               AND artist IS NOT NULL
-              AND title IS NOT NULL
+              AND title IS NOT NULL{scope}
             ORDER BY file_path
             """
         ).fetchall()

@@ -1,0 +1,321 @@
+"""`--only-file`: a run limited to the rows a person named.
+
+Grey's batch rule needs a switch that cannot quietly widen: apply to 10, then
+50, then 100, and stop if anything needs repair. The three stage tests at the
+bottom are the ones that matter -- they run the real stage against a small
+catalogue and fail on the parent commit (`5***` ignoring the list) because
+every row is still processed, not because of an ImportError.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+from musaeus.only_files import (
+    OnlyFileError,
+    install,
+    read_entries,
+    resolve,
+    scope_sql,
+    selected,
+)
+
+# ── reading the list file ────────────────────────────────────────────────────
+
+
+def test_blank_lines_and_comments_are_ignored(tmp_path):
+    p = tmp_path / "batch.txt"
+    p.write_text(
+        "# album title case, batch 1 of 10\n"
+        "\n"
+        "  12407  \n"
+        "\t# a note that is indented\n"
+        "Rock/Rod Stewart/Never a Dull Moment/01 - Maggie May.m4a\n"
+        "\n",
+        encoding="utf-8",
+    )
+    assert read_entries(p) == [
+        "12407",
+        "Rock/Rod Stewart/Never a Dull Moment/01 - Maggie May.m4a",
+    ]
+
+
+def test_a_byte_order_mark_does_not_corrupt_the_first_entry(tmp_path):
+    """Notepad writes one. It made the first id unreadable as an id."""
+    p = tmp_path / "batch.txt"
+    p.write_bytes(b"\xef\xbb\xbf12407\n")
+    assert read_entries(p) == ["12407"]
+
+
+def test_a_missing_list_is_an_error_not_an_empty_batch(tmp_path):
+    with pytest.raises(OnlyFileError, match="no such list file"):
+        read_entries(tmp_path / "nope.txt")
+
+
+def test_a_directory_is_not_a_list(tmp_path):
+    with pytest.raises(OnlyFileError, match="not a regular file"):
+        read_entries(tmp_path)
+
+
+# ── resolving entries to ids ────────────────────────────────────────────────
+
+
+@pytest.fixture
+def conn() -> sqlite3.Connection:
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT, "
+        "artist TEXT, title TEXT, album TEXT)"
+    )
+    c.executemany(
+        "INSERT INTO archive (id, file_path, status) VALUES (?, ?, ?)",
+        [
+            (1, "/vault/ALAC-Archival/Rock/Rod Stewart/Never a Dull Moment/01.m4a", "CATALOGUED"),
+            (2, "/vault/ALAC-Archival/Rock/Rod Stewart/An Old Raincoat/01.m4a", "CATALOGUED"),
+            (3, "/vault/ALAC-Archival/Jazz/Bill Evans/Undercurrent/01.m4a", "REVIEW"),
+            (4, "/vault/ALAC-Archival/Rock/Rod Stewart/01.m4a", "CATALOGUED"),
+            # The same album under a second prefix, so a bare tail matches two.
+            (5, "/backup/ALAC-Archival/Rock/Rod Stewart/An Old Raincoat/01.m4a", "CATALOGUED"),
+        ],
+    )
+    return c
+
+
+def test_an_id_resolves_to_itself(conn):
+    assert resolve(conn, ["1", "2"]) == [1, 2]
+
+
+def test_ids_keep_the_order_of_the_list(conn):
+    assert resolve(conn, ["2", "1"]) == [2, 1]
+
+
+def test_a_duplicate_is_collapsed_not_run_twice(conn):
+    assert resolve(conn, ["1", "1", "2"]) == [1, 2]
+
+
+def test_an_unknown_id_names_its_line(conn):
+    with pytest.raises(OnlyFileError, match="line 2: no archive row has id 999"):
+        resolve(conn, ["1", "999"])
+
+
+def test_a_row_that_is_not_catalogued_is_refused(conn):
+    """A batch rewrites masters. REVIEW is not a master, and selecting it
+    silently would make the batch act on nothing while reporting success."""
+    with pytest.raises(OnlyFileError, match="id 3 is REVIEW"):
+        resolve(conn, ["3"])
+
+
+def test_a_full_path_resolves(conn):
+    assert resolve(conn, ["/vault/ALAC-Archival/Rock/Rod Stewart/Never a Dull Moment/01.m4a"]) == [
+        1
+    ]
+
+
+def test_a_path_to_a_non_catalogued_row_is_refused_too(conn):
+    """The id spelling is refused; the path spelling must not be a back door."""
+    with pytest.raises(OnlyFileError, match="is REVIEW, not CATALOGUED"):
+        resolve(conn, ["/vault/ALAC-Archival/Jazz/Bill Evans/Undercurrent/01.m4a"])
+
+
+def test_an_unknown_path_is_an_error(conn):
+    with pytest.raises(OnlyFileError, match="no archive row matches"):
+        resolve(conn, ["Rock/Nobody/Nowhere/01.m4a"])
+
+
+def test_a_path_suffix_resolves_so_a_person_need_not_paste_the_prefix(conn):
+    assert resolve(conn, ["Rock/Rod Stewart/Never a Dull Moment/01.m4a"]) == [1]
+
+
+def test_a_suffix_that_matches_two_rows_is_refused_and_shows_them(conn):
+    """The same album under two prefixes; guessing would rewrite the wrong one."""
+    with pytest.raises(OnlyFileError, match="matches 2 rows") as exc:
+        resolve(conn, ["An Old Raincoat/01.m4a"])
+    assert "2  /vault/ALAC-Archival/Rock/Rod Stewart/An Old" in str(exc.value)
+    assert "5  /backup/ALAC-Archival/Rock/Rod Stewart/An Old" in str(exc.value)
+
+
+def test_a_wildcard_in_a_path_is_not_a_pattern(conn):
+    """`_` and `%` are legal in a filename. An unescaped LIKE would match a
+    row the person did not name -- the one failure a batch file cannot have."""
+    with pytest.raises(OnlyFileError, match="no archive row matches"):
+        resolve(conn, ["Rock/Rod Stewart/Never_%.m4a"])
+
+
+def test_an_empty_list_is_an_error(conn):
+    with pytest.raises(OnlyFileError, match="names no rows"):
+        resolve(conn, [])
+
+
+# ── the scope the stages join against ───────────────────────────────────────
+
+
+def test_an_unscoped_connection_gets_no_clause():
+    assert scope_sql(sqlite3.connect(":memory:")) == ""
+
+
+def test_a_scoped_connection_gets_the_join(conn):
+    install(conn, [1, 2])
+    assert "only_file_ids" in scope_sql(conn)
+
+
+def test_an_empty_selection_removes_the_scope_instead_of_selecting_nothing(conn):
+    """Zero rows installed must mean "unscoped", not "match nothing" -- a
+    resumed run that selected nothing would otherwise report success."""
+    install(conn, [1])
+    install(conn, [])
+    assert scope_sql(conn) == ""
+
+
+def test_installing_twice_does_not_keep_the_first_batch(conn):
+    """A resumed run must select its own rows, not the union with the last."""
+    install(conn, [1, 2])
+    install(conn, [2])
+    assert selected(SimpleNamespace(get=lambda k, d=None: [2])) == frozenset({2})
+    assert [r[0] for r in conn.execute("SELECT id FROM only_file_ids ORDER BY id")] == [2]
+
+
+# ── the three stages honour the selection ───────────────────────────────────
+#
+# These are the regression tests. On the parent commit the stash is ignored
+# and every row is processed, so the counts below are 2 instead of 1 -- a
+# wrong number, not an ImportError. The temp table is created with raw SQL
+# here on purpose: the test must not depend on the module it is testing.
+
+
+def _scope(conn, ids):
+    conn.execute("CREATE TEMP TABLE IF NOT EXISTS only_file_ids (id INTEGER PRIMARY KEY)")
+    conn.execute("DELETE FROM only_file_ids")
+    conn.executemany("INSERT INTO only_file_ids (id) VALUES (?)", [(i,) for i in ids])
+
+
+class _Ctx:
+    """The parts of RunContext these three code paths actually use."""
+
+    def __init__(self, conn, ids=None):
+        self.conn = conn
+        self._stash = {"only_file_ids": ids} if ids else {}
+        self.events = []
+        self.results = []
+
+    def get(self, key, default=None):
+        return self._stash.get(key, default)
+
+    def set(self, key, value):
+        self._stash[key] = value
+
+    def log_event(self, name, **kwargs):
+        self.events.append((name, kwargs))
+
+    def record_stage(self, result):
+        self.results.append(result)
+
+
+@pytest.fixture
+def batch_db() -> sqlite3.Connection:
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT, "
+        "artist TEXT, album TEXT, title TEXT, genre TEXT, year TEXT, track TEXT, "
+        "mb_artist_name TEXT, audio_hash TEXT, album_verified_at TEXT)"
+    )
+    c.executemany(
+        "INSERT INTO archive (id, file_path, status, artist, album, title) "
+        "VALUES (?, ?, 'CATALOGUED', ?, ?, ?)",
+        [
+            (1, "/vault/a/the Band/one.m4a", "the Band", "Music From Big Pink", "The Weight"),
+            (2, "/vault/a/the Chieftains/two.m4a", "the Chieftains", "The Best Of", "Carol"),
+        ],
+    )
+    return c
+
+
+def test_tagger_reads_only_the_named_row(batch_db):
+    from musaeus.stages.tagger import TaggerStage
+
+    _scope(batch_db, [1])
+    pending = TaggerStage()._get_pending(_Ctx(batch_db, [1]))
+
+    assert [r["file_path"] for r in pending] == ["/vault/a/the Band/one.m4a"]
+
+
+def test_normalize_rewrites_only_the_named_row(batch_db):
+    """Both rows need the article fixed; only one was named."""
+    from musaeus.stages.normalize import NormalizeStage
+
+    _scope(batch_db, [1])
+    result = NormalizeStage()._normalize(_Ctx(batch_db, [1]), dry_run=True)
+
+    assert result.files_processed == 1, "normalize processed rows the batch did not name"
+
+
+def test_normalize_verification_is_scoped_to_the_batch():
+    """The unselected row is still wrong, and that must not fail the batch.
+
+    A 10-row batch cannot be asked to prove the other 7,965 rows are fixed;
+    the global check would report "left work undone" about work it was not
+    given, and every batch would fail. Row 1 is already a fixed point, row 2
+    is not -- so the only thing that decides the answer is the scope.
+    """
+    from musaeus.stages.normalize import NormalizeStage
+
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, status TEXT, artist TEXT, "
+        "title TEXT, album TEXT, file_path TEXT)"
+    )
+    c.executemany(
+        "INSERT INTO archive (id, status, artist, title) VALUES (?, 'CATALOGUED', ?, ?)",
+        [
+            (1, "The Band", "The Weight"),
+            (2, "the Chieftains", "Carol"),
+        ],
+    )
+    _scope(c, [1])
+    stage = NormalizeStage()
+    ctx = _Ctx(c, [1])
+
+    problems = stage.verify_effect(ctx, stage._make_result(dry_run=True))
+
+    assert not problems, problems
+
+
+def test_organize_moves_only_the_named_row(batch_db, tmp_path):
+    from musaeus.stages.organize import OrganizeStage
+
+    alac = tmp_path / "ALAC-Library"
+    (alac / "x").mkdir(parents=True)
+    cfg = SimpleNamespace(
+        alac_library=alac,
+        alac_archive=None,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        meta_dir=None,
+    )
+    ctx = _Ctx(batch_db, [1])
+    ctx.config = cfg
+    _scope(batch_db, [1])
+
+    result = OrganizeStage()._organize(ctx, dry_run=True)
+
+    assert result.files_processed <= 1, "organize considered rows the batch did not name"
+
+
+def test_the_three_batch_stages_accept_the_flag_and_nothing_else_does():
+    """The switch is on normalize, tagger and organize -- the three stages a
+    metadata rule runs through. A wider flag would let a batch reach a stage
+    that has no row filter to honour it, and `--only-file` would then be a
+    no-op that looks like a scope."""
+    from musaeus.cli import _build_parser
+
+    parser = _build_parser()
+    subs = next(
+        a for a in parser._actions if isinstance(a, __import__("argparse")._SubParsersAction)
+    )
+    holders = {name for name, sub in subs.choices.items() if "--only-file" in sub.format_help()}
+    assert holders == {"normalize", "tagger", "organize"}, holders

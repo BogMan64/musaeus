@@ -22,6 +22,19 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Added
 
+- `--only-file PATH` on `normalize`, `tagger` and `organize`: a run limited
+  to the rows a list names, one archive id or one path per line. Grey's
+  batch rule (10, then 50, then 100, stopping on anything to repair) needed a
+  switch rather than an edited stage, and a scope that cannot quietly widen.
+  Every ambiguity is an error raised before the first stage runs: an unknown
+  id, an id whose row is not `CATALOGUED`, a path matching nothing, a path
+  matching more than one row, an empty list. `--dry-run` reports the batch
+  size, not the library's. The scope is one temp table for the whole
+  pipeline, so a moved file cannot escape the batch it was selected in, and
+  `normalize` now verifies idempotence over the batch instead of the whole
+  catalogue -- otherwise the first 10-row batch would fail on the 1,313
+  albums the rule had not reached.
+
 - `scripts/album_names/propose_album_names.py --only-file`: retry exactly the
   rows a service failed to answer, one archive id or file path per line.
   A transport failure is not an answer -- album fill leaves those rows
