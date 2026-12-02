@@ -458,16 +458,43 @@ def _reject_unsafe_dry_run(stages: list[type[BaseStage]], dry_run: bool) -> int 
     return 2
 
 
-def _only_file_stash(args: argparse.Namespace) -> dict:
-    """Resolve `--only-file` to archive ids before any stage can run.
+def _only_file_request(args: argparse.Namespace) -> dict:
+    """Carry the list's path into the run. The list is read under the lock.
 
-    Done here, not inside a stage, so a typo in the list stops the run with
-    nothing written -- and so the same error appears in a `--dry-run`, which
-    never builds a RunContext. Raises SystemExit(2) on an unusable list.
+    Resolving here instead used to be the whole design -- a typo stopped the
+    run before anything was written. It also read the list BEFORE the masters
+    lock was taken, and `rebuild-from-disk --promote` holds that same lock and
+    inserts the carried rows WITHOUT their id (`rebuild_from_disk.promote`),
+    so a promotion in the gap renumbers `archive`. An id read before it then
+    names a different song: organize would move the wrong file, normalize or
+    tagger would edit the wrong row (CodeRabbit on #350).
+
+    So the path travels and `_resolve_only_file` reads the list with the lock
+    already held. A bad list still stops the run before any stage -- it is
+    raised inside the lock instead of just before it.
     """
     raw = getattr(args, "only_file", None)
     if not raw:
         return {}
+    from .only_files import PATH_KEY
+
+    return {PATH_KEY: str(raw)}
+
+
+def _resolve_only_file(stash: dict | None) -> dict:
+    """Read the `--only-file` list and put its ids in the stash.
+
+    Called with the masters lock already held for a real run (see
+    `_only_file_request`), or with no lock for a preview -- a preview changes
+    nothing, so nothing can renumber the catalogue under it. Raises
+    SystemExit(2) on an unusable list, with nothing touched.
+    """
+    stash = dict(stash or {})
+    from .only_files import PATH_KEY, STASH_KEY
+
+    raw = stash.get(PATH_KEY)
+    if not raw:
+        return stash
     from .only_files import OnlyFileError, load
 
     try:
@@ -485,7 +512,8 @@ def _only_file_stash(args: argparse.Namespace) -> dict:
         print(f"ERROR: --only-file {raw}: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
     print(f"  --only-file {raw}: {len(ids)} row(s)")
-    return {"only_file_ids": ids, "only_file_path": str(raw)}
+    stash[STASH_KEY] = ids
+    return stash
 
 
 def _run_pipeline(
@@ -499,9 +527,13 @@ def _run_pipeline(
     backup, repair or second run reads or changes them meanwhile (review of
     #87, findings 9 and 10). A dry run changes nothing and takes no lock.
     Returns EXIT_BUSY (75) when another job holds it.
+
+    A `--only-file` list is read inside that lock, not before it: the ids it
+    resolves to are only true while nothing can swap `archive` underneath them
+    (CodeRabbit on #350). See `_only_file_request`.
     """
     if dry_run:
-        return _run_pipeline_inner(stages, dry_run, stash)
+        return _run_pipeline_inner(stages, dry_run, _resolve_only_file(stash))
     try:
         cfg = get_config()
     except ValueError:
@@ -534,7 +566,11 @@ def _run_pipeline(
     names = ", ".join(cls.__name__ for cls in stages)
     try:
         with masters_lock(runs_root, exclusive=True, what=f"musaeus pipeline ({names})"):
-            return _run_pipeline_inner(stages, dry_run, stash)
+            # The --only-file list is read HERE, under the lock. An id read
+            # before it can be renumbered by a promotion in the gap, because
+            # promote() keeps the carried rows without their id (CodeRabbit
+            # on #350).
+            return _run_pipeline_inner(stages, dry_run, _resolve_only_file(stash))
     except MastersBusy as exc:
         print(f"  NOT RUN: {exc}", file=sys.stderr)
         return EXIT_BUSY
@@ -2836,10 +2872,14 @@ def main() -> None:
             sys.exit(_run_pipeline([ScholarStage], dry_run=dry_run))
 
         elif command == "normalize":
-            sys.exit(_run_pipeline([NormalizeStage], dry_run=dry_run, stash=_only_file_stash(args)))
+            sys.exit(
+                _run_pipeline([NormalizeStage], dry_run=dry_run, stash=_only_file_request(args))
+            )
 
         elif command == "organize":
-            sys.exit(_run_pipeline([OrganizeStage], dry_run=dry_run, stash=_only_file_stash(args)))
+            sys.exit(
+                _run_pipeline([OrganizeStage], dry_run=dry_run, stash=_only_file_request(args))
+            )
 
         elif command == "sanitize":
             sys.exit(_run_pipeline([SanitizeStage], dry_run=dry_run))
@@ -2873,7 +2913,7 @@ def main() -> None:
             sys.exit(_run_pipeline([ForgeStage], dry_run=dry_run, stash=stash))
 
         elif command == "tagger":
-            sys.exit(_run_pipeline([TaggerStage], dry_run=dry_run, stash=_only_file_stash(args)))
+            sys.exit(_run_pipeline([TaggerStage], dry_run=dry_run, stash=_only_file_request(args)))
 
         elif command == "ghost":
             sys.exit(_run_pipeline([GhostStage], dry_run=dry_run))

@@ -59,11 +59,12 @@ class OnlyFileError(ValueError):
     """The list cannot be honoured as written. Nothing has been touched."""
 
 
-def read_entries(path: Path) -> list[str]:
-    """The meaningful lines of a list file, in order, stripped.
+def _read_numbered(path: Path) -> list[tuple[int, str]]:
+    """The meaningful lines of a list file, each with its physical line number.
 
-    Not a dedupe: `resolve` collapses duplicates after it has checked each
-    entry, so a repeated path still gets its own error if it is wrong.
+    The comment and blank lines are still skipped, but the number kept is the
+    one a person sees in an editor. Numbering the filtered list instead made
+    an id on line 4 report as "line 2" (CodeRabbit on #350).
     """
     if not path.exists():
         raise OnlyFileError(f"no such list file: {path}")
@@ -74,12 +75,21 @@ def read_entries(path: Path) -> list[str]:
     except OSError as exc:
         raise OnlyFileError(f"cannot read {path}: {exc}") from exc
     entries = []
-    for raw in text.splitlines():
+    for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        entries.append(line)
+        entries.append((lineno, line))
     return entries
+
+
+def read_entries(path: Path) -> list[str]:
+    """The meaningful lines of a list file, in order, stripped.
+
+    Not a dedupe: `resolve` collapses duplicates after it has checked each
+    entry, so a repeated path still gets its own error if it is wrong.
+    """
+    return [entry for _, entry in _read_numbered(path)]
 
 
 def _like_pattern(path: str) -> str:
@@ -133,11 +143,18 @@ def _require_catalogued(status: str, lineno: int, entry: str) -> None:
 def resolve(conn: sqlite3.Connection, entries: Iterable[str]) -> list[int]:
     """Turn a list's entries into archive ids, in file order, deduped.
 
-    Raises OnlyFileError on anything it cannot resolve exactly.
+    Raises OnlyFileError on anything it cannot resolve exactly. A number in
+    an error is the entry's position in *entries* (1, 2, ...), which is what a
+    caller passing a plain list can see; `load` passes the file's physical
+    line numbers instead.
     """
+    return _resolve(conn, list(enumerate(entries, start=1)))
+
+
+def _resolve(conn: sqlite3.Connection, numbered: Iterable[tuple[int, str]]) -> list[int]:
     resolved: list[int] = []
     seen: set[int] = set()
-    for lineno, entry in enumerate(entries, start=1):
+    for lineno, entry in numbered:
         if entry.isdigit():
             row = conn.execute(
                 "SELECT id, status FROM archive WHERE id = ?", (int(entry),)
@@ -158,8 +175,11 @@ def resolve(conn: sqlite3.Connection, entries: Iterable[str]) -> list[int]:
 
 
 def load(conn: sqlite3.Connection, path: Path) -> list[int]:
-    """Read and resolve a list file. The only entry point a caller needs."""
-    return resolve(conn, read_entries(path))
+    """Read and resolve a list file. The only entry point a caller needs.
+
+    Errors name the physical line, because that is the file the person reads.
+    """
+    return _resolve(conn, _read_numbered(path))
 
 
 def install(conn: sqlite3.Connection, ids: Iterable[int]) -> None:

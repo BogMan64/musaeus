@@ -488,3 +488,138 @@ def test_an_unscoped_run_still_renames_the_folder_and_its_rows_follow(tmp_path):
         (str(root / "Rock" / "Dead Or Alive" / "Album") + "%",),
     ).fetchone()[0]
     assert refiled == 2, "the folder moved but its rows did not follow it"
+
+
+# ── CodeRabbit on 8a19c65: when the list is read, and where it points ───────
+
+
+def test_the_batch_list_is_resolved_while_the_masters_lock_is_held(tmp_path, monkeypatch):
+    """An id resolved before the lock can name another song by the time it runs.
+
+    `--only-file` used to be resolved as an argument to `_run_pipeline`, so
+    the read happened before the masters lock was taken. `rebuild-from-disk
+    --promote` holds that same lock, and `promote()` inserts the carried rows
+    WITHOUT their id (`rebuild_from_disk.py`, `c != "id"`), so a promotion in
+    that gap renumbers the catalogue. An id resolved before it then names a
+    different song -- a wrong-file mutation for organize, a wrong row for
+    normalize or tagger (CodeRabbit on #350).
+
+    So the read must happen inside the same lock the stages run under.
+    """
+    import contextlib
+
+    from musaeus import cli
+    from musaeus import masters_lock as lock_mod
+
+    held = {"value": False}
+    seen = {"calls": 0}
+
+    @contextlib.contextmanager
+    def fake_lock(*_a, **_k):
+        held["value"] = True
+        try:
+            yield
+        finally:
+            held["value"] = False
+
+    def fake_load(conn, path):
+        seen["calls"] += 1
+        seen["held"] = held["value"]
+        return [1]
+
+    db = tmp_path / "musaeus.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT)")
+    c.execute("INSERT INTO archive VALUES (1, '/v/ALAC-Archival/Rock/A/01.m4a', 'CATALOGUED')")
+    c.commit()
+    c.close()
+
+    cfg = SimpleNamespace(
+        db_path=db,
+        runs_root=tmp_path / "RUNS",
+        ensure_dirs=lambda **_k: None,
+    )
+    monkeypatch.setattr(cli, "get_config", lambda: cfg)
+    monkeypatch.setattr(lock_mod, "masters_lock", fake_lock)
+    monkeypatch.setattr("musaeus.only_files.load", fake_load)
+    monkeypatch.setattr(cli, "_run_pipeline_inner", lambda *a, **k: 0)
+
+    batch = tmp_path / "batch.txt"
+    batch.write_text("1\n", encoding="utf-8")
+
+    assert cli._run_pipeline([], dry_run=False, stash={"only_file_path": str(batch)}) == 0
+    assert seen["calls"] == 1, "the batch list was never read by the run"
+    assert seen["held"] is True, (
+        "the list was resolved outside the masters lock: a promotion in that gap "
+        "renumbers the catalogue and the ids name other songs"
+    )
+
+
+def test_a_bad_list_stops_the_run_and_releases_the_lock(tmp_path, monkeypatch):
+    """The read moved inside the lock, so it must not keep the lock on refusal."""
+    import contextlib
+
+    from musaeus import cli
+    from musaeus import masters_lock as lock_mod
+
+    state = {"inside": False}
+
+    @contextlib.contextmanager
+    def fake_lock(*_a, **_k):
+        state["inside"] = True
+        try:
+            yield
+        finally:
+            state["inside"] = False
+
+    db = tmp_path / "musaeus.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT)")
+    c.commit()
+    c.close()
+
+    cfg = SimpleNamespace(
+        db_path=db,
+        runs_root=tmp_path / "RUNS",
+        ensure_dirs=lambda **_k: None,
+    )
+    monkeypatch.setattr(cli, "get_config", lambda: cfg)
+    monkeypatch.setattr(lock_mod, "masters_lock", fake_lock)
+    monkeypatch.setattr(cli, "_run_pipeline_inner", lambda *a, **k: 0)
+
+    batch = tmp_path / "batch.txt"
+    batch.write_text("999\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        cli._run_pipeline([], dry_run=False, stash={"only_file_path": str(batch)})
+
+    assert exc.value.code == 2
+    assert state["inside"] is False, "a refused list left the masters lock held"
+
+
+def test_an_unknown_id_names_its_physical_line(tmp_path):
+    """A comment or a blank line must not shift the line the error names.
+
+    `read_entries` drops them and `resolve` then numbered what was left, so
+    the id on line 4 was reported as "line 2" and sent the reader to the
+    wrong place in the file (CodeRabbit on #350).
+    """
+    batch = tmp_path / "batch.txt"
+    batch.write_text("# batch 1 of 10\n\n12407\n999\n", encoding="utf-8")
+
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT)")
+    c.execute("INSERT INTO archive VALUES (12407, '/v/ALAC-Archival/A/01.m4a', 'CATALOGUED')")
+
+    from musaeus.only_files import load
+
+    with pytest.raises(OnlyFileError) as exc:
+        load(c, batch)
+    assert "line 4" in str(exc.value), str(exc.value)
+
+
+def test_a_direct_resolve_caller_keeps_entry_numbering(conn):
+    """The control: `resolve` on a list of entries still numbers them 1, 2."""
+    with pytest.raises(OnlyFileError) as exc:
+        resolve(conn, ["1", "999"])
+    assert "line 2" in str(exc.value), str(exc.value)

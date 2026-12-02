@@ -36,6 +36,11 @@ removes them in reviewed batches. Full detail in the sections below.
   albums the rule had not reached. A scoped run also leaves a shared folder's
   capitals alone: renaming "Dead or Alive" to "Dead Or Alive" while filing one
   song takes every other file in that folder with it, and refiles their rows.
+  The list itself is read under the masters lock, not before it: a
+  `rebuild-from-disk --promote` holds that lock and renumbers the catalogue
+  (it carries the rows over without their id), so an id resolved in the gap
+  could name a different song. Errors name the list's physical line, so a
+  comment or a blank line does not point the reader at the wrong one.
 
 - `scripts/album_names/propose_album_names.py --only-file`: retry exactly the
   rows a service failed to answer, one archive id or file path per line.
