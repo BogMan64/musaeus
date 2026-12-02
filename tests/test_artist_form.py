@@ -15,12 +15,14 @@ from __future__ import annotations
 import pytest
 
 from musaeus.artist_form import (
+    _performing_head,
     folder_artist,
     has_article,
     natural_form,
     sort_form,
     tag_values,
 )
+from musaeus.canon.protected_artists import is_protected
 
 ARTICLE_NAMES = [
     ("Stooges, The", "The Stooges", "Stooges, The"),
@@ -169,3 +171,43 @@ def test_a_protected_duo_is_not_split_for_the_folder():
 def test_the_protected_list_does_not_stop_a_real_duet_credit_splitting():
     """The rule that protects a band must not swallow the split it exists for."""
     assert folder_artist("Johnny Mathis & Deniece Williams") == "Johnny Mathis"
+
+
+# ── Grey, 2026-12-01: four groups whose own name contains "&" ────────────────
+#
+# These stayed whole only because MusicBrainz resolved each whole credit to
+# one artist, and that protection disappears on a rebuild where
+# `mb_artist_name` is empty -- which is the state a fresh ingest starts in.
+# Six catalogue rows depend on it. Measured 2026-12-01: without the MusicBrainz
+# name, all four split ("England Dan & John Ford Coley" -> "England Dan").
+# Each test below fails on the old code with that wrong folder, not an
+# ImportError.
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "England Dan & John Ford Coley",
+        "Cornelius Brothers & Sister Rose",
+        "Edie Brickell & New Bohemians",
+        "Waylon Jennings & Willie Nelson",
+    ],
+)
+def test_a_group_whose_name_contains_an_ampersand_is_kept_whole(name):
+    assert is_protected(name) is True
+    assert folder_artist(name) == name
+    # The case that was never covered: no MusicBrainz name to lean on.
+    assert _performing_head(name, None) == name
+
+
+@pytest.mark.parametrize(
+    "credit,head",
+    [
+        ("Marvin Gaye & Tammi Terrell", "Marvin Gaye"),
+        ("Duke Ellington & Coleman Hawkins", "Duke Ellington"),
+        ("Johnny Mathis & Deniece Williams", "Johnny Mathis"),
+    ],
+)
+def test_the_new_names_do_not_swallow_a_real_duet(credit, head):
+    """A guard list that protects everything protects nothing."""
+    assert folder_artist(credit) == head
