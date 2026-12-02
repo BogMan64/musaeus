@@ -33,6 +33,18 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- Four acts whose own name contains `&` are on the protected list, so no stage
+  can split one for a folder. Grey, 2026-12-01: *England Dan & John Ford
+  Coley* is "like Simon & Garfunkel ... the actual group and need to stay", and
+  the same for *Cornelius Brothers & Sister Rose* and *Edie Brickell & New
+  Bohemians*; *Waylon Jennings & Willie Nelson* too. They were whole only by
+  accident -- MusicBrainz resolves each whole credit to one artist, which is
+  rule 1 of `_performing_head`, and that protection disappears when
+  `mb_artist_name` is empty, exactly the state a fresh ingest starts in. Six
+  catalogue rows lean on it today; without it "England Dan & John Ford Coley"
+  files under "England Dan". `tests/test_artist_form.py` fails on the old code
+  with that wrong folder (4 failures, not an ImportError), and a real duet
+  still splits.
 - The album title-case rule no longer re-cases a word it cannot read. Grey
   chose title case for albums on 2026-12-01, reversing the every-word rule of
   2026-10-11. Measured over the live catalogue before switching it on, 56 of

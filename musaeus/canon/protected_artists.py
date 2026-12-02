@@ -59,6 +59,23 @@ PROTECTED_ARTIST_NAMES: frozenset[str] = frozenset(
         # under "Bob" (Grey, 2026-12-01), Ike & Tina Turner under "Ike".
         "bob & doug mckenzie",
         "ike & tina turner",
+        # Four more acts whose own name contains "&" and whose tail reads as
+        # one or two personal names, so rule 4 takes them apart. Grey,
+        # 2026-12-01: "like Simon & Garfunkel ... the actual group and need to
+        # stay" (England Dan & John Ford Coley, Cornelius Brothers & Sister
+        # Rose, Edie Brickell & New Bohemians), and yes for Waylon Jennings &
+        # Willie Nelson too.
+        #
+        # Until this entry they were whole only by accident: MusicBrainz
+        # returns each whole credit, so rule 1 kept them together -- but only
+        # while `mb_artist_name` is populated on the row. A rebuild with that
+        # column empty splits all four (measured against the live catalogue,
+        # 2026-12-01: 6 rows). The guard list is what holds them without
+        # MusicBrainz, which is the whole reason it exists.
+        "cornelius brothers & sister rose",
+        "edie brickell & new bohemians",
+        "england dan & john ford coley",
+        "waylon jennings & willie nelson",
         "andrews sisters (the)",
         "barney bentall & the legendary hearts",
         "big brother & the holding company",
