@@ -655,9 +655,9 @@ class NormalizeStage(BaseStage):
         n = conn.execute(
             f"SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'{scope}"
         ).fetchone()[0]
-        what = "rows whose artist/title would be normalised"
+        what = "rows whose artist, title or album would be normalised"
         if scope:
-            what = "rows in the --only-file batch whose artist/title would be normalised"
+            what = "rows in the --only-file batch whose artist, title or album would be normalised"
         return int(n), what
 
     NAME = "normalize"

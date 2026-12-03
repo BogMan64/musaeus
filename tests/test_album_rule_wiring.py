@@ -145,3 +145,24 @@ def test_the_check_for_work_left_undone_accepts_title_case():
     problems = NormalizeStage().verify_effect(ctx, result)
 
     assert problems == [], problems
+
+
+# ── the preview must not promise less than the stage does ───────────────────
+
+
+def test_the_dry_run_label_says_albums_are_part_of_the_job():
+    """wiring: plan_candidates' wording, not its count.
+
+    Before albums joined normalize, "artist/title" described the whole job.
+    Since 2026-12-01 the stage also writes the album, so the label named two
+    of its three fields and hid the album change from whoever approves a
+    batch -- the count was right, the promise was short. On the old code this
+    fails on the value ("rows whose artist/title would be normalised"), not on
+    an import.
+    """
+    ctx = _ctx(("/vault/Rock/AC-DC/Back In Black/01.m4a", "AC/DC", "Hells Bells", "Back In Black"))
+
+    n, what = NormalizeStage.plan_candidates(ctx.conn, None)
+
+    assert n == 1, n
+    assert "album" in what, what
