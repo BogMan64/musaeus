@@ -245,6 +245,39 @@ class TestApply:
         res = gs.apply(sheet, law, vocab)
         assert res.changed == [("The Byrds", "Folk Rock", "Rock")] and res.added == []
 
+    def test_an_approved_separator_keeps_the_laws_spelling(self, tmp_path, vocab):
+        """Sanitize writes "/" as "-", so "R&B-Funk-Soul" and "R&B/Funk/Soul"
+        are one genre. The law is the authority on spelling; approving the
+        vocabulary's form must not rewrite the law's."""
+        law = _law(tmp_path, "artist,genre\r\nFleetwood Mac,R&B-Funk-Soul\r\n")
+        sheet = _sheet(
+            tmp_path,
+            [{"approve": "yes", "artist": "Fleetwood Mac", "suggested_genre": "R&B/Funk/Soul"}],
+        )
+        res = gs.apply(sheet, law, vocab)
+        assert law.read_bytes() == b"artist,genre\r\nFleetwood Mac,R&B-Funk-Soul\r\n"
+        assert res.changed == [] and res.added == []
+
+    def test_a_genuine_change_is_written_while_a_separator_row_is_left(self, tmp_path, vocab):
+        """One real change forces the write, so the read-back check runs for
+        every marked row -- including the one deliberately left as spelled."""
+        law = _law(
+            tmp_path,
+            "artist,genre\r\nFleetwood Mac,R&B-Funk-Soul\r\nJudy Collins,Folk\r\n",
+        )
+        sheet = _sheet(
+            tmp_path,
+            [
+                {"approve": "yes", "artist": "Fleetwood Mac", "suggested_genre": "R&B/Funk/Soul"},
+                {"approve": "yes", "artist": "Judy Collins", "suggested_genre": "Pop"},
+            ],
+        )
+        res = gs.apply(sheet, law, vocab)
+        assert res.changed == [("Judy Collins", "Folk", "Pop")]
+        assert law.read_bytes() == (
+            b"artist,genre\r\nFleetwood Mac,R&B-Funk-Soul\r\nJudy Collins,Pop\r\n"
+        )
+
     @pytest.mark.parametrize(
         ("typed", "why"), [("Folk Rokc", "not in Genre_Allowed"), ("", "no genre")]
     )
