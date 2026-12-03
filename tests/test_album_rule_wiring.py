@@ -72,16 +72,25 @@ def test_an_acronym_survives_inside_a_lowered_album():
 def test_the_pinned_spelling_still_wins_over_the_rule(tmp_path, monkeypatch):
     """MetaData/album_case.tsv is applied AFTER the rule, so it overrides it.
 
-    Grey, 2026-12-01: "Never a Dull Moment" is spelled that way on the record
-    and stays. A control: it passes on the old code too -- the pin must not
-    be lost when the rule underneath it changes.
+    The pin has to differ from what the rule produces, or this test proves
+    nothing about precedence: "Never a Dull Moment" is exactly what
+    album_title_case returns for every spelling of it, so all three
+    assertions passed even with pinning switched off (CodeRabbit, #351).
+    "Back In Black" is the rule's own input, and the rule lowers it to
+    "Back in Black", so a pin to the capitalised form can only survive if
+    the pin runs last.
+
+    A control: it passes on the old code too -- the pin must not be lost
+    when the rule underneath it changes.
     """
-    (tmp_path / "album_case.tsv").write_text("Never a Dull Moment\n", encoding="utf-8")
+    (tmp_path / "album_case.tsv").write_text("Back In Black\n", encoding="utf-8")
     monkeypatch.setenv("MUSAEUS_META_DIR", str(tmp_path))
 
-    assert stored_album("Never A Dull Moment") == "Never a Dull Moment"
-    assert stored_album("Never a dull moment") == "Never a Dull Moment"
-    assert _normalise_album("Never a Dull Moment") is None
+    # the pin overrides the rule, from either spelling in the catalogue
+    assert stored_album("back in black") == "Back In Black"
+    assert stored_album("Back in Black") == "Back In Black"
+    # and the pinned spelling is a fixed point, or normalize rewrites it every run
+    assert _normalise_album("Back In Black") is None
 
 
 # ── the stage, and the check that it settled ────────────────────────────────
