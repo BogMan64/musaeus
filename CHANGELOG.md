@@ -90,6 +90,14 @@ removes them in reviewed batches. Full detail in the sections below.
   catalogue is wrong -- the defect was latent. `tests/test_era_genre_law_key.py`
   fails on the old code with the law still saying `The Browns,Pop` and
   `(0, 2)` where `(1, 1)` is right.
+- `doctor` compared MasterLaw's genres to `Genre_Allowed.txt` as raw strings.
+  Sanitize writes "/" as "-", so the law's `R&B/Funk/Soul` and the vocabulary's
+  `R&B-Funk-Soul` are one genre, and the check could report a disagreement that
+  does not exist. Both sides now fold through `GenreLaw._norm`, the one rule
+  for that pair. Measured on the real files: 48 distinct law genres (3 with
+  "/"), 49 allowed lines, 0 outside the vocabulary under either comparison --
+  the defect was latent and nothing was misreported today.
+  `tests/test_doctor.py` fails on the old code with `fail` where `ok` is right.
 - Four acts whose own name contains `&` are on the protected list, so no stage
   can split one for a folder. Grey, 2026-12-01: *England Dan & John Ford
   Coley* is "like Simon & Garfunkel ... the actual group and need to stay", and
