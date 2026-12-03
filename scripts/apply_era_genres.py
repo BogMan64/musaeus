@@ -50,12 +50,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from musaeus.canon.genre_law import GenreLaw  # noqa: E402
 from musaeus.config import get_config  # noqa: E402  (the vault comes from settings.env)
 
-CFG = get_config()
-VAULT = CFG.vault_root
-DB = CFG.db_path
-LAW = CFG.meta_dir / "MasterLaw.csv"
+# Resolved on first use, not at import. A test must be able to import this
+# module without a configured vault -- the failing-first test for the key
+# below needs exactly that -- and importing a script should not require the
+# owner's settings anyway.
+LAW: Path | None = None
+
+
+def _law_path() -> Path:
+    """MasterLaw.csv, from Grey's settings, on first use."""
+    global LAW
+    if LAW is None:
+        LAW = get_config().meta_dir / "MasterLaw.csv"
+    return LAW
+
 
 SOURCE_GENRE = "Pop"
 BOUNDARY = 2000
@@ -108,16 +119,22 @@ def decide(rows: list[sqlite3.Row]) -> tuple[dict[str, str], list[str], list[str
 
 def sync_law(decisions: dict[str, str], apply: bool) -> tuple[int, int]:
     """Rewrite MasterLaw rows for decided artists. Returns (changed, left)."""
-    raw = LAW.read_bytes().decode("utf-8-sig")
+    law = _law_path()
+    raw = law.read_bytes().decode("utf-8-sig")
     rows = list(csv.reader(io.StringIO(raw)))
     header, body = rows[0], rows[1:]
 
-    lookup = {a.strip().lower(): g for a, g in decisions.items()}
+    # GenreLaw._key, not .strip().lower(): the law stores "Byrds, The" and a
+    # decision built from the library's spelling must still find it. This
+    # script folded the article neither way, so 2 law rows today -- and any
+    # future row spelled "The X" -- were reported as "no tracks in library"
+    # when the truth was that the lookup missed.
+    lookup = {GenreLaw._key(a): g for a, g in decisions.items()}
     changed = left = 0
     out: list[list[str]] = []
     for row in body:
         if len(row) >= 2 and row[1].strip() == SOURCE_GENRE:
-            era = lookup.get(row[0].strip().lower())
+            era = lookup.get(GenreLaw._key(row[0]))
             if era:
                 row = [row[0], era]
                 changed += 1
@@ -127,10 +144,10 @@ def sync_law(decisions: dict[str, str], apply: bool) -> tuple[int, int]:
 
     if apply:
         stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        shutil.copy2(LAW, LAW.with_name(f"{LAW.name}.bak-{stamp}"))
+        shutil.copy2(law, law.with_name(f"{law.name}.bak-{stamp}"))
         buf = io.StringIO()
         csv.writer(buf, lineterminator="\r\n").writerows([header, *out])
-        LAW.write_bytes(buf.getvalue().encode("utf-8"))
+        law.write_bytes(buf.getvalue().encode("utf-8"))
     return changed, left
 
 
@@ -139,7 +156,7 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="write; default is a dry run")
     args = ap.parse_args()
 
-    conn = sqlite3.connect(DB)
+    conn = sqlite3.connect(get_config().db_path)
     conn.row_factory = sqlite3.Row
     cols = {r[1] for r in conn.execute("PRAGMA table_info(archive)").fetchall()}
     if "original_year" not in cols:
