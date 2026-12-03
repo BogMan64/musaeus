@@ -81,6 +81,17 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- `genre-suggest apply` compared the law's genre to the approved spelling with
+  `!=`. Sanitize writes "/" as "-", so the law's `R&B-Funk-Soul` and the
+  vocabulary's `R&B/Funk/Soul` are one genre, and approving the vocabulary's
+  form rewrote a law row that already agreed -- then reported it as a change
+  the owner had not made. Grey, 2026-12-02: the law's spelling stands and the
+  vocabulary validates it. The comparison and the read-back check both fold
+  through `GenreLaw._norm`, the one rule for that pair; without the second
+  fold, a genuine change elsewhere in the same sheet aborts on the row left
+  deliberately as spelled. `tests/test_genre_suggest.py` fails on the old code
+  on values: the law becomes `R&B/Funk/Soul` and `changed` lists a row that did
+  not change.
 - `scripts/apply_era_genres.py` matched law rows with `.strip().lower()`, while
   `MasterLaw.csv` stores the article as a suffix ("Byrds, The") and
   `GenreLaw._key` exists to fold that. A law row spelled "The X" never found

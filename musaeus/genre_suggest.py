@@ -663,7 +663,11 @@ def apply(sheet: Path, law_path: Path, vocab: Vocabulary, *, dry_run: bool = Fal
         if key in wanted and len(row) >= 2:
             artist, genre = wanted[key]
             seen.add(key)
-            if row[1].strip() != genre:
+            # The law is the authority on spelling. Sanitize writes "/" as
+            # "-", so an approved "R&B/Funk/Soul" over a law row that says
+            # "R&B-Funk-Soul" is not a change to make; _norm is the one rule
+            # for that pair.
+            if GenreLaw._norm(row[1].strip()) != GenreLaw._norm(genre):
                 res.changed.append((row[0], row[1], genre))
                 line = _csv_line([row[0], genre, *row[2:]])
         out.append(line)
@@ -686,7 +690,10 @@ def apply(sheet: Path, law_path: Path, vocab: Vocabulary, *, dry_run: bool = Fal
         p.write_bytes(new)
         check = GenreLaw(p)
         for _key, (artist, genre) in wanted.items():
-            if check.genre_for(artist) != genre:
+            got = check.genre_for(artist)
+            # _norm for the same reason as the write: a row left with the
+            # law's own spelling is not a failed write.
+            if got is None or GenreLaw._norm(got) != GenreLaw._norm(genre):
                 raise ValueError(f"MasterLaw did not read back {artist!r} as {genre!r}")
 
     _write_aside(law_path, write)
