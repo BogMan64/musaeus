@@ -81,6 +81,15 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- `scripts/apply_era_genres.py` matched law rows with `.strip().lower()`, while
+  `MasterLaw.csv` stores the article as a suffix ("Byrds, The") and
+  `GenreLaw._key` exists to fold that. A law row spelled "The X" never found
+  its decision: it kept `Pop` and was counted under "law rows left as Pop (no
+  tracks in library)", which was not what happened. Measured on the real law:
+  3,537 rows, 2 spelled "The X" (Rock, Country), so nothing in today's
+  catalogue is wrong -- the defect was latent. `tests/test_era_genre_law_key.py`
+  fails on the old code with the law still saying `The Browns,Pop` and
+  `(0, 2)` where `(1, 1)` is right.
 - Four acts whose own name contains `&` are on the protected list, so no stage
   can split one for a folder. Grey, 2026-12-01: *England Dan & John Ford
   Coley* is "like Simon & Garfunkel ... the actual group and need to stay", and
