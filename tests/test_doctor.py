@@ -730,6 +730,18 @@ class TestAuthoritiesAgree:
         assert f.level == "fail"
         assert "Folk/Roots" in f.detail
 
+    def test_a_separator_is_not_a_disagreement(self, vault):
+        """Sanitize writes "/" as "-", so the law's "R&B/Funk/Soul" and the
+        vocabulary's "R&B-Funk-Soul" are one genre. Compared as raw strings
+        the law looked like it assigned a genre the allow-list forbids, and
+        the report named a disagreement that does not exist."""
+        self._meta(
+            vault,
+            law="artist,genre\nSomebody,R&B/Funk/Soul\n",
+            allowed="R&B-Funk-Soul\nJazz\n",
+        )
+        assert _finding(diagnose(vault), "authorities agree").level == "ok"
+
     def test_agreement_is_reported_as_ok(self, vault):
         self._meta(
             vault,

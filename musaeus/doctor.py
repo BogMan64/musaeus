@@ -1350,6 +1350,8 @@ def _authority_disagreements(cfg: MusicConfig, rep: Report) -> None:
         try:
             import csv as _csv
 
+            from .canon.genre_law import GenreLaw
+
             allowed = {
                 ln.strip()
                 for ln in allowed_path.read_text(encoding="utf-8").splitlines()
@@ -1360,7 +1362,13 @@ def _authority_disagreements(cfg: MusicConfig, rep: Report) -> None:
                 for r in _csv.reader(law_path.open(encoding="utf-8"))
                 if len(r) >= 2 and r[0].strip().lower() != "artist" and r[-1].strip()
             }
-            off = sorted(assigned - allowed)
+            # "/" and "-" are the same genre. Sanitize takes the separator
+            # out of the value, so the law's "R&B/Funk/Soul" reaches the
+            # library as "R&B-Funk-Soul"; comparing raw strings reported a
+            # disagreement that does not exist. GenreLaw._norm is the one
+            # folding rule for this pair.
+            allowed_keys = {GenreLaw._norm(g) for g in allowed}
+            off = sorted(g for g in assigned if GenreLaw._norm(g) not in allowed_keys)
             if off:
                 problems.append(
                     f"{len(off)} genre(s) MasterLaw assigns are not in "
