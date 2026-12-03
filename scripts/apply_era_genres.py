@@ -117,6 +117,29 @@ def decide(rows: list[sqlite3.Row]) -> tuple[dict[str, str], list[str], list[str
     return decisions, undated, sorted(ties)
 
 
+def _folded_lookup(decisions: dict[str, str]) -> dict[str, str]:
+    """GenreLaw._key -> era, refusing a key two artists disagree about.
+
+    The key folds the article convention, so "The Browns" and "Browns, The"
+    are one MasterLaw row. If the library carries both spellings and their
+    years give different eras, a dict comprehension would keep whichever
+    came last and write that into the one row -- a choice made by iteration
+    order. The row cannot hold two genres, so neither is chosen.
+    """
+    chosen: dict[str, tuple[str, str]] = {}
+    for artist, era in decisions.items():
+        key = GenreLaw._key(artist)
+        prev = chosen.get(key)
+        if prev is not None and prev[1] != era:
+            raise ValueError(
+                f"{prev[0]!r} ({prev[1]}) and {artist!r} ({era}) fold to the "
+                f"same MasterLaw artist {key!r} but disagree; refusing to "
+                "choose one by iteration order"
+            )
+        chosen.setdefault(key, (artist, era))
+    return {key: era for key, (_, era) in chosen.items()}
+
+
 def sync_law(decisions: dict[str, str], apply: bool) -> tuple[int, int]:
     """Rewrite MasterLaw rows for decided artists. Returns (changed, left)."""
     law = _law_path()
@@ -128,8 +151,9 @@ def sync_law(decisions: dict[str, str], apply: bool) -> tuple[int, int]:
     # decision built from the library's spelling must still find it. This
     # script folded the article neither way, so 2 law rows today -- and any
     # future row spelled "The X" -- were reported as "no tracks in library"
-    # when the truth was that the lookup missed.
-    lookup = {GenreLaw._key(a): g for a, g in decisions.items()}
+    # when the truth was that the lookup missed. Two spellings that fold
+    # together but disagree are refused, not decided by row order.
+    lookup = _folded_lookup(decisions)
     changed = left = 0
     out: list[list[str]] = []
     for row in body:
@@ -198,6 +222,15 @@ def main() -> int:
         print(f"exact ties, broken by earliest recording -- review these: {len(ties)}")
         for t in ties:
             print(f"    {t}")
+
+    # Before the first UPDATE: a folded collision must stop the run with
+    # nothing written, not fail inside sync_law after the rows moved.
+    try:
+        _folded_lookup(decisions)
+    except ValueError as exc:
+        print(f"REFUSING: {exc}")
+        conn.close()
+        return 1
 
     moved = 0
     for artist, era in sorted(decisions.items()):
