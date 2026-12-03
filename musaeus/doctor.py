@@ -1377,6 +1377,86 @@ def _authority_disagreements(cfg: MusicConfig, rep: Report) -> None:
         except Exception as exc:
             problems.append(f"MasterLaw.csv could not be read: {type(exc).__name__}")
 
+    # A law row keyed on a spelling the canon renames. Act 1 runs
+    # ArtistConsolidate -- which applies artist_canon -- BEFORE
+    # GenreValidate, so the law is only ever asked about the canonical
+    # name; a rule under the old spelling is never read again.
+    #
+    # Measured on the real vault 2026-12-03: 110 of 3,536 law rows were
+    # dormant that way. 6 named a canonical artist with no rule at all, so
+    # a ruling Grey had written down produced nothing; 104 held a genre the
+    # canonical rule contradicts, so two rules claimed one act and only one
+    # was read. None of the 110 old spellings was still in the catalogue.
+    #
+    # Severity by harm, not by surprise: the 104 cannot be read, so no
+    # wrong genre is written today -- WARN. The 6 are a lost ruling --
+    # FAIL. `_key` folds the article and `_norm` folds "/" vs "-", so a
+    # spelling difference alone is not a disagreement.
+    if law_path.exists():
+        try:
+            import csv as _csv
+
+            from .canon.artist import ArtistCanon
+            from .canon.genre_law import GenreLaw
+
+            if not canon_path.exists():
+                rep.add(
+                    "ok",
+                    "law rules still apply",
+                    "no artist_canon.tsv -- every law rule applies as written",
+                )
+            else:
+                canon = ArtistCanon(canon_path)
+                law = GenreLaw(law_path)
+                lost: list[str] = []
+                clash: list[str] = []
+                with law_path.open(encoding="utf-8") as fh:
+                    for row in _csv.DictReader(fh):
+                        artist = (row.get("artist") or "").strip()
+                        genre = (row.get("genre") or "").strip()
+                        if not artist or not genre:
+                            continue
+                        target = canon.resolve_exact(artist)
+                        if not target or target.strip().lower() == artist.strip().lower():
+                            continue
+                        target_genre = law.genre_for(target)
+                        if target_genre is None:
+                            lost.append(f"{artist!r} [{genre}] -> {target!r} has no rule")
+                        elif GenreLaw._norm(target_genre) != GenreLaw._norm(genre):
+                            clash.append(f"{artist!r} [{genre}] vs {target!r} [{target_genre}]")
+
+                parts: list[str] = []
+                if lost:
+                    parts.append(
+                        f"{len(lost)} rule(s) name an artist the canon renames and the "
+                        f"canonical name has no rule, so the ruling never applies"
+                    )
+                if clash:
+                    parts.append(
+                        f"{len(clash)} rule(s) disagree with the rule for the name the "
+                        f"canon maps them to; only the canonical rule is read"
+                    )
+                if parts:
+                    shown = (lost + clash)[:3]
+                    rep.add(
+                        "fail" if lost else "warn",
+                        "law rules still apply",
+                        "; ".join(parts) + ": " + "; ".join(shown),
+                        len(lost) + len(clash),
+                    )
+                else:
+                    rep.add(
+                        "ok",
+                        "law rules still apply",
+                        "every law rule names an artist the canon keeps",
+                    )
+        except Exception as exc:  # a broken law is its own report, not this one
+            rep.add(
+                "warn",
+                "law rules still apply",
+                f"MasterLaw.csv could not be read: {type(exc).__name__}",
+            )
+
     if problems:
         for detail in problems:
             rep.add("fail", "authorities agree", detail, len(problems))

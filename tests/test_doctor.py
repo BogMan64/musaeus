@@ -756,6 +756,86 @@ class TestAuthoritiesAgree:
         assert _finding(diagnose(vault), "authorities agree").level == "ok"
 
 
+class TestLawRulesStillApply:
+    """A MasterLaw row keyed on a spelling artist_canon renames.
+
+    Act 1 runs ArtistConsolidate -- which applies the canon -- BEFORE
+    GenreValidate, so the law is only ever asked about the canonical name.
+    A rule under the old spelling is never read again. Dormant, and a
+    dormant rule looks exactly like an absent one.
+
+    Measured on the real vault 2026-12-03: 110 of 3,536 law rows were in
+    that state (6 whose canonical name had no rule, 104 that disagreed with
+    it), and none of the 110 old spellings was still in the catalogue.
+    """
+
+    def _meta(self, vault, canon: str = "", law: str = ""):
+        meta = getattr(vault, "meta_dir", None)
+        if meta is None:
+            meta = Path(vault.db_path).parent / "MetaData"
+            vault.meta_dir = meta
+        meta.mkdir(parents=True, exist_ok=True)
+        if canon:
+            (meta / "artist_canon.tsv").write_text(canon, encoding="utf-8")
+        if law:
+            (meta / "MasterLaw.csv").write_text(law, encoding="utf-8")
+
+    @staticmethod
+    def _check(vault):
+        return next(
+            (f for f in diagnose(vault).findings if f.check == "law rules still apply"),
+            None,
+        )
+
+    def test_a_renamed_artist_with_no_rule_for_the_new_name_is_a_fail(self, vault):
+        self._meta(
+            vault,
+            canon="Scandal, Patty Smyth\tScandal\n",
+            law='artist,genre\n"Scandal, Patty Smyth",Rock N\'Roll\n',
+        )
+        f = self._check(vault)
+        assert f is not None, "the law rule is dormant and nothing said so"
+        assert f.level == "fail"
+        assert "Scandal, Patty Smyth" in f.detail
+
+    def test_a_rule_that_disagrees_with_the_new_name_is_a_warn(self, vault):
+        self._meta(
+            vault,
+            canon="Cee-Lo Green\tCeeLo Green\n",
+            law=("artist,genre\nCee-Lo Green,Singer-Songwriter\nCeeLo Green,R&B/Funk/Soul\n"),
+        )
+        f = self._check(vault)
+        assert f is not None, "two rules for one act and nothing said so"
+        assert f.level == "warn"
+        assert "Cee-Lo Green" in f.detail and "CeeLo Green" in f.detail
+
+    def test_a_rule_that_agrees_with_the_new_name_is_not_a_finding(self, vault):
+        self._meta(
+            vault,
+            canon="Cee-Lo Green\tCeeLo Green\n",
+            law=("artist,genre\nCee-Lo Green,R&B/Funk/Soul\nCeeLo Green,R&B/Funk/Soul\n"),
+        )
+        f = self._check(vault)
+        assert f is not None, "no 'law rules still apply' finding"
+        assert f.level == "ok"
+
+    def test_the_separator_is_not_a_disagreement(self, vault):
+        self._meta(
+            vault,
+            canon="Cee-Lo Green\tCeeLo Green\n",
+            law="artist,genre\nCee-Lo Green,R&B/Funk/Soul\nCeeLo Green,R&B-Funk-Soul\n",
+        )
+        f = self._check(vault)
+        assert f is not None, "no 'law rules still apply' finding"
+        assert f.level == "ok"
+
+    def test_without_a_canon_every_rule_applies(self, vault):
+        self._meta(vault, law="artist,genre\nDire Straits,Rock\n")
+        f = self._check(vault)
+        assert f is not None, "no 'law rules still apply' finding"
+        assert f.level == "ok"
+
+
 class TestReviewFoldersWithNoRow:
     """The 19 GB that "library files with no row: 0" could not see.
 
