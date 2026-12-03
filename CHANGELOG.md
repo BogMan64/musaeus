@@ -55,6 +55,30 @@ removes them in reviewed batches. Full detail in the sections below.
   `tests/test_album_names_only_file.py` fails on the old code (argparse:
   `unrecognized arguments: --only-file`).
 
+### Changed
+
+- Albums take the house title case again -- "Back in Black", "Highway to
+  Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
+  ruling on 2026-12-01: the two spellings of one album were two folders to
+  browse and two entries in the car list. The rule already existed and had
+  been measured against the live catalogue before being switched on (1,323
+  albums, every one a clean lowering of a minor word, 0 others), because it
+  only ever lowers a minor word or raises a first letter and the guards
+  below keep their spelling. `normalize._normalise_album` is the one place
+  an album is spelled -- the stage, `stored_album` (album fill) and the
+  idempotence check all go through it, so they cannot disagree.
+  `MetaData/album_case.tsv` still overrides it and is applied last, so
+  "Never a Dull Moment" keeps its lower-case "a". With the guards in place
+  the change touches no acronym (`Born in the U.S.A`), no interior capital
+  (`McCartney`), no word with a digit (`Blink-182`), no hyphenated compound
+  (`Five-a-Side`) and no quoted or contracted phrase (`All 'N All`).
+  `tests/test_album_rule_wiring.py` fails on the old code on the value
+  (`None` or "Back In Black" where "Back in Black" is expected), never on an
+  import, and `tests/test_album_case.py` and
+  `tests/test_every_word_capitalised.py` were corrected where they pinned
+  the 2026-10-11 rule. The library itself is changed in reviewed batches of
+  10, 50 and 100 with `--only-file`, never by this commit.
+
 ### Fixed
 
 - Four acts whose own name contains `&` are on the protected list, so no stage

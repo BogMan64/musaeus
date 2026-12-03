@@ -58,7 +58,7 @@ import unicodedata
 
 from ..context import RunContext, StageResult
 from ..only_files import scope_sql
-from ..title_case import every_word_capitalised
+from ..title_case import album_title_case, every_word_capitalised
 from .base import BaseStage
 
 logger = logging.getLogger(__name__)
@@ -603,26 +603,28 @@ def stored_title(title: str) -> str:
 
 
 def _normalise_album(value: str) -> str | None:
-    """An album: every word capitalised -- and nothing lowered.
+    """An album: the house title case -- "Back in Black", not "Back In Black".
 
-    Albums had their own rule from 2026-09-16 (small words lower case, "Back
-    in Black"), which was never wired into any step, so an album kept its
-    source's spelling. Grey, 2026-10-11: albums take every word capitalised
-    too, in tags and folders ("Back In Black"). MusicBrainz searches ignore
-    case and MUSAEUS keeps its release ID, not its spelling.
+    Grey, 2026-12-01, reversing his 2026-10-11 every-word ruling: albums take
+    title case again, in tags and folders, so the two spellings of one album
+    cannot sit side by side as two folders in a car list. The rule and its
+    guards live in title_case.album_title_case; this is the only place an
+    album is spelled, so the stage, `stored_album` (album_fill) and the
+    idempotence check cannot disagree.
 
     Not the ALL-CAPS repair titles get: an album written in capitals is
     nearly always written so on purpose -- RAM, OU812, CSN, X&Y, BEYONCÉ,
     SOUR, DAMN. -- and the repair turned all 23 live ones into "Ram",
     "Ou812", "Csn", undoing Grey's 2026-10-06 fixes (pre-merge review of
-    #190). every_word_capitalised only ever raises a first letter.
+    #190). album_title_case only ever raises a first letter or lowers a
+    minor word, and leaves an all-caps word alone.
 
     One exception, and it is a file rather than a rule: an album listed in
     MetaData/album_case.tsv is stored with the spelling the file gives
     (Grey, 2026-12-01: "Never a Dull Moment" is lower-case on the record
     and stays that way). Applied last, because it overrides the line above.
     """
-    fixed = every_word_capitalised(value)
+    fixed = album_title_case(value)
 
     from ..album_case import pinned_album
 
@@ -653,9 +655,9 @@ class NormalizeStage(BaseStage):
         n = conn.execute(
             f"SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'{scope}"
         ).fetchone()[0]
-        what = "rows whose artist/title would be normalised"
+        what = "rows whose artist, title or album would be normalised"
         if scope:
-            what = "rows in the --only-file batch whose artist/title would be normalised"
+            what = "rows in the --only-file batch whose artist, title or album would be normalised"
         return int(n), what
 
     NAME = "normalize"

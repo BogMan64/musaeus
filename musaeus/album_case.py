@@ -2,16 +2,15 @@
 """
 MUSAEUS — album spellings that Grey keeps as written.
 
-Grey, 2026-10-11: albums take every word capitalised, in tags and folders
-("Back in Black" -> "Back In Black"). That is the rule, and it is why
-`normalize._normalise_album` exists.
+Grey, 2026-12-01: albums take title case again ("Back In Black" ->
+"Back in Black"), reversing his 2026-10-11 every-word ruling. The rule is
+`title_case.album_title_case`, wired in one place: `normalize._normalise_album`.
 
 Grey, 2026-12-01: "Never a Dull Moment" is spelled with a lower-case "a" on
-the record itself and stays that way. One album is not a reason to change
-the rule for the other 1,754 albums that the rule has already capitalised,
-so this is an explicit exception list rather than a second rule. A global
-change would rename 1,754 albums and their folders; that decision belongs
-in its own reviewed change, not inside a bug fix.
+the record itself and stays that way even under the title-case rule, which
+would keep the "a" small anyway but would also lower nothing else. This is
+an explicit exception list rather than a second rule, for the albums whose
+spelling on the record differs from what any rule would produce.
 
 THE FILE
     MetaData/album_case.tsv
