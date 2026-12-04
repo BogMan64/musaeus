@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffm
 def _tone(path: Path, name: str = "tone") -> str:
     """Real audio, so the resolver can verify a row against its file (H3)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    codec = "flac" if path.suffix.lower() == ".flac" else "alac"
+    codec = {".flac": "flac", ".mp3": "libmp3lame"}.get(path.suffix.lower(), "alac")
     subprocess.run(
         [
             "ffmpeg",
@@ -56,6 +56,23 @@ def _tone(path: Path, name: str = "tone") -> str:
         capture_output=True,  # fmt: skip
     )
     return audio_hash(path, strict=True)
+
+
+_TONE_HASHES: dict[str, str] = {}
+
+
+def _h(name: str) -> str:
+    """The audio hash `_tone(path, name)` writes, without keeping the file.
+
+    Fixtures name recordings ("h51", "hk"); H3/Source 1 decode a file, so a row
+    that means to hold one recording must carry the real digest, not the name.
+    """
+    if name not in _TONE_HASHES:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _TONE_HASHES[name] = _tone(Path(tmp) / "tone.m4a", name)
+    return _TONE_HASHES[name]
 
 
 @pytest.fixture
@@ -102,7 +119,11 @@ def _make_archive_row(
 ) -> Path:
     path = ctx.inbox / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"X" * size_bytes)
+    # H2/H3/Source-1 verify a row against its file, so the fixture writes real
+    # audio. The hash it passes is the recording's NAME: same name, same tone,
+    # same audio; two names are two recordings, as the tests meant.
+    name = audio_hash or f"pcm:{relpath}"
+    real = _tone(path, name)
     from musaeus.db import upsert_archive
 
     upsert_archive(
@@ -117,7 +138,7 @@ def _make_archive_row(
             "size_bytes": size_bytes,
             # Every catalogued row carries its PCM identity (Sentinel sets it
             # before any duplicate is recorded); the resolver now checks it.
-            "audio_hash": audio_hash or f"pcm:{relpath}",
+            "audio_hash": real,
         },
     )
     ctx.conn.commit()
@@ -366,12 +387,12 @@ class TestDupeResolverCodecPriority:
 
         lossy = ctx.inbox / "lossy_high_number.m4a"
         lossy.parent.mkdir(parents=True, exist_ok=True)
-        lossy.write_bytes(b"X" * 1000)
+        lossy_hash = _tone(lossy, "lossy")
         upsert_archive(
             ctx.conn,
             {
                 "file_path": str(lossy),
-                "audio_hash": "pcm:" + str(lossy),
+                "audio_hash": lossy_hash,
                 "status": "CATALOGUED",
                 "artist": "Artist",
                 "album": "Album",
@@ -383,12 +404,12 @@ class TestDupeResolverCodecPriority:
         )
 
         lossless = ctx.inbox / "lossless_low_number.flac"
-        lossless.write_bytes(b"X" * 900)
+        _tone(lossless, "lossless")
         upsert_archive(
             ctx.conn,
             {
                 "file_path": str(lossless),
-                "audio_hash": "pcm:" + str(lossless),
+                "audio_hash": _h("lossless"),
                 "status": "CATALOGUED",
                 "artist": "Artist",
                 "album": "Album",
@@ -633,12 +654,12 @@ class TestDupeResolverManifestEnrichment:
 
         keep = ctx.inbox / "keep.flac"
         keep.parent.mkdir(parents=True, exist_ok=True)
-        keep.write_bytes(b"X" * 900)
+        _tone(keep, "keep")
         upsert_archive(
             ctx.conn,
             {
                 "file_path": str(keep),
-                "audio_hash": "pcm:" + str(keep),
+                "audio_hash": _h("keep"),
                 "status": "CATALOGUED",
                 "artist": "Artist",
                 "album": "Album",
@@ -649,12 +670,12 @@ class TestDupeResolverManifestEnrichment:
             },
         )
         lose = ctx.inbox / "lose.mp3"
-        lose.write_bytes(b"X" * 300)
+        lose_hash = _tone(lose, "lose")
         upsert_archive(
             ctx.conn,
             {
                 "file_path": str(lose),
-                "audio_hash": "pcm:" + str(lose),
+                "audio_hash": lose_hash,
                 "status": "CATALOGUED",
                 "artist": "Artist",
                 "album": "Album",
@@ -798,6 +819,49 @@ class TestDupeResolverLiveExactHashCluster:
         assert stale.exists()
         assert result.files_changed == 0
         assert any("not the recording" in e for e in result.errors), result.notes
+        assert result.success is False, "an identity refusal was reported as OK"
+
+    def test_an_exact_group_does_not_move_a_copy_when_a_file_holds_another_recording(self, ctx):
+        """CodeRabbit, #358: Source 1 moved before Source 2's check could see it.
+
+        Both rows claim one hash, so `_mismatch` passes -- a row rewritten from
+        disk (`rebuild-from-disk --replace`) leaves them equal while the file
+        holds another recording. The high-bitrate copy was then the keeper and
+        the only valid copy was moved to review.
+        """
+        from musaeus.db import upsert_archive
+
+        valid = ctx.inbox / "valid.flac"
+        h = _tone(valid, "wanted")
+        replaced = ctx.inbox / "replaced.flac"
+        _tone(replaced, "other")  # the file is NOT the audio its row claims
+        for path, bitrate in ((valid, 900_000), (replaced, 1_600_000)):
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": "CATALOGUED",
+                    "artist": "Artist",
+                    "album": "Album",
+                    "title": "Title",
+                    "codec": "alac",
+                    "bitrate": bitrate,
+                    "audio_hash": h,
+                },
+            )
+        ctx.conn.executemany(
+            "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
+            "VALUES ('dup_exact', ?, 'EXACT', 'pending', ?)",
+            [(str(valid), h), (str(replaced), h)],
+        )
+        ctx.conn.commit()
+
+        result = DupeResolverStage().execute(ctx)
+
+        assert valid.exists(), "the valid copy was moved out by Source 1"
+        assert result.files_changed == 0
+        assert any("not the recording" in e for e in result.errors), result.errors
+        assert result.success is False, "an identity refusal was reported as OK"
 
     def test_ignores_catalogued_rows_with_distinct_hashes(self, ctx):
         """Sanity guard: two different, non-duplicate files must never
@@ -1411,15 +1475,15 @@ class TestArrivalTwinOfARejectedCopy:
             )
         rejected = ctx.config.dupes_review_dir / "2026-10-21" / "lucy.m4a"
         rejected.parent.mkdir(parents=True, exist_ok=True)
-        rejected.write_bytes(b"X" * 300)
+        _tone(rejected, "h51")
         from musaeus.db import upsert_archive
 
         upsert_archive(ctx.conn, {"file_path": str(rejected), "status": "DUPE_REVIEW", "artist": "Beatles",
-                                  "album": "Sgt", "title": "Lucy", "audio_hash": "h51"})  # fmt: skip
-        rows = [("decided", str(keeper), "keep", "h2" if not keeper_is_arrival else "h51"),
-                ("decided", str(rejected), "archive", "h51"),
-                ("dup_h51", str(rejected), "archive", "h51"),
-                ("dup_h51", str(arrival), "pending", "h51")]  # fmt: skip
+                                  "album": "Sgt", "title": "Lucy", "audio_hash": _h("h51")})  # fmt: skip
+        rows = [("decided", str(keeper), "keep", _h("h2") if not keeper_is_arrival else _h("h51")),
+                ("decided", str(rejected), "archive", _h("h51")),
+                ("dup_h51", str(rejected), "archive", _h("h51")),
+                ("dup_h51", str(arrival), "pending", _h("h51"))]  # fmt: skip
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES (?, ?, 'EXACT', 1.0, 'r', ?, ?)",
@@ -1431,7 +1495,7 @@ class TestArrivalTwinOfARejectedCopy:
     def test_an_arrival_whose_twin_lost_to_a_library_copy_goes_to_review(self, ctx):
         arrival, keeper = self._scene(ctx, keeper_is_arrival=False)
         DupeResolverStage().execute(ctx)
-        status = ctx.conn.execute("SELECT status FROM archive WHERE audio_hash = 'h51' AND file_path NOT LIKE "
+        status = ctx.conn.execute(f"SELECT status FROM archive WHERE audio_hash = '{_h('h51')}' AND file_path NOT LIKE "
                                   "'%2026-10-21%'").fetchone()[0]  # fmt: skip
         assert status == "DUPE_REVIEW" and not arrival.exists() and keeper.exists()
 
@@ -1489,7 +1553,10 @@ class TestArrivalTwinOfARejectedCopy:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES ('older', ?, 'EXACT', 1.0, 'r', ?, ?)",
-            [(str(other), "keep", "h3"), (str(ctx.inbox / "long-gone.m4a"), "archive", "h51")],
+            [
+                (str(other), "keep", _h("h3")),
+                (str(ctx.inbox / "long-gone.m4a"), "archive", _h("h51")),
+            ],
         )
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
@@ -1521,7 +1588,7 @@ class TestArrivalTwinOfARejectedCopy:
         )
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'pending', 'h51')",
+            f"audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'pending', '{_h('h51')}')",
             (str(second),),
         )
         ctx.conn.commit()
@@ -1538,7 +1605,7 @@ class TestArrivalTwinOfARejectedCopy:
         )
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'pending', 'h51')",
+            f"audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'pending', '{_h('h51')}')",
             (str(second),),
         )
         ctx.conn.commit()
@@ -1558,7 +1625,7 @@ class TestArrivalTwinOfARejectedCopy:
         )
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'pending', 'h51')",
+            f"audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'pending', '{_h('h51')}')",
             (str(live),),
         )
         ctx.conn.commit()
@@ -1572,7 +1639,7 @@ class TestArrivalTwinOfARejectedCopy:
         from musaeus.db import upsert_archive
 
         upsert_archive(ctx.conn, {"file_path": str(ctx.inbox / "gone" / "lucy.m4a"), "status": "CATALOGUED",
-                                  "artist": "Beatles", "title": "Lucy", "audio_hash": "h51",
+                                  "artist": "Beatles", "title": "Lucy", "audio_hash": _h("h51"),
                                   "finalized_at": "2026-10-01"})  # fmt: skip
         ctx.conn.execute(
             "UPDATE archive SET finalized_at = '2026-10-01' WHERE file_path LIKE '%/gone/lucy.m4a'"
@@ -1607,7 +1674,7 @@ class TestArrivalTwinOfARejectedCopy:
         from musaeus.db import upsert_archive
 
         upsert_archive(ctx.conn, {"file_path": str(ctx.inbox / "aaa" / "gone.m4a"), "status": "CATALOGUED",
-                                  "artist": "Beatles", "title": "Lucy", "audio_hash": "h2"})  # fmt: skip
+                                  "artist": "Beatles", "title": "Lucy", "audio_hash": _h("h2")})  # fmt: skip
         ctx.conn.commit()
         arrival, keeper = self._scene(ctx, keeper_is_arrival=False)
         DupeResolverStage().execute(ctx)
@@ -1623,7 +1690,7 @@ class TestArrivalTwinOfARejectedCopy:
         )
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES (?, ?, 'EXACT', 1.0, 'r', ?, 'h51')",
+            f"audio_hash) VALUES (?, ?, 'EXACT', 1.0, 'r', ?, '{_h('h51')}')",
             [("batch", str(kept), "keep"), ("dup_h51", str(kept), "pending")],
         )
         ctx.conn.commit()
@@ -1645,7 +1712,7 @@ class TestArrivalTwinOfARejectedCopy:
         )
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES (?, ?, 'EXACT', 1.0, 'r', ?, 'h51')",
+            f"audio_hash) VALUES (?, ?, 'EXACT', 1.0, 'r', ?, '{_h('h51')}')",
             [
                 ("batch", str(ctx.inbox / "was-here" / "lucy.flac"), "keep"),
                 ("dup_h51", str(staged), "pending"),
@@ -1663,7 +1730,7 @@ class TestArrivalTwinOfARejectedCopy:
         twin = ctx.config.dupes_review_dir / "2026-10-21" / "lucy.m4a"
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash, staged_at) VALUES ('oct2', ?, 'EXACT', 1.0, 'r', 'keep', 'h51', '2026-10-02 14:30:57')",
+            f"audio_hash, staged_at) VALUES ('oct2', ?, 'EXACT', 1.0, 'r', 'keep', '{_h('h51')}', '2026-10-02 14:30:57')",
             (str(ctx.inbox / "Unsorted" / "lucy.m4a"),),
         )
         ctx.conn.execute(
@@ -1681,7 +1748,7 @@ class TestArrivalTwinOfARejectedCopy:
         arrival, _ = self._scene(ctx, keeper_is_arrival=False)
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'archive', 'h51')",
+            f"audio_hash) VALUES ('dup_h51', ?, 'EXACT', 1.0, 'r', 'archive', '{_h('h51')}')",
             [(str(ctx.inbox / "gone1" / "lucy.m4a"),), (str(ctx.inbox / "gone2" / "lucy.m4a"),)],
         )
         ctx.conn.commit()
@@ -1702,7 +1769,7 @@ class TestArrivalTwinOfARejectedCopy:
         )
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash, staged_at) VALUES ('batch', ?, 'EXACT', 1.0, 'r', 'keep', 'h51', '2026-10-24 10:00:00')",
+            f"audio_hash, staged_at) VALUES ('batch', ?, 'EXACT', 1.0, 'r', 'keep', '{_h('h51')}', '2026-10-24 10:00:00')",
             (str(ctx.inbox / "staged" / "lucy.m4a"),),
         )
         ctx.conn.execute(
@@ -1723,12 +1790,12 @@ class TestArrivalTwinOfARejectedCopy:
         gone = str(ctx.inbox / "gone" / "song.flac")
         upsert_archive(ctx.conn, {"file_path": gone, "status": "CATALOGUED", "artist": "A", "album": "B",
                                   "title": "Song", "codec": "flac", "bitrate": 900_000,
-                                  "size_bytes": 900, "audio_hash": "hx"})  # fmt: skip
+                                  "size_bytes": 900, "audio_hash": _h("hx")})  # fmt: skip
         aside = ctx.config.dupes_review_dir / "2026-10-21" / "song.m4a"
         aside.parent.mkdir(parents=True, exist_ok=True)
         aside.write_bytes(b"X" * 100)
         upsert_archive(ctx.conn, {"file_path": str(aside), "status": "DUPE_REVIEW", "artist": "A",
-                                  "title": "Song", "audio_hash": "hz"})  # fmt: skip
+                                  "title": "Song", "audio_hash": _h("hz")})  # fmt: skip
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', ?, ?)",
@@ -1756,7 +1823,7 @@ class TestArrivalTwinOfARejectedCopy:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', 'pending', ?)",
-            [(str(a), "ha"), (str(b), "hb"), (gone, "hx")],
+            [(str(a), _h("ha")), (str(b), _h("hb")), (gone, _h("hx"))],
         )
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
@@ -1775,7 +1842,11 @@ class TestArrivalTwinOfARejectedCopy:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', ?, ?)",
-            [(str(a), "pending", "ha"), (str(b), "pending", "hb"), (old, "archive", "hx")],
+            [
+                (str(a), "pending", _h("ha")),
+                (str(b), "pending", _h("hb")),
+                (old, "archive", _h("hx")),
+            ],
         )
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
@@ -1801,7 +1872,7 @@ class TestArrivalTwinOfARejectedCopy:
         )
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash, staged_at) VALUES ('oct10', ?, 'EXACT', 1.0, 'r', 'keep', 'h51', '2026-10-10 10:00:00')",
+            f"audio_hash, staged_at) VALUES ('oct10', ?, 'EXACT', 1.0, 'r', 'keep', '{_h('h51')}', '2026-10-10 10:00:00')",
             (str(ctx.inbox / "oct10" / "lucy.m4a"),),
         )
         ctx.conn.execute(
@@ -1840,11 +1911,11 @@ class TestThePersonsChoiceStands:
         )
         rejected = ctx.config.dupes_review_dir / "2026-10-21" / "tide-edit.m4a"
         rejected.parent.mkdir(parents=True, exist_ok=True)
-        rejected.write_bytes(b"X" * 300)
+        _tone(rejected, "hr")
         from musaeus.db import upsert_archive
 
         upsert_archive(ctx.conn, {"file_path": str(rejected), "status": "DUPE_REVIEW", "artist": "Blondie",
-                                  "title": "The Tide Is High (Mono)", "audio_hash": "hr"})  # fmt: skip
+                                  "title": "The Tide Is High (Mono)", "audio_hash": _h("hr")})  # fmt: skip
         arrival = _make_archive_row(ctx, "new/tide.flac", "Blondie", "Autoamerican", arrival_title,
                                     900_000, 900, "ha")  # fmt: skip
         ctx.conn.execute(
@@ -1854,11 +1925,11 @@ class TestThePersonsChoiceStands:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash, title) VALUES (?, ?, ?, 1.0, 'r', ?, ?, ?)",
-            [("sheet", str(kept), "PERSON", "keep", "hk", "The Tide Is High (Remastered 2001)"),
-             ("sheet", str(ctx.inbox / "was" / "tide-edit.m4a"), "PERSON", "archive", "hr",
+            [("sheet", str(kept), "PERSON", "keep", _h("hk"), "The Tide Is High (Remastered 2001)"),
+             ("sheet", str(ctx.inbox / "was" / "tide-edit.m4a"), "PERSON", "archive", _h("hr"),
               "The Tide Is High (Mono)"),
-             ("g", str(kept), "NEAR", "pending", "hk", None),
-             ("g", str(arrival), "NEAR", "pending", "ha", None)],
+             ("g", str(kept), "NEAR", "pending", _h("hk"), None),
+             ("g", str(arrival), "NEAR", "pending", _h("ha"), None)],
         )  # fmt: skip
         ctx.conn.execute(
             "INSERT INTO events (run_id, ts, event_type, file_path, old_value, new_value) VALUES "
@@ -1877,7 +1948,7 @@ class TestThePersonsChoiceStands:
         """Batch 10, 2026-10-30: "Nowhere To Run" with no label, at the length of
         the "(Original Mix)" Grey rejected, replaced the kept single (mono)."""
         kept, arrival = self._scene(ctx, "The Tide Is High")
-        ctx.conn.execute("UPDATE archive SET duration = 233.9 WHERE audio_hash = 'hr'")
+        ctx.conn.execute(f"UPDATE archive SET duration = 233.9 WHERE audio_hash = '{_h('hr')}'")
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
         assert kept.exists() and not arrival.exists()
@@ -1885,7 +1956,7 @@ class TestThePersonsChoiceStands:
     def test_a_rejected_version_named_after_a_dash_is_still_rejected(self, ctx):
         """CodeRabbit, review of #265: "Song - Edit" kept its label in the base title."""
         kept, arrival = self._scene(ctx, "The Tide Is High")
-        ctx.conn.execute("UPDATE archive SET duration = 233.9 WHERE audio_hash = 'hr'")
+        ctx.conn.execute(f"UPDATE archive SET duration = 233.9 WHERE audio_hash = '{_h('hr')}'")
         ctx.conn.execute(
             "UPDATE duplicates SET title = 'The Tide Is High - Edit' "
             "WHERE group_id = 'sheet' AND status = 'archive'"
@@ -1896,7 +1967,7 @@ class TestThePersonsChoiceStands:
 
     def test_another_take_of_the_same_title_is_not_the_rejected_one(self, ctx):
         kept, arrival = self._scene(ctx, "The Tide Is High")
-        ctx.conn.execute("UPDATE archive SET duration = 250.0 WHERE audio_hash = 'hr'")
+        ctx.conn.execute(f"UPDATE archive SET duration = 250.0 WHERE audio_hash = '{_h('hr')}'")
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
         assert arrival.exists() and not kept.exists(), "the original still beats the remaster"
@@ -1949,12 +2020,12 @@ class TestThePersonsChoiceStands:
         # with the rejected copy's audio.
         ctx.conn.execute(_SAME_TITLE_DECISION)  # the person chose between two "Remastered 2001"
         ctx.conn.execute(
-            "UPDATE archive SET title = 'The Tide Is High (Remastered 2001)' WHERE audio_hash = 'hr'"
+            f"UPDATE archive SET title = 'The Tide Is High (Remastered 2001)' WHERE audio_hash = '{_h('hr')}'"
         )
-        ctx.conn.execute("UPDATE archive SET title = 'The Tide Is High (Mono)', audio_hash = 'hr', duration = 320.0 "
-                         "WHERE file_path = ?", (str(arrival),))  # fmt: skip
+        ctx.conn.execute("UPDATE archive SET title = 'The Tide Is High (Mono)', audio_hash = ?, duration = 320.0 "
+                         "WHERE file_path = ?", (_h("hr"), str(arrival)))  # fmt: skip
         ctx.conn.execute(
-            "UPDATE duplicates SET audio_hash = 'hr' WHERE file_path = ?", (str(arrival),)
+            "UPDATE duplicates SET audio_hash = ? WHERE file_path = ?", (_h("hr"), str(arrival))
         )
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
@@ -1984,7 +2055,7 @@ class TestThePersonsChoiceStands:
         kept, arrival = self._scene(ctx, "The Tide Is High (Mono)")
         ctx.conn.execute(_SAME_TITLE_DECISION)  # the person chose between two "Remastered 2001"
         ctx.conn.execute("UPDATE archive SET title = 'The Tide Is High (Remastered 2001)' "
-                         "WHERE status = 'DUPE_REVIEW' AND audio_hash = 'hr'")  # fmt: skip
+                         f"WHERE status = 'DUPE_REVIEW' AND audio_hash = '{_h('hr')}'")  # fmt: skip
         other = ctx.config.dupes_review_dir / "2026-10-01" / "other-edit.m4a"
         other.parent.mkdir(parents=True, exist_ok=True)
         other.write_bytes(b"X" * 300)
@@ -2003,7 +2074,7 @@ class TestThePersonsChoiceStands:
         kept, arrival = self._scene(ctx, "The Tide Is High (Mono)")
         ctx.conn.execute(_SAME_TITLE_DECISION)  # the person chose between two "Remastered 2001"
         ctx.conn.execute("UPDATE archive SET audio_hash = 'hz' "
-                         "WHERE status = 'DUPE_REVIEW' AND audio_hash = 'hr'")  # fmt: skip
+                         f"WHERE status = 'DUPE_REVIEW' AND audio_hash = '{_h('hr')}'")  # fmt: skip
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
         assert arrival.exists() and not kept.exists(), (
@@ -2037,7 +2108,7 @@ class TestThePersonsChoiceStands:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, "
             "audio_hash) VALUES ('c', ?, 'NEAR', 1.0, 'r', ?)",
-            [(str(kept), "hk"), (str(edit), "hr")],
+            [(str(kept), _h("hk")), (str(edit), _h("hr"))],
         )
         ctx.conn.commit()
         assert DupeResolverStage().carry_out(ctx, ["c"], [str(kept)], [str(edit)]).success
@@ -2048,7 +2119,7 @@ class TestThePersonsChoiceStands:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', 'pending', ?)",
-            [(str(kept), "hk"), (str(arrival), "ha")],
+            [(str(kept), _h("hk")), (str(arrival), _h("ha"))],
         )
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
@@ -2104,7 +2175,11 @@ class TestThePersonsChoiceStands:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, "
             "audio_hash) VALUES ('c', ?, 'NEAR', 1.0, 'r', ?)",
-            [(str(kept), "hk"), (str(e1), "hr"), (str(e2), "hs")],
+            [
+                (str(kept), _h("hk")),
+                (str(e1), _h("hr")),
+                (str(e2), _h("hs")),
+            ],
         )
         ctx.conn.commit()
         real_move = shutil.move
@@ -2134,7 +2209,7 @@ class TestThePersonsChoiceStands:
         )
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', 'pending', 'hv')",
+            f"audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', 'pending', '{_h('hv')}')",
             (str(album),),
         )
         ctx.conn.commit()
@@ -2158,7 +2233,7 @@ class TestThePersonsChoiceStands:
             ctx.conn.execute(
                 "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
                 "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', 'pending', ?)",
-                (str(albums[name]), h),
+                (str(albums[name]), _h(h)),
             )
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)

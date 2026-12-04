@@ -881,7 +881,9 @@ def _file_holds_its_row(m: dict) -> bool:
 
     A file that cannot be decoded is not proof either (Grey, 2026-12-04).
     """
-    stored = m.get("audio_hash")
+    # Live clusters select `audio_hash`; duplicates-table members select the
+    # catalogue row's copy of it as `current_hash`.
+    stored = m.get("audio_hash") or m.get("current_hash")
     path = Path(m["file_path"])
     if not stored or not path.is_file():
         return False
@@ -1813,6 +1815,9 @@ class DupeResolverStage(BaseStage):
                 result.errors.append(
                     f"duplicate group {gid}: nothing moved -- {m['file_path']}: {why}"
                 )
+            # A refusal is a failure to resolve, not a quiet skip: the run must
+            # not report OK while it left a set untouched (CodeRabbit, #358).
+            result.files_errored += len(stale)
             result.files_skipped += len(group_members)
             if not dry_run:
                 ctx.conn.execute(
@@ -1824,6 +1829,36 @@ class DupeResolverStage(BaseStage):
             group_id = component[0]
             members = _component_members(ctx.conn, component)
             if not members:
+                continue
+
+            # An EXACT member is the same claim a live cluster makes: this row
+            # names the audio at this path. `_mismatch` compares ROWS, so a row
+            # rewritten from disk (`rebuild-from-disk --replace`) passes while
+            # the file holds another recording, and Source 1 then moves the
+            # last valid copy before Source 2's check can see it (CodeRabbit,
+            # #358). Ask the file here too, before anything in the component
+            # moves -- the set-aside branch below moves arrivals as well.
+            unproven = [
+                m
+                for m in members
+                if m.get("duplicate_type") == "EXACT"
+                and _is_there(m)
+                and not _file_holds_its_row(m)
+            ]
+            if unproven:
+                for m in unproven:
+                    result.errors.append(
+                        f"duplicate group {group_id}: nothing moved -- {m['file_path']}: "
+                        "the file is not the recording its catalogue row records"
+                    )
+                result.files_errored += len(unproven)
+                result.files_skipped += len(members)
+                if not dry_run:
+                    ctx.conn.executemany(
+                        "UPDATE duplicates SET status = 'stale' "
+                        f"WHERE group_id = ? AND {ACTED_ON_SQL}",
+                        [(gid,) for gid in component],
+                    )
                 continue
 
             # A member already set aside is not a candidate at all -- neither
@@ -2040,6 +2075,7 @@ class DupeResolverStage(BaseStage):
                         f"identical-copy cluster: nothing moved -- {m['file_path']}: "
                         "the file is not the recording its catalogue row records"
                     )
+                result.files_errored += len(unproven)
                 result.files_skipped += len(members)
                 continue
             synthetic_group_id = f"exacthash_{idx:06d}"
