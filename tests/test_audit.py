@@ -353,3 +353,45 @@ class TestTheCarAndIphoneFolders:
         result = AuditStage().execute(ctx)
         assert result.success is False
         assert any("iPhone" in e and stray.name in e for e in result.errors), result.errors
+
+
+class TestGhostRowsAreNamedNotSilentlyDropped:
+    """M24, audit 2026-12-01.
+
+    `GHOST` was excluded from the audited population beside `DELETED`, so a
+    vanished master was checked by nothing and named nowhere. Measured end to
+    end: delete a master, `FAIL ... file missing on disk`; run a GhostStage
+    pass, which only changes the status; run the audit again and it prints
+    `AUDIT PASSED`, exit 0, while `validate()` logged one more row than the
+    audit checked.
+
+    A ghost is not put back in the failure set -- a file gone for ever would
+    fail every night, which is the crying-wolf failure this file already
+    records (10,423 false failures burying 5 real ones). It is named, counted,
+    and the pass sentence says what it did not check.
+    """
+
+    def test_a_ghost_row_is_named_and_the_pass_is_qualified(self, ctx):
+        _make_finalized_row(ctx, "A/Album/One.m4a", "h1")
+        _make_finalized_row(ctx, "A/Album/Two.m4a", "h2")
+        gone = _make_finalized_row(ctx, "A/Album/Three.m4a", "h3")
+        gone.unlink()
+        ctx.conn.execute("UPDATE archive SET status = 'GHOST' WHERE file_path = ?", (str(gone),))
+        ctx.conn.commit()
+
+        result = AuditStage().execute(ctx)
+
+        text = "\n".join(result.notes)
+        assert "Three.m4a" in text, text
+        assert "GHOST" in text, text
+        assert result.success is True, result.errors
+
+    def test_a_population_of_only_ghosts_says_it_checked_nothing(self, ctx):
+        only = _make_finalized_row(ctx, "A/Album/Only.m4a", "h1")
+        only.unlink()
+        ctx.conn.execute("UPDATE archive SET status = 'GHOST' WHERE file_path = ?", (str(only),))
+        ctx.conn.commit()
+
+        result = AuditStage().execute(ctx)
+
+        assert any("checked nothing" in n for n in result.notes), result.notes
