@@ -47,6 +47,7 @@ from pathlib import Path
 
 from .edition_ledger import LEDGER_FILENAME
 from .file_lock import try_lock
+from .hasher import audio_hash, file_hash
 
 PREFIX = "2.-MUSAEUS_ALAC_Archive_"
 _NAME_RE = re.compile(r"^2\.-MUSAEUS_ALAC_Archive_(\d{8})$")
@@ -168,6 +169,109 @@ def make_copy(vault: Path, root: Path, today: str) -> tuple[Path, list[str]]:
     return dest, problems
 
 
+def _baseline_problems(vault: Path, dest: Path) -> list[str]:
+    """Masters that no longer hold the bytes they were baselined with.
+
+    `verify_copy`'s only reference is the archive as it is now, so it proves
+    the copy is faithful to today's master -- rot included. Rotation then
+    deletes the oldest copy, which is the only one that predates the damage
+    (audit 2026-12-01, H1).
+
+    `archive_tier_hashes` holds the bytes and the decoded audio each file had
+    when it was baselined, and it is the reference here. Every baselined file
+    in the copy is compared by byte hash first: that reads the file but does
+    not decode it, and a match is proof the copy is the master as baselined.
+    Only a file whose bytes moved on is decoded, to tell a re-tag (the audio is
+    unchanged, so nothing is lost) from rot.
+
+    An audio difference from the baseline blocks rotation even when the file
+    was deliberately replaced or transcoded: the baseline is the promise, and
+    until it is refreshed by `musaeus bitrot --rebaseline` this copy cannot be
+    certified. Blocking is the safe direction -- the alternative is deleting
+    the only byte-exact copy of a master (CodeRabbit review of #355).
+
+    A copy in which nothing could be compared is reported rather than passed:
+    a check that silently matched no key at all is the failure this repository
+    has hit twice ("verified almost nothing" beside a green tick).
+    """
+    db = dict(_databases(vault))["musaeus.db"]
+    if not db.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(archive_tier_hashes)")}
+        if not columns:
+            return []  # no baseline table: a fresh vault, nothing to promise yet
+        # Only open_db() runs the vault's migrations and the backup path never
+        # opens it, so the table can predate the audio_hash column. The byte
+        # baseline in sha256 is still worth comparing on its own.
+        audio = "audio_hash" if "audio_hash" in columns else "NULL"
+        rows = {
+            row[0]: (row[1], row[2])
+            for row in conn.execute(f"SELECT path, sha256, {audio} FROM archive_tier_hashes")
+        }
+    except sqlite3.Error as exc:
+        return [
+            "the baseline in the vault's catalogue could not be read, so this copy "
+            f"was not verified against it: {exc}"
+        ]
+    if not rows:
+        return []
+    src_root = vault / "Libraries" / "ALAC-Archival"
+    copy_root = dest / "ALAC-Archival"
+    compared = 0
+    bad: list[str] = []
+    unreadable: list[str] = []
+    for p in copy_root.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(copy_root)
+        row = rows.get(str(src_root / rel))
+        if row is None:
+            continue
+        compared += 1
+        stored_sha, stored_audio = row
+        try:
+            if stored_sha and file_hash(p) == stored_sha:
+                continue  # the copy is the master exactly as it was baselined
+        except OSError:
+            unreadable.append(str(rel))
+            continue
+        if not stored_audio:
+            # Bytes differ and there is no audio baseline to judge it by.
+            # Migrated vaults carry such rows (db.py adds the column empty).
+            bad.append(str(rel))
+            continue
+        try:
+            current = audio_hash(p, strict=True)
+        except Exception:  # noqa: BLE001 -- undecodable: that is not "verified"
+            unreadable.append(str(rel))
+            continue
+        if current != stored_audio:
+            bad.append(str(rel))
+    problems: list[str] = []
+    if bad:
+        problems.append(
+            f"{len(bad)} master(s) no longer hold the bytes they were baselined "
+            f"with, so this copy holds the damage: {', '.join(bad[:3])}. Keeping "
+            "every copy; repair, or rebaseline if the change was deliberate, "
+            "before backing up again"
+        )
+    if unreadable:
+        problems.append(
+            f"{len(unreadable)} file(s) in the copy could not be read against "
+            f"the baseline, so they are not verified: {', '.join(unreadable[:3])}"
+        )
+    if not compared:
+        problems.append(
+            "not one file in the copy matched a baselined path, so the baseline "
+            f"check compared nothing (it looked under {src_root}). The archive "
+            "has moved, or the baseline belongs to another vault -- refusing to "
+            "rotate on a check that looked at nothing"
+        )
+    return problems
+
+
 def verify_copy(vault: Path, dest: Path) -> tuple[int, list[str]]:
     """(files in the copy, problems). No problems means the copy is complete."""
     problems: list[str] = []
@@ -196,6 +300,7 @@ def verify_copy(vault: Path, dest: Path) -> tuple[int, list[str]]:
             ok = str(exc)
         if ok != "ok":
             problems.append(f"{name} copy failed its integrity check: {ok}")
+    problems.extend(_baseline_problems(vault, dest))
     return n_dst, problems
 
 

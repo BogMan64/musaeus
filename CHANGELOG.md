@@ -81,6 +81,23 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- The monthly backup verified its new copy against the archive **as it was at
+  that moment**, so a rotted master produced a faithful copy, a passing check,
+  and then rotation deleted the oldest copy -- the only one that predates the
+  damage. One missed or failed bitrot check between two backups made that
+  permanent. `verify_copy` now reads `archive_tier_hashes`, the audio each file
+  was baselined with, and refuses to rotate when a master no longer holds it;
+  only files that changed since the last copy are read (rsync `--link-dest`
+  hardlinks the rest), and a deliberate replacement or transcode is not called
+  rot. `bitrot_repair.is_rot` decided "replaced on purpose" by asking whether
+  *any* catalogued row held those bytes -- a lookup with no relation to the
+  path -- so a master overwritten by another song's file was called deliberate
+  and the baseline was rewritten to the wrong audio; the lookup is now scoped
+  to `file_path`. The two ship together because the second rewrites the first's
+  reference. Proved over three monthly runs with the bitrot check missed: the
+  old code removes `…20260101` and the good copy is gone, the new code keeps
+  every copy. `tests/test_backup_baseline_reference.py` fails on the old code
+  with "the last good copy was deleted". (audit 2026-12-01, H1 + M1)
 - `genre-suggest apply` compared the law's genre to the approved spelling with
   `!=`. Sanitize writes "/" as "-", so the law's `R&B-Funk-Soul` and the
   vocabulary's `R&B/Funk/Soul` are one genre, and approving the vocabulary's

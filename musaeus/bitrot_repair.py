@@ -92,17 +92,29 @@ def is_rot(
     """Rot unless MUSAEUS replaced the file on purpose.
 
     On purpose means either of two things. The file's current audio is a
-    catalogued song's (the swap tool's better copy). Or a catalogued song was
-    filed at this path after the baseline was taken: the catalogue's
-    audio_hash is the audio as it ARRIVED, which a transcoded master never
-    matches, so the first test alone reverted a deliberate replacement of one
-    (review of #87, finding 4). Rot changes the bytes, never finalized_at.
+    catalogued song's AT THIS PATH (the swap tool's better copy). Or a
+    catalogued song was filed at this path after the baseline was taken: the
+    catalogue's audio_hash is the audio as it ARRIVED, which a transcoded
+    master never matches, so the first test alone reverted a deliberate
+    replacement of one (review of #87, finding 4). Rot changes the bytes,
+    never finalized_at.
     """
     if current_audio:
-        known = conn.execute(
-            "SELECT 1 FROM archive WHERE audio_hash = ? AND status = 'CATALOGUED' LIMIT 1",
-            (current_audio,),
-        ).fetchone()
+        # Scoped to this path. Asking whether ANY catalogued row holds these
+        # bytes answers a different question: a master overwritten by another
+        # song's file is then called deliberate, and the caller rewrites the
+        # baseline to the wrong audio (audit 2026-12-01, M1). Without a path
+        # there is nothing to relate the bytes to, so nothing is proven and
+        # the file is treated as rot rather than as intent.
+        known = (
+            conn.execute(
+                "SELECT 1 FROM archive WHERE audio_hash = ? AND file_path = ? "
+                "AND status = 'CATALOGUED' LIMIT 1",
+                (current_audio, path),
+            ).fetchone()
+            if path
+            else None
+        )
         if known is not None:
             return False
     if path and baselined_at:
