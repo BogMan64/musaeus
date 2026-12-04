@@ -17,7 +17,7 @@ import pytest
 
 from musaeus import music_backup as mb
 from musaeus.bitrot_repair import is_rot
-from musaeus.hasher import audio_hash
+from musaeus.hasher import audio_hash, file_hash
 
 pytestmark = pytest.mark.skipif(
     not (shutil.which("rsync") and shutil.which("ffmpeg")),
@@ -122,7 +122,7 @@ def _vault(tmp_path: Path) -> tuple[Path, Path]:
     )
     conn.execute(
         "INSERT INTO archive_tier_hashes VALUES (?, ?, ?, ?, ?)",
-        (str(master), "file-hash", master.stat().st_size, "2026-01-01", original),
+        (str(master), file_hash(master), master.stat().st_size, "2026-01-01", original),
     )
     conn.commit()
     conn.close()
@@ -156,3 +156,127 @@ def test_a_rotted_master_does_not_cost_the_last_good_copy(tmp_path: Path) -> Non
     assert any("baseline" in p for p in r.problems), r.problems
     kept = audio_hash(good / "ALAC-Archival" / "A" / "a.m4a", strict=True)
     assert kept == original
+
+
+def _sql(vault: Path, statement: str, params: tuple = ()) -> None:
+    conn = sqlite3.connect(vault / "musaeus.db")
+    conn.execute(statement, params)
+    conn.commit()
+    conn.close()
+
+
+def test_a_copy_whose_bytes_moved_with_no_audio_baseline_is_not_passed(tmp_path: Path) -> None:
+    """CodeRabbit, #355: a migrated vault carries rows with no audio_hash.
+
+    db.py adds the column empty and only `bitrot --backfill-pcm` fills it, so
+    the backup cannot assume every row has one. Bytes that differ with nothing
+    to judge them by is not a pass.
+    """
+    vault, master = _vault(tmp_path)
+    root = tmp_path / "NUC"
+    root.mkdir()
+    mb.run(vault, root, today="20260101")
+    mb.run(vault, root, today="20260201")
+    _sql(vault, "UPDATE archive_tier_hashes SET audio_hash = NULL")
+    _tone(master, 880)
+
+    r = mb.run(vault, root, today="20260301")
+
+    assert any("baselined" in p for p in r.problems), r.problems
+    assert r.removed == []
+
+
+def test_a_check_that_matched_no_baselined_path_is_reported_not_passed(tmp_path: Path) -> None:
+    """CodeRabbit, #355: a relocated archive made every lookup miss.
+
+    Every file was skipped, no problem was recorded, and rotation ran on a
+    check that compared nothing. This repository has shipped that shape twice.
+    """
+    vault, master = _vault(tmp_path)
+    root = tmp_path / "NUC"
+    root.mkdir()
+    mb.run(vault, root, today="20260101")
+    mb.run(vault, root, today="20260201")
+    _sql(
+        vault,
+        "UPDATE archive_tier_hashes SET path = ?",
+        (str(tmp_path / "ELSEWHERE" / "A" / "a.m4a"),),
+    )
+
+    r = mb.run(vault, root, today="20260301")
+
+    assert any("compared nothing" in p for p in r.problems), r.problems
+    assert r.removed == []
+
+
+def test_an_undecodable_copy_is_not_verified(tmp_path: Path) -> None:
+    """CodeRabbit, #355: a hash that raised was skipped, and the file counted
+    as checked. rsync proves the copy matches the master; it proves nothing
+    about either matching the baseline."""
+    vault, master = _vault(tmp_path)
+    root = tmp_path / "NUC"
+    root.mkdir()
+    mb.run(vault, root, today="20260101")
+    mb.run(vault, root, today="20260201")
+    master.write_bytes(b"not audio at all")
+
+    r = mb.run(vault, root, today="20260301")
+
+    assert any("could not be read" in p or "baselined" in p for p in r.problems), r.problems
+    assert r.removed == []
+
+
+def test_a_retag_is_not_a_disagreement(tmp_path: Path) -> None:
+    """The tagger rewrites containers every run. Same audio, new bytes: that
+    is not rot and must not stop the backup."""
+    vault, master = _vault(tmp_path)
+    root = tmp_path / "NUC"
+    root.mkdir()
+    mb.run(vault, root, today="20260101")
+    mb.run(vault, root, today="20260201")
+    tmp = master.with_suffix(".retag.m4a")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(master),
+            "-c",
+            "copy",
+            "-metadata",
+            "comment=touched by the tagger",
+            str(tmp),
+            "-y",
+        ],
+        check=True,
+        capture_output=True,  # fmt: skip
+    )
+    tmp.replace(master)
+
+    r = mb.run(vault, root, today="20260301")
+
+    assert not any("baselined" in p for p in r.problems), r.problems
+    assert r.removed, "an unchanged recording should still allow rotation"
+
+
+def test_a_transcode_blocks_rotation_until_the_baseline_is_refreshed(tmp_path: Path) -> None:
+    """CodeRabbit, #355: `is_rot` excused a file whose row was finalized after
+    the baseline, which is what a transcode does -- and it kept excusing it.
+    Rot that landed on the transcoded master afterwards was then never seen.
+
+    The baseline is the promise: while it is stale, no copy can be certified.
+    The remedy is named in the message, and it does not delete anything.
+    """
+    vault, master = _vault(tmp_path)
+    root = tmp_path / "NUC"
+    root.mkdir()
+    mb.run(vault, root, today="20260101")
+    mb.run(vault, root, today="20260201")
+    _tone(master, 660)  # a deliberate transcode: new audio, not baselined
+    _sql(vault, "UPDATE archive SET finalized_at = '2026-02-15'")
+
+    r = mb.run(vault, root, today="20260301")
+
+    assert any("baselined" in p for p in r.problems), r.problems
+    assert r.removed == []
