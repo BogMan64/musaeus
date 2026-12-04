@@ -826,6 +826,59 @@ class TestSurroundIsDownmixed:
         assert _probe_channels(out) == 2 and _probe_codec(out) == canon_codec
         assert row["channels"] == 2, "the row says what the file now is"
 
+    def test_a_downmix_marks_the_hash_as_the_audio_it_arrived_with(self, ctx):
+        """M2, audit 2026-12-01: the arrival hash is kept on purpose -- the
+        purge script and dedupe recognise the same file arriving again by it --
+        but downstream must be able to tell it from a fact about the file."""
+        ctx.inbox.mkdir(parents=True, exist_ok=True)
+        path = ctx.inbox / "s.flac"
+        _gen_channels(path, "flac", 6)
+        _register_catalogued(ctx, path, "flac", ".flac")
+        ctx.conn.execute("UPDATE archive SET channels = 6")
+        ctx.conn.commit()
+        arrived = ctx.conn.execute("SELECT audio_hash FROM archive").fetchone()[0]
+
+        CanonicalizeStage().execute(ctx)
+
+        sql = "SELECT audio_hash, audio_hash_is_arrival FROM archive"
+        row = ctx.conn.execute(sql).fetchone()
+        assert row["audio_hash"] == arrived, "dedupe and purge still recognise the arrival"
+        assert row["audio_hash_is_arrival"] == 1
+
+    def test_a_downmix_is_marked_when_a_later_channel_probe_fails(self, ctx, monkeypatch):
+        """CodeRabbit, #359: the marker came from a SECOND probe made only to
+        word the message. If that probe failed, a verified 6-to-2 downmix went
+        unmarked and doctor could read its arrival hash as a fact about the
+        file. The count verified during conversion is the evidence."""
+        ctx.inbox.mkdir(parents=True, exist_ok=True)
+        path = ctx.inbox / "s.flac"
+        _gen_channels(path, "flac", 6)
+        _register_catalogued(ctx, path, "flac", ".flac")
+        # Any later probe - the one the message used to make - now fails.
+        monkeypatch.setattr(
+            CanonicalizeStage, "_resolve_channels", staticmethod(lambda row, source: None)
+        )
+
+        CanonicalizeStage().execute(ctx)
+
+        sql = "SELECT audio_hash_is_arrival FROM archive"
+        row = ctx.conn.execute(sql).fetchone()
+        assert row["audio_hash_is_arrival"] == 1
+
+    def test_a_lossless_conversion_does_not_mark_the_hash(self, ctx):
+        """ALAC conversion leaves the PCM as it was, so the row still describes
+        its file and nothing downstream needs a caveat."""
+        ctx.inbox.mkdir(parents=True, exist_ok=True)
+        path = ctx.inbox / "s.flac"
+        _gen_channels(path, "flac", 2)
+        _register_catalogued(ctx, path, "flac", ".flac")
+
+        CanonicalizeStage().execute(ctx)
+
+        sql = "SELECT audio_hash_is_arrival FROM archive"
+        row = ctx.conn.execute(sql).fetchone()
+        assert row["audio_hash_is_arrival"] in (0, None)
+
     def test_mono_stays_mono(self, ctx):
         ctx.inbox.mkdir(parents=True, exist_ok=True)
         path = ctx.inbox / "m.flac"

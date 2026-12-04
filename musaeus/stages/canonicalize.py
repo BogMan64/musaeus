@@ -191,12 +191,18 @@ def _channels(probe: dict) -> int:
 _DOWNMIX = ["-ac", "2"]
 
 
-def _verify_conversion(source: Path, output: Path) -> int:
+def _verify_conversion(source: Path, output: Path) -> tuple[int, int]:
     """
     Post-conversion check: the output must carry the same number of audio
     streams as the source, and its duration must match within tolerance.
     Raises CanonicalizeError on any mismatch, or when either duration cannot
     be measured — the caller must not trust the output.
+
+    Returns `(output channels, source channels)`. The source count comes from
+    the same probe that decided the encoder command, so the caller can word a
+    downmix and mark the row from ONE verified reading. Re-probing afterwards
+    for the message was how a verified 6-to-2 downmix went unmarked when that
+    second probe failed (CodeRabbit, #359).
 
     Every branch here fails CLOSED. This function is the last thing standing
     between a bad encode and `source.unlink()`, so "I could not check" has to
@@ -207,6 +213,7 @@ def _verify_conversion(source: Path, output: Path) -> int:
     src_probe = _probe_streams(source)
     out_probe = _probe_streams(output)
 
+    src_channels = _channels(src_probe)
     out_audio_streams = [s for s in out_probe.get("streams", []) if s.get("codec_type") == "audio"]
     if not out_audio_streams:
         raise CanonicalizeError("verification failed: output has no audio stream")
@@ -251,7 +258,7 @@ def _verify_conversion(source: Path, output: Path) -> int:
             f"verification failed: output has {out_channels or 'an unreadable number of'} "
             f"channels, not mono or stereo"
         )
-    if _channels(src_probe) > 2 and out_channels != 2:  # downmixed to stereo, not mono (round 7)
+    if src_channels > 2 and out_channels != 2:  # downmixed to stereo, not mono (round 7)
         raise CanonicalizeError(
             f"verification failed: surround came out with {out_channels} channel(s), not stereo"
         )
@@ -280,7 +287,7 @@ def _verify_conversion(source: Path, output: Path) -> int:
         raise CanonicalizeError(
             f"verification failed: duration mismatch (source={src_dur:.2f}s, output={out_dur:.2f}s)"
         )
-    return out_channels
+    return out_channels, src_channels
 
 
 # ── ffmpeg conversion commands ────────────────────────────────────────────────
@@ -874,7 +881,7 @@ class CanonicalizeStage(BaseStage):
             else:
                 _transcode_to_aac(source, tmp_output)
 
-            row["_final_channels"] = _verify_conversion(source, tmp_output)
+            row["_final_channels"], source_channels = _verify_conversion(source, tmp_output)
             # What the encoder wrote; verify_effect re-probes it (Codex review of
             # #234, round 11: a stale "aac" made the keep rule rank ALAC as lossy).
             row["_final_codec"] = "alac" if action == "CONVERT" else "aac"
@@ -882,11 +889,18 @@ class CanonicalizeStage(BaseStage):
             tmp_output.rename(staged_output)
             row["_final_path"] = str(staged_output)
 
-            mixed = (
-                "; surround downmixed to stereo"
-                if (self._resolve_channels(row, source) or 0) > 2
-                else ""
-            )
+            # The source count verified above decided whether ffmpeg downmixed,
+            # so it is the marker's evidence. Probing again just to word the
+            # message let a failed probe hide a verified downmix (CodeRabbit,
+            # #359).
+            mixed = "; surround downmixed to stereo" if source_channels > 2 else ""
+            # The PCM moved, so the row's `audio_hash` -- the audio the file
+            # ARRIVED with -- no longer describes this file. It is kept on
+            # purpose (dedupe and the purge script recognise a repeat arrival
+            # by it), and marked so nothing downstream reads it as a fact
+            # about the file (audit 2026-12-01, M2). A lossless conversion
+            # leaves the PCM alone and does not mark.
+            row["_pcm_changed"] = action == "TRANSCODE" or source_channels > 2
             if action == "TRANSCODE":
                 _want_lossless(ctx, row, "sub-lossless source, transcoded to AAC")
                 return "TRANSCODED", f"sub-lossless -> 256k AAC-in-.m4a (staged){mixed}"
@@ -1047,7 +1061,10 @@ class CanonicalizeStage(BaseStage):
                            canonicalized_at = datetime('now'),
                            canon_action = ?,
                            channels = COALESCE(NULLIF(?, 0), channels),
-                           codec = COALESCE(NULLIF(?, ''), codec)
+                           codec = COALESCE(NULLIF(?, ''), codec),
+                           audio_hash_is_arrival = MAX(
+                               COALESCE(audio_hash_is_arrival, 0), ?
+                           )
                      WHERE id = ?
                     """,
                     (
@@ -1055,6 +1072,7 @@ class CanonicalizeStage(BaseStage):
                         outcome,
                         row.get("_final_channels") or 0,
                         row.get("_final_codec") or "",
+                        1 if row.get("_pcm_changed") else 0,
                         row["id"],
                     ),
                 )

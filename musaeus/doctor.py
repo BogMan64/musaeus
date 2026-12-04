@@ -176,8 +176,17 @@ def diagnose(cfg: MusicConfig) -> Report:
     conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
 
+    # Doctor reads without upgrading, and an old catalogue lacks the column
+    # that says a row's hash is the audio the file ARRIVED with (M2).
+    arrival_mark = (
+        ", audio_hash_is_arrival"
+        if "audio_hash_is_arrival" in {c[1] for c in conn.execute("PRAGMA table_info(archive)")}
+        else ", 0 AS audio_hash_is_arrival"
+    )
     rows = conn.execute(
-        "SELECT file_path, artist, title, status, audio_hash, finalized_at, duration FROM archive"
+        "SELECT file_path, artist, title, status, audio_hash, finalized_at, duration"
+        + arrival_mark
+        + " FROM archive"
     ).fetchall()
     lib = [r for r in rows if r["status"] == "CATALOGUED"]
     on_disk = {r["file_path"] for r in rows if Path(r["file_path"]).exists()}
@@ -491,7 +500,16 @@ def diagnose(cfg: MusicConfig) -> Report:
         # BWV 1043 both reported as sole copies while their audio sat
         # catalogued under Vivaldi and Bach. Without this, every classical
         # dedup produces a false FAIL.
-        held_audio = {r["audio_hash"] for r in lib if r["audio_hash"] and r["file_path"] in on_disk}
+        # A marked row's hash is the audio it arrived with, not the audio its
+        # file holds now: Canonicalize keeps it over a downmix or lossy
+        # transcode. Counting it says a copy of that audio survives when none
+        # does, which is the same false proof the hold now refuses (audit
+        # 2026-12-01, M2).
+        held_audio = {
+            r["audio_hash"]
+            for r in lib
+            if r["audio_hash"] and r["file_path"] in on_disk and not r["audio_hash_is_arrival"]
+        }
         # Here, not at the top: stages/corrupt.py imports this module.
         from .stages.hold_expiry import keeper_in_library
 

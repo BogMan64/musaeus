@@ -203,6 +203,15 @@ _MIGRATIONS: list[tuple[str, str, str]] = [
     ("archive", "mb_work_artist", "TEXT"),
     ("archive", "mb_live", "INTEGER"),
     ("archive", "mb_work_checked_at", "TEXT"),
+    # 1 when `audio_hash` is the audio the file ARRIVED with, not the audio it
+    # holds now. Canonicalize keeps the arrival hash over a downmix or a lossy
+    # transcode on purpose -- the purge script and dedupe use it to recognise
+    # the same file arriving again -- but every later question ("is this audio
+    # still in the library?") then read a fact about a file that may be false
+    # (audit 2026-12-01, M2). The mark lets Audit and doctor say so instead of
+    # reporting the row as describing its file. Lossless conversions do not
+    # change the PCM, so they do not set it.
+    ("archive", "audio_hash_is_arrival", "INTEGER"),
     ("archive", "lufs", "REAL"),
     ("archive", "lufs_tp", "REAL"),
     ("archive", "rg_gain", "REAL"),

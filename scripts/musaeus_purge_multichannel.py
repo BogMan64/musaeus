@@ -396,7 +396,9 @@ def main() -> int:
             try:
                 # audio_hash stays: it names the recording as it arrived, as
                 # Canonicalize keeps it for a downmixed arrival, so the same
-                # 5.1 file arriving again is still known. The file's own hash
+                # 5.1 file arriving again is still known -- and the row is
+                # marked so no later check reads it as a fact about this file
+                # (audit 2026-12-01, M2). The file's own hash
                 # is new, its bit-rot baseline goes (a verify reports it as new,
                 # not corrupt), and Forge re-measures the loudness.
                 conn.execute(
@@ -404,7 +406,8 @@ def main() -> int:
                     # reads lufs, and Forge could embed the old gain (Codex review of
                     # #237, round 10). Cleared, so Forge measures again.
                     "UPDATE archive SET channels = 2, codec = ?, full_hash = ?, size_bytes = ?, "
-                    "bitrate = COALESCE(?, bitrate), lufs = NULL, lufs_tp = NULL, rg_gain = NULL, "
+                    "bitrate = COALESCE(?, bitrate), audio_hash_is_arrival = 1, "
+                    "lufs = NULL, lufs_tp = NULL, rg_gain = NULL, "
                     "rg_peak = NULL, rg_tagged_at = NULL WHERE rowid = ?",
                     (written, new_hash, new_size, new_bitrate, row["rid"]),
                 )

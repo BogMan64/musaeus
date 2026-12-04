@@ -109,6 +109,9 @@ def test_downmix_keeps_the_song_its_art_tags_and_identity(vault):
     assert "The Paisley Experience" in _probe(song, "format_tags=title")
     row = _row(cfg)
     assert row["channels"] == 2 and row["audio_hash"] == before and row["full_hash"]
+    assert row["audio_hash_is_arrival"] == 1, (
+        "the arrival hash is kept, so the row must say it is one (audit 2026-12-01, M2)"
+    )
     conn = open_db(cfg.db_path)
     assert conn.execute("SELECT COUNT(*) FROM archive_tier_hashes").fetchone()[0] == 0
     conn.close()
@@ -264,7 +267,7 @@ def test_a_short_audio_stream_hidden_by_a_long_container_never_replaces_the_song
                        capture_output=True, check=True)  # fmt: skip
 
     monkeypatch.setattr(canon, "_convert_to_alac", _short)
-    monkeypatch.setattr(canon, "_verify_conversion", lambda src, dest: 2)
+    monkeypatch.setattr(canon, "_verify_conversion", lambda src, dest: (2, 6))
     mod.main()
     assert _probe(song, "stream=channels").split()[0].strip(",") == "6"
 

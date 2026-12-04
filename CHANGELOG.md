@@ -81,6 +81,26 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- A row's `audio_hash` could not be told from a fact about its file.
+  Canonicalize keeps the arrival hash over a downmix or a lossy transcode on
+  purpose -- dedupe and the purge script recognise the same file arriving
+  again by it -- so a 6-channel arrival downmixed to stereo still names the
+  surround audio, which no file holds any more. Doctor counted any such row
+  whose file existed as a surviving copy (its held-audio set said 0 of 1 sole
+  copies on exactly that state, which is a false "ok"), and `_delete` refused
+  to deny the deleted audio when any other row carried the hash, so a GHOST
+  row or a row whose file had changed stopped the deny-list promise: a
+  re-arrival passed untouched. Rows now record when `audio_hash` is the audio
+  the file arrived with (`audio_hash_is_arrival`, set by Canonicalize on a
+  downmix or transcode and by the purge script's in-place downmix), doctor
+  leaves a marked row out of the surviving-audio set, and the deny guard
+  requires another row whose file exists and still decodes to that audio. The
+  8 masters downmixed in place on 2026-10-25 are NOT reached by a rerun: the
+  script selects `channels > 2`, and those rows already say 2. They need an
+  explicit backfill of `audio_hash_is_arrival` (or a re-hash of the row)
+  before Audit and doctor can tell their arrival hash apart; until then the
+  hold's own re-hash refuses to delete on that hash rather than trusting it.
+  (audit 2026-12-01, M2)
 - The 30-day hold deleted a review copy because a stored hash said a keeper
   existed and `Path.is_file()` was true. Neither is a reading of the bytes:
   the keeper's path can be refilled by another recording after a rename, and
