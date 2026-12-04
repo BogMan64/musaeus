@@ -1802,7 +1802,11 @@ class TestArrivalTwinOfARejectedCopy:
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', ?, ?)",
-            [(str(here), "pending", "hy"), (gone, "pending", "hx"), (str(aside), "archive", "hz")],
+            [
+                (str(here), "pending", _h("hy")),
+                (gone, "pending", _h("hx")),
+                (str(aside), "archive", _h("hz")),
+            ],
         )
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
@@ -2042,7 +2046,7 @@ class TestThePersonsChoiceStands:
         kept, arrival = self._scene(ctx, "The Tide Is High (Mono)")
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
-            "audio_hash) VALUES ('crossdupe_x', ?, 'CROSS_BATCH', 1.0, 'r', 'pending', 'hk')",
+            f"audio_hash) VALUES ('crossdupe_x', ?, 'CROSS_BATCH', 1.0, 'r', 'pending', '{_h('hk')}')",
             (str(kept),),
         )
         ctx.conn.commit()
@@ -2063,7 +2067,7 @@ class TestThePersonsChoiceStands:
         other.parent.mkdir(parents=True, exist_ok=True)
         other.write_bytes(b"X" * 300)
         upsert_archive(ctx.conn, {"file_path": str(other), "status": "DUPE_REVIEW", "artist": "Blondie",
-                                  "title": "The Tide Is High (Mono)", "audio_hash": "hr"})  # fmt: skip
+                                  "title": "The Tide Is High (Mono)", "audio_hash": _h("hr")})  # fmt: skip
         ctx.conn.commit()
         DupeResolverStage().execute(ctx)
         assert arrival.exists() and not kept.exists(), (
