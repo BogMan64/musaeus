@@ -280,3 +280,50 @@ def test_a_transcode_blocks_rotation_until_the_baseline_is_refreshed(tmp_path: P
 
     assert any("baselined" in p for p in r.problems), r.problems
     assert r.removed == []
+
+
+def _legacy_vault(tmp_path: Path) -> tuple[Path, Path]:
+    """A vault whose baseline table predates the `audio_hash` column.
+
+    `db.py` adds that column in a migration, and only `open_db()` runs the
+    migrations; the backup path never opens the vault's catalogue. A vault
+    last touched by an older build still has the four-column table.
+    """
+    vault = tmp_path / "VAULT"
+    master = vault / "Libraries" / "ALAC-Archival" / "A" / "a.m4a"
+    _tone(master, 440)
+    (vault / "MetaData").mkdir(parents=True)
+    (vault / "_db_backups").mkdir()
+    conn = sqlite3.connect(vault / "musaeus.db")
+    conn.execute(
+        "CREATE TABLE archive_tier_hashes ("
+        " path TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size_bytes INTEGER,"
+        " baselined_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO archive_tier_hashes VALUES (?, ?, ?, ?)",
+        (str(master), file_hash(master), master.stat().st_size, "2026-01-01"),
+    )
+    conn.commit()
+    conn.close()
+    return vault, master
+
+
+def test_a_baseline_table_the_check_cannot_read_is_not_a_pass(tmp_path: Path) -> None:
+    """CodeRabbit, #355: the query needed `audio_hash`, so an older table made
+    the whole check raise and report nothing -- the byte baselines in `sha256`
+    were never compared and rotation ran anyway."""
+    vault, master = _legacy_vault(tmp_path)
+    root = tmp_path / "NUC"
+    root.mkdir()
+    good = mb.run(vault, root, today="20260101").dest
+    mb.run(vault, root, today="20260201")
+    original = audio_hash(good / "ALAC-Archival" / "A" / "a.m4a", strict=True)
+
+    _tone(master, 880)
+    r = mb.run(vault, root, today="20260301")
+
+    assert any("baseline" in p for p in r.problems), r.problems
+    assert r.removed == []
+    assert good.is_dir()
+    assert audio_hash(good / "ALAC-Archival" / "A" / "a.m4a", strict=True) == original

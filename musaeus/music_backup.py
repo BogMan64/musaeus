@@ -199,12 +199,22 @@ def _baseline_problems(vault: Path, dest: Path) -> list[str]:
         return []
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(archive_tier_hashes)")}
+        if not columns:
+            return []  # no baseline table: a fresh vault, nothing to promise yet
+        # Only open_db() runs the vault's migrations and the backup path never
+        # opens it, so the table can predate the audio_hash column. The byte
+        # baseline in sha256 is still worth comparing on its own.
+        audio = "audio_hash" if "audio_hash" in columns else "NULL"
         rows = {
-            r[0]: (r[1], r[2])
-            for r in conn.execute("SELECT path, sha256, audio_hash FROM archive_tier_hashes")
+            row[0]: (row[1], row[2])
+            for row in conn.execute(f"SELECT path, sha256, {audio} FROM archive_tier_hashes")
         }
-    except sqlite3.Error:
-        return []  # no baseline table: a fresh vault, nothing to promise yet
+    except sqlite3.Error as exc:
+        return [
+            "the baseline in the vault's catalogue could not be read, so this copy "
+            f"was not verified against it: {exc}"
+        ]
     if not rows:
         return []
     src_root = vault / "Libraries" / "ALAC-Archival"
