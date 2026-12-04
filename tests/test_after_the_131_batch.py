@@ -20,12 +20,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
 from musaeus.stages.artist_consolidate import ArtistConsolidateStage
 from musaeus.stages.dupe_resolver import DupeResolverStage
 from musaeus.stages.normalize import NormalizeStage
+from tests.audio_fixtures import HAVE_FFMPEG, write_tone
 
 
 def _ctx(tmp_path: Path) -> RunContext:
@@ -100,15 +103,17 @@ def test_article_merging_band_and_the_band_settles_on_the_stored_form(tmp_path):
     assert again == [0, 0], "the next run renamed the artist again"
 
 
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="requires ffmpeg")
 def test_folders_a_master_moved_to_review_leaves_no_empty_folder(tmp_path):
     ctx = _ctx(tmp_path)
     old = ctx.config.alac_archive / "Rock" / "Dion" / "Old" / "Dion - Song.m4a"
     new = ctx.inbox / "Dion - Song.m4a"
     # The arrival is better by the keep rule (sample rate): a full tie keeps
-    # the copy catalogued first (Grey, 2026-10-29).
+    # the copy catalogued first (Grey, 2026-10-29). The files are one real
+    # recording -- H3 decodes them -- while the ROWS carry the ranking facts.
+    h = write_tone(old, "dion")
     for path, bitrate, rate in ((old, 900_000, 44100), (new, 1_600_000, 96000)):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"x" * (bitrate // 1000))
+        write_tone(path, "dion")
         upsert_archive(
             ctx.conn,
             {
@@ -117,7 +122,7 @@ def test_folders_a_master_moved_to_review_leaves_no_empty_folder(tmp_path):
                 "artist": "Dion",
                 "album": "Old",
                 "title": "Song",
-                "audio_hash": "same",
+                "audio_hash": h,
                 "codec": "alac",
                 "bitrate": bitrate,
                 "size_bytes": bitrate // 1000,

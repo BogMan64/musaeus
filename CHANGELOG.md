@@ -81,6 +81,21 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- The 30-day hold deleted a review copy because a stored hash said a keeper
+  existed and `Path.is_file()` was true. Neither is a reading of the bytes:
+  the keeper's path can be refilled by another recording after a rename, and
+  the row still carries the keeper's hash, so the intact copy of the real song
+  was deleted on day 30 while the library held the wrong one. `keeper_in_library`
+  now asks the keeper's file for its audio, and the hold refuses to unlink a
+  file that is not the recording its row records. A held file that cannot be
+  decoded is refused too, and the run says so (Grey, 2026-12-04: nothing is
+  deleted on a hash nobody could check). The duplicate resolver had the same
+  shape in its live EXACT clusters, which are built from `archive.audio_hash`:
+  a row claiming the arrival's audio over a different recording made the two
+  look identical, and the arrival -- the last copy -- was moved to the hold
+  that deletes it. It now asks each file before staging the cluster. The check
+  runs at the collision site, not in the preload, so it costs one decode per
+  candidate rather than one per catalogue row. (audit 2026-12-01, H2 + H3)
 - `scripts/musaeus_restore_dupes.py --execute` reported a restore when `mv -n`
   had refused one. Its only guard was `src_path.exists()`, which follows the
   link, so a dangling symlink at the restore target answered "nothing here";

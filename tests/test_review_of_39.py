@@ -25,6 +25,7 @@ from musaeus.db import open_db, upsert_archive
 from musaeus.stages.dupe_resolver import DupeResolverStage
 from musaeus.stages.organize import library_relpath
 from musaeus.stages.various_artists_fix import VariousArtistsFixStage
+from tests.audio_fixtures import HAVE_FFMPEG, write_tone
 
 
 @pytest.mark.parametrize(
@@ -98,16 +99,18 @@ def test_3_the_various_artists_genre_lookup_finds_an_artist_with_an_article(tmp_
     assert VariousArtistsFixStage()._genre_from_library(ctx, "The Revels") == "Surf"
 
 
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="requires ffmpeg")
 def test_7_a_tier_nested_inside_another_is_never_removed(tmp_path):
     lib = tmp_path / "Libraries" / "ALAC_Library"
     ctx = _ctx(tmp_path, archive=lib / "Archival")
     old = ctx.config.alac_archive / "Rock" / "Dion" / "Old" / "Dion - Song.m4a"
     new = ctx.inbox / "Dion - Song.m4a"
     # The arrival is better by the keep rule (sample rate): a full tie keeps
-    # the copy catalogued first (Grey, 2026-10-29).
+    # the copy catalogued first (Grey, 2026-10-29). One real recording (H3
+    # decodes it); the ROWS carry the ranking facts.
+    h = write_tone(old, "dion")
     for path, bitrate, rate in ((old, 900_000, 44100), (new, 1_600_000, 96000)):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"x" * (bitrate // 1000))
+        write_tone(path, "dion")
         upsert_archive(
             ctx.conn,
             {
@@ -116,7 +119,7 @@ def test_7_a_tier_nested_inside_another_is_never_removed(tmp_path):
                 "artist": "Dion",
                 "album": "Old",
                 "title": "Song",
-                "audio_hash": "same",
+                "audio_hash": h,
                 "codec": "alac",
                 "bitrate": bitrate,
                 "size_bytes": bitrate // 1000,

@@ -41,6 +41,7 @@ from musaeus.stages.organize import library_relpath
 from musaeus.stages.sanitize import SanitizeStage
 from musaeus.stages.sentinel import SentinelStage
 from musaeus.stages.various_artists_fix import VariousArtistsFixStage
+from tests.audio_fixtures import HAVE_FFMPEG, write_tone
 
 
 def _ctx(tmp_path: Path, key: str | None = None) -> RunContext:
@@ -127,13 +128,16 @@ def test_named_an_undecodable_file_is_named_in_the_report(tmp_path):
 # ── keeper ───────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="requires ffmpeg")
 def test_keeper_equally_good_copies_keep_the_one_already_filed(tmp_path):
     ctx = _ctx(tmp_path)
     master = ctx.config.alac_archive / "Rock" / "Dion" / "A" / "Dion - Song.m4a"
     arrival = ctx.inbox / "Dion - Song.m4a"
+    # One real recording (H3 decodes it); the ROWS keep the ten-byte tag
+    # difference that must not let the arrival win.
+    h = write_tone(master, "dion")
     for path, size, filed in ((master, 1000, True), (arrival, 1010, False)):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"x" * size)
+        write_tone(path, "dion")
         upsert_archive(
             ctx.conn,
             {
@@ -142,7 +146,7 @@ def test_keeper_equally_good_copies_keep_the_one_already_filed(tmp_path):
                 "artist": "Dion",
                 "title": "Song",
                 "album": "A",
-                "audio_hash": "same",
+                "audio_hash": h,
                 "codec": "alac",
                 "bitrate": 900_000,
                 "size_bytes": size,

@@ -9,7 +9,10 @@ copy of a song, a song Grey put on the keep list, a file nothing vouches for.
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -24,8 +27,11 @@ from musaeus.db import (
     open_hash_index,
     upsert_archive,
 )
+from musaeus.hasher import audio_hash
 from musaeus.stages import hold_expiry
 from musaeus.stages.hold_expiry import HOLD_DAYS, HoldExpiryStage
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffmpeg")
 
 
 @pytest.fixture
@@ -57,38 +63,83 @@ def past_the_hold(monkeypatch):
     monkeypatch.setattr(hold_expiry.time, "time", lambda: later)
 
 
-def _held(ctx, folder: Path, name: str, status: str, audio_hash: str, **fields) -> Path:
-    path = folder / "2026-11-05" / "Some Artist" / name
+_HASHES: dict[str, str] = {}
+
+
+def _tone_name_hash(name: str) -> str:
+    """The audio a symbolic name stands for, hashed.
+
+    Since H2 the hold re-hashes the real files, so a row's `audio_hash` must be
+    the hash of the bytes on disk -- a fixture writing `b"audio"` would now
+    (rightly) be refused. The name still selects the recording: same name, same
+    tone, same hash.
+    """
+    if name not in _HASHES:
+        with tempfile.TemporaryDirectory() as tmp:
+            _HASHES[name] = _write_tone(Path(tmp) / "tone.flac", name)
+    return _HASHES[name]
+
+
+def _write_tone(path: Path, name: str) -> str:
+    """A one-second tone whose pitch is chosen by the symbolic name."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"audio")
+    codec = "flac" if path.suffix.lower() == ".flac" else "alac"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={300 + sum(name.encode()) % 200}:duration=1",
+            "-c:a",
+            codec,
+            str(path),
+        ],
+        check=True,
+        capture_output=True,  # fmt: skip
+    )
+    return audio_hash(path, strict=True)
+
+
+def _held(ctx, folder: Path, name: str, status: str, tone: str, **fields) -> Path:
+    path = folder / "2026-11-05" / "Some Artist" / name
+    real = _write_tone(path, tone)
+    _HASHES[tone] = real
     upsert_archive(
         ctx.conn,
-        {"file_path": str(path), "status": status, "audio_hash": audio_hash, **fields},
+        {"file_path": str(path), "status": status, "audio_hash": real, **fields},
     )
     ctx.conn.commit()
     return path
 
 
-def _keeper(ctx, loser_hash: str, keeper_hash: str, keeper_status: str = "CATALOGUED") -> Path:
+def _keeper(ctx, loser_tone: str, keeper_tone: str, keeper_status: str = "CATALOGUED") -> Path:
     path = ctx.config.alac_library / "keeper.m4a"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"audio")
+    real = _write_tone(path, keeper_tone)
+    _HASHES[keeper_tone] = real
     upsert_archive(
         ctx.conn,
-        {"file_path": str(path), "status": keeper_status, "audio_hash": keeper_hash},
+        {"file_path": str(path), "status": keeper_status, "audio_hash": real},
     )
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, status, audio_hash) VALUES ('g', ?, ?, ?)",
-        [("/inbox/keeper.flac", "keep", keeper_hash), ("/inbox/loser.flac", "archive", loser_hash)],
+        [
+            ("/inbox/keeper.flac", "keep", real),
+            ("/inbox/loser.flac", "archive", _tone_name_hash(loser_tone)),
+        ],
     )
     ctx.conn.commit()
     return path
 
 
-def _denied(ctx, audio_hash: str) -> bool:
+def _denied(ctx, tone: str) -> bool:
     conn = open_hash_index(ctx.config.hash_index_path)
     ensure_deny_list(conn)
-    found = lookup_denied_hash(conn, audio_hash) is not None
+    found = lookup_denied_hash(conn, _tone_name_hash(tone)) is not None
     conn.close()
     return found
 
@@ -317,3 +368,49 @@ def test_a_file_that_will_not_delete_keeps_its_row(ctx, past_the_hold, monkeypat
     assert not ctx.conn.execute("SELECT 1 FROM events WHERE event_type = 'HOLD_EXPIRED'").fetchone()
     assert result.files_errored == 1 and result.files_changed == 0
     assert not result.success
+
+
+# ── H2, audit 2026-12-01: no unlink decided from a stored hash ───────────────
+#
+# `keeper_in_library` asked whether a file exists at a path whose row carries
+# the right hash, and `_delete` unlinked whatever sat at the row's path. Both
+# read DB values, never the bytes. Measured: the keeper's path was replaced by
+# another recording, the intact review copy was deleted on day 30, and the
+# library held the wrong song.
+#
+# Grey, 2026-12-04: a file that cannot be decoded at all is refused too, and
+# the run says why. Nothing is deleted on a hash nobody could check.
+
+
+def test_a_keeper_path_holding_another_recording_is_not_a_keeper_in_the_library(ctx, past_the_hold):
+    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    keeper = _keeper(ctx, "h1", "k1")
+    _write_tone(keeper, "h2")  # the keeper's path now holds a different recording
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists() and _row(ctx, song), "the only copy was deleted"
+    assert result.files_skipped == 1
+    assert any("left the library" in n for n in result.notes), result.notes
+
+
+def test_a_held_file_that_is_no_longer_its_recording_is_not_unlinked(ctx, past_the_hold):
+    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    _keeper(ctx, "h1", "k1")
+    _write_tone(song, "h2")  # the held path now holds a different recording
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists() and _row(ctx, song)
+    assert any("different recording" in n for n in result.notes), result.notes
+
+
+def test_a_held_file_that_cannot_be_decoded_is_kept_and_said_so(ctx, past_the_hold):
+    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    _keeper(ctx, "h1", "k1")
+    song.write_bytes(b"not audio at all")
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists() and _row(ctx, song), "deleted on a hash nobody could check"
+    assert any("could not be decoded" in n for n in result.notes), result.notes

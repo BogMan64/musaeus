@@ -93,6 +93,7 @@ from ..brackets import CLOSE, OPEN, base_title
 from ..context import RunContext, StageResult
 from ..db import SET_ASIDE_STATUSES
 from ..dedupe import ACTED_ON_SQL
+from ..hasher import audio_hash
 from ..keep_rule import LENGTH_SLACK_S, keep_key
 from ..restore_script import PYTHON_RESTORE_HEADER, python_restore_call
 from .base import BaseStage
@@ -868,6 +869,30 @@ def _mismatch(m: dict) -> bool:
     return bool(m.get("current_hash") != m.get("recorded_hash"))
 
 
+def _file_holds_its_row(m: dict) -> bool:
+    """True when the file at this member's path holds the audio its row records.
+
+    A row's `audio_hash` is a record, not a reading. Canonicalize and Finalize
+    update `file_path` and leave it alone, so a NameError-free rename can leave
+    it over a different recording -- and a live EXACT cluster built from those
+    records then staged the arrival, the last copy, into the hold that deletes
+    it (audit 2026-12-01, H3). The bytes are asked here, at the collision site:
+    one decode per candidate, not one per catalogue row.
+
+    A file that cannot be decoded is not proof either (Grey, 2026-12-04).
+    """
+    # Live clusters select `audio_hash`; duplicates-table members select the
+    # catalogue row's copy of it as `current_hash`.
+    stored = m.get("audio_hash") or m.get("current_hash")
+    path = Path(m["file_path"])
+    if not stored or not path.is_file():
+        return False
+    try:
+        return bool(audio_hash(path, strict=True) == stored)
+    except Exception:  # noqa: BLE001 -- undecodable proves nothing
+        return False
+
+
 def _component_members(conn, groups: Sequence[str]) -> list[dict]:
     """Every copy in a set of groups that share files, once each, ranked by
     the keep rule. What the resolver decides on, and what `musaeus dedupe`
@@ -1229,6 +1254,14 @@ class DupeResolverStage(BaseStage):
         ]
         for component in _connected_groups(conn, sound):
             everyone = _component_members(conn, component)
+            # The resolver refuses a whole component when any EXACT member's
+            # file is not the recording its row names. The preview must not
+            # show moves the run will refuse (CodeRabbit, #358).
+            if any(
+                m.get("duplicate_type") == "EXACT" and _is_there(m) and not _file_holds_its_row(m)
+                for m in everyone
+            ):
+                continue
             members = [m for m in everyone if m.get("current_status") not in SET_ASIDE_STATUSES]
             # The resolver's own exception: an arrival whose twin in review lost
             # to another copy goes too (Codex review of #234, rounds 5-6).
@@ -1284,6 +1317,10 @@ class DupeResolverStage(BaseStage):
         for index, members in enumerate(_get_live_exact_clusters(conn)):
             members = [m for m in members if m["file_path"] not in moved]
             if len(members) < 2 or all(m.get("kept_by_person_at") for m in members):
+                continue
+            # Source 2 refuses a cluster whose files are not the audio their
+            # rows name; the preview must not show those moves either.
+            if any(not _file_holds_its_row(m) for m in members):
                 continue
             for loser in members[1:]:
                 loser["duplicate_type"] = "EXACT"
@@ -1790,6 +1827,9 @@ class DupeResolverStage(BaseStage):
                 result.errors.append(
                     f"duplicate group {gid}: nothing moved -- {m['file_path']}: {why}"
                 )
+            # A refusal is a failure to resolve, not a quiet skip: the run must
+            # not report OK while it left a set untouched (CodeRabbit, #358).
+            result.files_errored += len(stale)
             result.files_skipped += len(group_members)
             if not dry_run:
                 ctx.conn.execute(
@@ -1801,6 +1841,36 @@ class DupeResolverStage(BaseStage):
             group_id = component[0]
             members = _component_members(ctx.conn, component)
             if not members:
+                continue
+
+            # An EXACT member is the same claim a live cluster makes: this row
+            # names the audio at this path. `_mismatch` compares ROWS, so a row
+            # rewritten from disk (`rebuild-from-disk --replace`) passes while
+            # the file holds another recording, and Source 1 then moves the
+            # last valid copy before Source 2's check can see it (CodeRabbit,
+            # #358). Ask the file here too, before anything in the component
+            # moves -- the set-aside branch below moves arrivals as well.
+            unproven = [
+                m
+                for m in members
+                if m.get("duplicate_type") == "EXACT"
+                and _is_there(m)
+                and not _file_holds_its_row(m)
+            ]
+            if unproven:
+                for m in unproven:
+                    result.errors.append(
+                        f"duplicate group {group_id}: nothing moved -- {m['file_path']}: "
+                        "the file is not the recording its catalogue row records"
+                    )
+                result.files_errored += len(unproven)
+                result.files_skipped += len(members)
+                if not dry_run:
+                    ctx.conn.executemany(
+                        "UPDATE duplicates SET status = 'stale' "
+                        f"WHERE group_id = ? AND {ACTED_ON_SQL}",
+                        [(gid,) for gid in component],
+                    )
                 continue
 
             # A member already set aside is not a candidate at all -- neither
@@ -2005,6 +2075,20 @@ class DupeResolverStage(BaseStage):
                 result.notes.append(
                     f"{len(members)} identical copies all kept in `musaeus dedupe`: left alone"
                 )
+                continue
+            # The cluster exists only because these rows claim the same audio.
+            # Ask the files before acting on the claim: a row whose path now
+            # holds another recording is how the arrival -- the last copy --
+            # was staged into the hold that deletes it (audit 2026-12-01, H3).
+            unproven = [m for m in members if not _file_holds_its_row(m)]
+            if unproven:
+                for m in unproven:
+                    result.errors.append(
+                        f"identical-copy cluster: nothing moved -- {m['file_path']}: "
+                        "the file is not the recording its catalogue row records"
+                    )
+                result.files_errored += len(unproven)
+                result.files_skipped += len(members)
                 continue
             synthetic_group_id = f"exacthash_{idx:06d}"
             self._move_losers(
