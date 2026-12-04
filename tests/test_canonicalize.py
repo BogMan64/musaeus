@@ -840,9 +840,8 @@ class TestSurroundIsDownmixed:
 
         CanonicalizeStage().execute(ctx)
 
-        row = ctx.conn.execute(
-            "SELECT audio_hash, audio_hash_is_arrival FROM archive"
-        ).fetchone()
+        sql = "SELECT audio_hash, audio_hash_is_arrival FROM archive"
+        row = ctx.conn.execute(sql).fetchone()
         assert row["audio_hash"] == arrived, "dedupe and purge still recognise the arrival"
         assert row["audio_hash_is_arrival"] == 1
 
@@ -856,9 +855,8 @@ class TestSurroundIsDownmixed:
 
         CanonicalizeStage().execute(ctx)
 
-        row = ctx.conn.execute(
-            "SELECT audio_hash_is_arrival FROM archive"
-        ).fetchone()
+        sql = "SELECT audio_hash_is_arrival FROM archive"
+        row = ctx.conn.execute(sql).fetchone()
         assert row["audio_hash_is_arrival"] in (0, None)
 
     def test_mono_stays_mono(self, ctx):
