@@ -11,6 +11,7 @@ on its catalogue row, which the resolver never moves.
 from __future__ import annotations
 
 import io
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from musaeus import dedupe
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
+from musaeus.hasher import audio_hash
 from musaeus.masters_lock import masters_lock
 from musaeus.stages.dupe_resolver import DupeResolverStage
 
@@ -58,6 +60,41 @@ def _copy(ctx, name, group, *, album="Album", codec="alac", rate=900_000, pcm=No
             "audio_hash) VALUES (?, ?, 'NEAR', 0.9, 'r', ?)", (g, str(p), pcm))  # fmt: skip
     ctx.conn.commit()
     return p
+
+
+def _write_tone(path: Path, name: str) -> str:
+    """Real audio, so the resolver can verify a row against its file (H3)."""
+    codec = "flac" if path.suffix.lower() == ".flac" else "alac"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={300 + sum(name.encode()) % 200}:duration=1",
+            "-c:a",
+            codec,
+            str(path),
+        ],
+        check=True,
+        capture_output=True,  # fmt: skip
+    )
+    return audio_hash(path, strict=True)
+
+
+def _same_audio(ctx, paths, tone: str = "tone") -> str:
+    """Give every path the same real recording, and record it on both tables."""
+    h = ""
+    for path in paths:
+        h = _write_tone(path, tone)
+        ctx.conn.execute("UPDATE archive SET audio_hash = ? WHERE file_path = ?", (h, str(path)))
+        ctx.conn.execute("UPDATE duplicates SET audio_hash = ? WHERE file_path = ?", (h, str(path)))
+    ctx.conn.commit()
+    return h
 
 
 def _pair(ctx) -> tuple[Path, Path]:
@@ -184,6 +221,8 @@ def test_a_kept_pair_is_left_alone_until_another_copy_arrives(ctx, monkeypatch):
     ranked with them by the keep rule (Grey, 2026-10-10)."""
     one = _copy(ctx, "one.m4a", "dup_same", pcm="pcm:same")
     two = _copy(ctx, "two.m4a", "dup_same", pcm="pcm:same", finalized="2026-10-01")
+    # H3: the resolver asks the file now, so the pair needs one real recording.
+    _same_audio(ctx, [one, two])
     _console(ctx, monkeypatch, "1k\n2k\ny\nq\n")
     filed = one.with_name("one (filed).m4a")
     one.rename(filed)
@@ -192,6 +231,7 @@ def test_a_kept_pair_is_left_alone_until_another_copy_arrives(ctx, monkeypatch):
     DupeResolverStage().execute(ctx)
     assert filed.exists() and two.exists(), "a pair the person kept was split"
     arrival = _copy(ctx, "arrival.m4a", None, pcm="pcm:same", rate=950_000)
+    _same_audio(ctx, [arrival])
     DupeResolverStage().execute(ctx)
     assert sum(p.exists() for p in (filed, two, arrival)) == 1, "not ranked by the keep rule"
 

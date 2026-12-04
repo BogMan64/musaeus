@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from musaeus.doctor import diagnose, song_key
+from tests.audio_fixtures import HAVE_FFMPEG, write_tone
 
 
 class TestSongKey:
@@ -355,21 +356,28 @@ class TestSoleCopyFallsBackToAudioHash:
         assert line.count == 0
         assert line.level == "ok"
 
+    @pytest.mark.skipif(not HAVE_FFMPEG, reason="requires ffmpeg")
     def test_a_dupe_whose_keeper_has_a_cleaner_name_is_not_a_sole_copy(self, vault):
         """2026-11-07: 17 of 214 held dupes read as sole copies. Their keeper
         differs in name and audio, and only the duplicate group links them --
-        which is how the 30-day hold decides, so doctor asks the same way."""
+        which is how the 30-day hold decides, so doctor asks the same way.
+
+        The keeper's file is real audio (H2): a hash over bytes that cannot be
+        decoded is not proof of a copy.
+        """
         kept = _add(vault, "kept.m4a", artist="The Cars", title="My Best Friend's Girl")
         dupe = _add(vault, "dupe.m4a", artist="The Cars", title="Cars My Best Friend's Girl, The")
+        h_kept = write_tone(kept, "kept")
+        h_dupe = write_tone(dupe, "dupe")  # a different recording, as before
         conn = sqlite3.connect(vault.db_path)
-        conn.execute("UPDATE archive SET audio_hash='h_kept' WHERE file_path=?", (str(kept),))
+        conn.execute("UPDATE archive SET audio_hash=? WHERE file_path=?", (h_kept, str(kept)))
         conn.execute(
-            "UPDATE archive SET audio_hash='h_dupe', status='DUPE_REVIEW' WHERE file_path=?",
-            (str(dupe),),
+            "UPDATE archive SET audio_hash=?, status='DUPE_REVIEW' WHERE file_path=?",
+            (h_dupe, str(dupe)),
         )
         conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, status, audio_hash) VALUES ('g', ?, ?, ?)",
-            [(str(kept), "keep", "h_kept"), (str(dupe), "review", "h_dupe")],
+            [(str(kept), "keep", h_kept), (str(dupe), "review", h_dupe)],
         )
         conn.commit()
         conn.close()

@@ -93,6 +93,7 @@ from ..brackets import CLOSE, OPEN, base_title
 from ..context import RunContext, StageResult
 from ..db import SET_ASIDE_STATUSES
 from ..dedupe import ACTED_ON_SQL
+from ..hasher import audio_hash
 from ..keep_rule import LENGTH_SLACK_S, keep_key
 from ..restore_script import PYTHON_RESTORE_HEADER, python_restore_call
 from .base import BaseStage
@@ -866,6 +867,28 @@ def _mismatch(m: dict) -> bool:
     if m.get("current_row") is None:
         return False
     return bool(m.get("current_hash") != m.get("recorded_hash"))
+
+
+def _file_holds_its_row(m: dict) -> bool:
+    """True when the file at this member's path holds the audio its row records.
+
+    A row's `audio_hash` is a record, not a reading. Canonicalize and Finalize
+    update `file_path` and leave it alone, so a NameError-free rename can leave
+    it over a different recording -- and a live EXACT cluster built from those
+    records then staged the arrival, the last copy, into the hold that deletes
+    it (audit 2026-12-01, H3). The bytes are asked here, at the collision site:
+    one decode per candidate, not one per catalogue row.
+
+    A file that cannot be decoded is not proof either (Grey, 2026-12-04).
+    """
+    stored = m.get("audio_hash")
+    path = Path(m["file_path"])
+    if not stored or not path.is_file():
+        return False
+    try:
+        return bool(audio_hash(path, strict=True) == stored)
+    except Exception:  # noqa: BLE001 -- undecodable proves nothing
+        return False
 
 
 def _component_members(conn, groups: Sequence[str]) -> list[dict]:
@@ -2005,6 +2028,19 @@ class DupeResolverStage(BaseStage):
                 result.notes.append(
                     f"{len(members)} identical copies all kept in `musaeus dedupe`: left alone"
                 )
+                continue
+            # The cluster exists only because these rows claim the same audio.
+            # Ask the files before acting on the claim: a row whose path now
+            # holds another recording is how the arrival -- the last copy --
+            # was staged into the hold that deletes it (audit 2026-12-01, H3).
+            unproven = [m for m in members if not _file_holds_its_row(m)]
+            if unproven:
+                for m in unproven:
+                    result.errors.append(
+                        f"identical-copy cluster: nothing moved -- {m['file_path']}: "
+                        "the file is not the recording its catalogue row records"
+                    )
+                result.files_skipped += len(members)
                 continue
             synthetic_group_id = f"exacthash_{idx:06d}"
             self._move_losers(

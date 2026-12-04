@@ -20,11 +20,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
 from musaeus.stages.dupe_resolver import DupeResolverStage
 from musaeus.stages.neardupe import NearDupeStage, _group_id
+from tests.audio_fixtures import HAVE_FFMPEG, tone_hash, write_tone
+
+pytestmark = pytest.mark.skipif(not HAVE_FFMPEG, reason="requires ffmpeg")
 
 
 def _ctx(tmp_path: Path) -> RunContext:
@@ -54,8 +59,9 @@ def _row(
     title="Brown Sugar",
     duration=None,
 ):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"x")
+    # H2/H3 decode a file before believing a hash. The symbolic name still
+    # selects which recording this is: same name, same tone, same hash.
+    real = write_tone(path, h)
     upsert_archive(
         ctx.conn,
         {
@@ -65,7 +71,7 @@ def _row(
             "title": title,
             "album": "Sticky Fingers",
             "duration": duration,
-            "audio_hash": h,
+            "audio_hash": real,
             "codec": "alac",
             "bitrate": bitrate,
             "size_bytes": 1,
@@ -88,7 +94,7 @@ def _exact(ctx, gid: str, h: str, *paths: Path, status: str = "pending") -> None
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES (?, ?, 'EXACT', ?, ?)",
-        [(gid, str(p), status, h) for p in paths],
+        [(gid, str(p), status, tone_hash(h)) for p in paths],
     )
     ctx.conn.commit()
 
@@ -169,7 +175,7 @@ def test_measured_a_different_unmeasured_original_still_beats_the_baked_copy(tmp
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES ('near_1', ?, 'NEAR', 'pending', ?)",
-        [(str(baked), "baked"), (str(original), "orig")],
+        [(str(baked), tone_hash("baked")), (str(original), tone_hash("orig"))],
     )
     ctx.conn.commit()
     DupeResolverStage().run(ctx)
@@ -230,7 +236,7 @@ def test_gone_a_member_with_no_catalogue_row_is_never_the_keeper(tmp_path):
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES ('near_2', ?, 'NEAR', 'pending', ?)",
-        [(str(live), "live"), (str(gone), "studio")],
+        [(str(live), tone_hash("live")), (str(gone), tone_hash("studio"))],
     )
     ctx.conn.commit()
     DupeResolverStage().run(ctx)
@@ -299,7 +305,7 @@ def test_stuck_a_pair_closed_as_stale_is_judged_again_when_it_is_whole(tmp_path)
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES (?, ?, 'NEAR', 'stale', ?)",
-        [(gid, str(baked), "baked"), (gid, str(orig), "orig")],
+        [(gid, str(baked), tone_hash("baked")), (gid, str(orig), tone_hash("orig"))],
     )
     ctx.conn.commit()
     NearDupeStage().run(ctx)
@@ -325,7 +331,7 @@ def test_stuck_one_untrustworthy_group_does_not_freeze_a_sound_one(tmp_path):
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES ('near_sound', ?, 'NEAR', 'pending', ?)",
-        [(str(baked), "baked"), (str(orig), "orig")],
+        [(str(baked), tone_hash("baked")), (str(orig), tone_hash("orig"))],
     )
     ctx.conn.commit()
     result = DupeResolverStage().run(ctx)
@@ -348,7 +354,7 @@ def test_keep_both_follows_the_recordings_not_the_file_names(tmp_path):
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES ('near_kept', ?, 'NEAR', 'keep', ?)",
-        [(str(studio), "studio"), (old_live, "live")],
+        [(str(studio), tone_hash("studio")), (old_live, tone_hash("live"))],
     )
     ctx.conn.commit()
     NearDupeStage().run(ctx)
@@ -373,10 +379,10 @@ def test_open_every_group_of_a_resolved_component_is_closed(tmp_path):
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES (?, ?, 'NEAR', 'pending', ?)",
         [
-            ("near_1", str(a), "a"),
-            ("near_1", str(b), "b"),
-            ("near_2", str(b), "b"),
-            ("near_2", str(c), "c"),
+            ("near_1", str(a), tone_hash("a")),
+            ("near_1", str(b), tone_hash("b")),
+            ("near_2", str(b), tone_hash("b")),
+            ("near_2", str(c), tone_hash("c")),
         ],
     )
     ctx.conn.commit()
@@ -399,7 +405,7 @@ def test_keep_both_decided_on_an_acoustid_pair_holds_too(tmp_path):
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES ('acoustic_1', ?, 'ACOUSTIC', 'keep', ?)",
-        [(str(studio), "stereo"), (str(mono), "mono")],
+        [(str(studio), tone_hash("stereo")), (str(mono), tone_hash("mono"))],
     )
     ctx.conn.commit()
     NearDupeStage().run(ctx)
@@ -423,7 +429,7 @@ def test_open_a_set_aside_members_row_is_closed_too(tmp_path):
     ctx.conn.executemany(
         "INSERT INTO duplicates (group_id, file_path, duplicate_type, status, audio_hash) "
         "VALUES ('near_3', ?, 'NEAR', 'pending', ?)",
-        [(str(a), "a"), (str(b), "b"), (str(held), "c")],
+        [(str(a), tone_hash("a")), (str(b), tone_hash("b")), (str(held), tone_hash("c"))],
     )
     ctx.conn.commit()
     DupeResolverStage().run(ctx)

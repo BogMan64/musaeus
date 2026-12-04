@@ -36,6 +36,7 @@ from pathlib import Path
 from ..config import AUDIO_EXTENSIONS
 from ..context import RunContext, StageResult
 from ..db import deny_hash, ensure_deny_list, open_hash_index
+from ..hasher import audio_hash
 from .base import BaseStage
 from .organize import _remove_emptied_dirs
 from .tribute_quarantine import _kept_songs, _song_key
@@ -74,7 +75,7 @@ def _expired(root: Path, cutoff: float) -> list[Path]:
     )
 
 
-def keeper_in_library(conn, audio_hash: str | None) -> bool:
+def keeper_in_library(conn, held_hash: str | None) -> bool:
     """True when this audio, or the copy kept over it, is still in the library.
 
     By audio, not path: `duplicates` keeps the path a keeper had when its group
@@ -84,7 +85,7 @@ def keeper_in_library(conn, audio_hash: str | None) -> bool:
     """
     rows = conn.execute(
         """
-        SELECT file_path FROM archive
+        SELECT file_path, audio_hash FROM archive
          WHERE status = 'CATALOGUED'
            AND audio_hash IN (
                SELECT ?
@@ -96,9 +97,41 @@ def keeper_in_library(conn, audio_hash: str | None) -> bool:
                 WHERE loser.audio_hash = ?
            )
         """,
-        (audio_hash, audio_hash),
+        (held_hash, held_hash),
     ).fetchall()
-    return any(Path(row["file_path"]).is_file() for row in rows)
+    # A row and a file are not a recording. The keeper's path can be refilled
+    # by another file after a rename, and the row still carries the keeper's
+    # hash; believing it deleted the last copy of the held song (audit
+    # 2026-12-01, H2). The file is asked for its audio, and a file that cannot
+    # be decoded proves nothing.
+    for row in rows:
+        path = Path(row["file_path"])
+        if not path.is_file():
+            continue
+        try:
+            if audio_hash(path, strict=True) == row["audio_hash"]:
+                return True
+        except Exception:  # noqa: BLE001 -- undecodable: not proof of a keeper
+            continue
+    return False
+
+
+def _identity_problem(row) -> str:
+    """Why the file at this row's path is not the recording the row records.
+
+    "" when it is. Grey, 2026-12-04: a file that cannot be decoded is refused
+    too -- nothing is deleted on a hash nobody could check.
+    """
+    path = Path(row["file_path"])
+    if not path.is_file():
+        return "the file is not there"
+    try:
+        current = audio_hash(path, strict=True)
+    except Exception:  # noqa: BLE001 -- undecodable proves nothing
+        return "the file could not be decoded, so nothing proves it is the held recording"
+    if current != row["audio_hash"]:
+        return "the file at that path is now a different recording"
+    return ""
 
 
 class HoldExpiryStage(BaseStage):
@@ -130,6 +163,9 @@ class HoldExpiryStage(BaseStage):
         """Why this held file must stay, or "" when it may go."""
         if row is None or row["status"] not in _HELD_STATUSES:
             return "no held record points at it"
+        problem = _identity_problem(row)
+        if problem:
+            return problem
         if row["status"] == "DUPE_REVIEW" and not keeper_in_library(ctx.conn, row["audio_hash"]):
             return "the copy kept over it has left the library"
         if row["status"] == "TRIBUTE_REVIEW" and _song_key(row["artist"], row["title"]) in kept:
@@ -191,7 +227,7 @@ class HoldExpiryStage(BaseStage):
             for path, root in expired:
                 result.files_processed += 1
                 row = ctx.conn.execute(
-                    "SELECT id, status, artist, title, audio_hash FROM archive WHERE file_path = ?",
+                    "SELECT id, status, artist, title, audio_hash, file_path FROM archive WHERE file_path = ?",
                     (str(path),),
                 ).fetchone()
                 why = (

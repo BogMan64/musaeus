@@ -11,6 +11,8 @@ mock would hide exactly the kind of bug a real move can produce.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,6 +21,7 @@ import pytest
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db
+from musaeus.hasher import audio_hash
 from musaeus.stages.dupe_resolver import (
     DupeResolverStage,
     _connected_groups,
@@ -26,6 +29,33 @@ from musaeus.stages.dupe_resolver import (
 )
 
 _TEST_BATCH_DATE = "2026-01-15"
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffmpeg")
+
+
+def _tone(path: Path, name: str = "tone") -> str:
+    """Real audio, so the resolver can verify a row against its file (H3)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    codec = "flac" if path.suffix.lower() == ".flac" else "alac"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={300 + sum(name.encode()) % 200}:duration=1",
+            "-c:a",
+            codec,
+            str(path),
+        ],
+        check=True,
+        capture_output=True,  # fmt: skip
+    )
+    return audio_hash(path, strict=True)
 
 
 @pytest.fixture
@@ -675,7 +705,8 @@ class TestDupeResolverLiveExactHashCluster:
 
         keep = ctx.inbox / "keeper.flac"
         keep.parent.mkdir(parents=True, exist_ok=True)
-        keep.write_bytes(b"X" * 900)
+        # H3: the resolver asks the file now, so the collision is real audio.
+        shared = _tone(keep)
         upsert_archive(
             ctx.conn,
             {
@@ -687,11 +718,11 @@ class TestDupeResolverLiveExactHashCluster:
                 "codec": "alac",
                 "bitrate": 900_000,
                 "size_bytes": 900,
-                "audio_hash": "sharedhash123",
+                "audio_hash": shared,
             },
         )
         stale_dupe = ctx.inbox / "already_finalized_duplicate.m4a"
-        stale_dupe.write_bytes(b"X" * 300)
+        _tone(stale_dupe)
         upsert_archive(
             ctx.conn,
             {
@@ -703,7 +734,7 @@ class TestDupeResolverLiveExactHashCluster:
                 "codec": "alac",
                 "bitrate": 300_000,
                 "size_bytes": 300,
-                "audio_hash": "sharedhash123",
+                "audio_hash": shared,
             },
         )
         ctx.conn.commit()
@@ -728,6 +759,45 @@ class TestDupeResolverLiveExactHashCluster:
             (f"%{stale_dupe.stem}%",),
         ).fetchone()
         assert moved_row is None or moved_row["status"] != "CATALOGUED"
+
+    def test_a_row_whose_path_holds_another_recording_is_not_an_exact_twin(self, ctx):
+        """H3, audit 2026-12-01.
+
+        The cluster is built from `archive.audio_hash`, and a row can carry the
+        arrival's hash while a different recording sits at its path -- the
+        measured case was a row claiming `26a6a7f2…` over an 880 Hz file, with
+        the arrival really `26a6a7f2…`. The pair looked identical, the arrival
+        was moved to review as the loser, and the 30-day hold deleted it: the
+        library kept a row for a song it no longer had.
+        """
+        from musaeus.db import upsert_archive
+
+        arrival = ctx.inbox / "arrival.flac"
+        shared = _tone(arrival, "wanted")
+        stale = ctx.inbox / "stale_row.flac"
+        _tone(stale, "other")  # the file is NOT the audio its row claims
+        for path, title in ((stale, "Title"), (arrival, "Title")):
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": "CATALOGUED",
+                    "artist": "Artist",
+                    "album": "Album",
+                    "title": title,
+                    "codec": "alac",
+                    "bitrate": 900_000,
+                    "audio_hash": shared,
+                },
+            )
+        ctx.conn.commit()
+
+        result = DupeResolverStage().execute(ctx)
+
+        assert arrival.exists(), "the last copy was moved into the hold"
+        assert stale.exists()
+        assert result.files_changed == 0
+        assert any("not the recording" in e for e in result.errors), result.notes
 
     def test_ignores_catalogued_rows_with_distinct_hashes(self, ctx):
         """Sanity guard: two different, non-duplicate files must never
