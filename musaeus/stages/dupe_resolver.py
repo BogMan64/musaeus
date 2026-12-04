@@ -1254,6 +1254,14 @@ class DupeResolverStage(BaseStage):
         ]
         for component in _connected_groups(conn, sound):
             everyone = _component_members(conn, component)
+            # The resolver refuses a whole component when any EXACT member's
+            # file is not the recording its row names. The preview must not
+            # show moves the run will refuse (CodeRabbit, #358).
+            if any(
+                m.get("duplicate_type") == "EXACT" and _is_there(m) and not _file_holds_its_row(m)
+                for m in everyone
+            ):
+                continue
             members = [m for m in everyone if m.get("current_status") not in SET_ASIDE_STATUSES]
             # The resolver's own exception: an arrival whose twin in review lost
             # to another copy goes too (Codex review of #234, rounds 5-6).
@@ -1309,6 +1317,10 @@ class DupeResolverStage(BaseStage):
         for index, members in enumerate(_get_live_exact_clusters(conn)):
             members = [m for m in members if m["file_path"] not in moved]
             if len(members) < 2 or all(m.get("kept_by_person_at") for m in members):
+                continue
+            # Source 2 refuses a cluster whose files are not the audio their
+            # rows name; the preview must not show those moves either.
+            if any(not _file_holds_its_row(m) for m in members):
                 continue
             for loser in members[1:]:
                 loser["duplicate_type"] = "EXACT"

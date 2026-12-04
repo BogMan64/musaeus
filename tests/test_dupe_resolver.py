@@ -856,6 +856,9 @@ class TestDupeResolverLiveExactHashCluster:
         )
         ctx.conn.commit()
 
+        actions, _ = DupeResolverStage.plan_actions(ctx.conn, ctx.config)
+        assert actions == [], "the preview showed a move the run refuses"
+
         result = DupeResolverStage().execute(ctx)
 
         assert valid.exists(), "the valid copy was moved out by Source 1"
@@ -1819,7 +1822,7 @@ class TestArrivalTwinOfARejectedCopy:
         gone = str(ctx.inbox / "gone" / "song.flac")
         upsert_archive(ctx.conn, {"file_path": gone, "status": "CATALOGUED", "artist": "A", "album": "B",
                                   "title": "Song", "codec": "flac", "bitrate": 900_000,
-                                  "size_bytes": 900, "audio_hash": "hx"})  # fmt: skip
+                                  "size_bytes": 900, "audio_hash": _h("hx")})  # fmt: skip
         ctx.conn.executemany(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             "audio_hash) VALUES ('g', ?, 'NEAR', 1.0, 'r', 'pending', ?)",
