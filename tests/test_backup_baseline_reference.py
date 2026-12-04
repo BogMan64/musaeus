@@ -8,9 +8,21 @@ when it decides a master was "replaced on purpose".
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
+import subprocess
+from pathlib import Path
 
+import pytest
+
+from musaeus import music_backup as mb
 from musaeus.bitrot_repair import is_rot
+from musaeus.hasher import audio_hash
+
+pytestmark = pytest.mark.skipif(
+    not (shutil.which("rsync") and shutil.which("ffmpeg")),
+    reason="requires rsync and ffmpeg",
+)
 
 
 def _db() -> sqlite3.Connection:
@@ -60,3 +72,87 @@ def test_its_own_better_copy_at_its_own_path_is_still_on_purpose() -> None:
         is_rot(conn, "AUDIO-OF-BETTER-COPY", path="/arch/A/a.m4a", baselined_at="2026-06-01")
         is False
     )
+
+
+def _tone(path: Path, freq: int = 440, seconds: int = 2) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={freq}:duration={seconds}",
+            "-c:a",
+            "alac",
+            str(path),
+            "-y",
+        ],
+        check=True,
+        capture_output=True,  # fmt: skip
+    )
+    return path
+
+
+def _vault(tmp_path: Path) -> tuple[Path, Path]:
+    """A vault with one baselined master, and the master itself."""
+    vault = tmp_path / "VAULT"
+    master = vault / "Libraries" / "ALAC-Archival" / "A" / "a.m4a"
+    _tone(master, 440)
+    (vault / "MetaData").mkdir(parents=True)
+    (vault / "_db_backups").mkdir()
+    conn = sqlite3.connect(vault / "musaeus.db")
+    conn.execute(
+        "CREATE TABLE archive_tier_hashes ("
+        " path TEXT PRIMARY KEY, sha256 TEXT, size_bytes INTEGER,"
+        " baselined_at TEXT, audio_hash TEXT)"
+    )
+    original = audio_hash(master, strict=True)
+    conn.execute(
+        "CREATE TABLE archive ("
+        " id INTEGER PRIMARY KEY, file_path TEXT, audio_hash TEXT,"
+        " status TEXT, finalized_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO archive (file_path, audio_hash, status, finalized_at)"
+        " VALUES (?, ?, 'CATALOGUED', '2026-01-01')",
+        (str(master), original),
+    )
+    conn.execute(
+        "INSERT INTO archive_tier_hashes VALUES (?, ?, ?, ?, ?)",
+        (str(master), "file-hash", master.stat().st_size, "2026-01-01", original),
+    )
+    conn.commit()
+    conn.close()
+    return vault, master
+
+
+def test_a_rotted_master_does_not_cost_the_last_good_copy(tmp_path: Path) -> None:
+    """The audit's H1, played out over three months with no bitrot check.
+
+    Month 1 and 2 are clean. Between month 2 and 3 the master rots -- same
+    shape, different audio. rsync copies the rotted bytes into month 3 (the
+    good copy is hardlinked from month 1 and stays), `verify_copy` compares
+    month 3 against month 3's master, agrees, and rotation then deletes month
+    1: the only byte-exact copy of the recording.
+
+    With the baseline read as the reference, month 3 is refused and every
+    copy stays, so the repair has something to repair from.
+    """
+    vault, master = _vault(tmp_path)
+    root = tmp_path / "NUC"
+    root.mkdir()
+    good = mb.run(vault, root, today="20260101").dest
+    mb.run(vault, root, today="20260201")
+    original = audio_hash(good / "ALAC-Archival" / "A" / "a.m4a", strict=True)
+
+    _tone(master, 880)  # the rot, with the 15th-of-month check missed
+    r = mb.run(vault, root, today="20260301")
+
+    assert good.is_dir(), "the last good copy was deleted"
+    assert r.removed == [], "a copy was rotated away while the master disagreed with its baseline"
+    assert any("baseline" in p for p in r.problems), r.problems
+    kept = audio_hash(good / "ALAC-Archival" / "A" / "a.m4a", strict=True)
+    assert kept == original

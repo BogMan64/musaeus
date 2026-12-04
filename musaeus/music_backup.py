@@ -45,8 +45,10 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from .bitrot_repair import is_rot
 from .edition_ledger import LEDGER_FILENAME
 from .file_lock import try_lock
+from .hasher import audio_hash
 
 PREFIX = "2.-MUSAEUS_ALAC_Archive_"
 _NAME_RE = re.compile(r"^2\.-MUSAEUS_ALAC_Archive_(\d{8})$")
@@ -168,6 +170,63 @@ def make_copy(vault: Path, root: Path, today: str) -> tuple[Path, list[str]]:
     return dest, problems
 
 
+def _baseline_problems(vault: Path, dest: Path) -> list[str]:
+    """Masters that no longer hold the audio they were baselined with.
+
+    `verify_copy`'s only reference is the archive as it is now, so it proves
+    the copy is faithful to today's master -- rot included. Rotation then
+    deletes the oldest copy, which is the only one that predates the damage
+    (audit 2026-12-01, H1).
+
+    `archive_tier_hashes` holds the audio as it was when the file was
+    baselined. Only a file that changed since the last copy can disagree with
+    it, and rsync --link-dest hardlinks every unchanged one, so a link count
+    above 1 means "same bytes as last month" without reading the file. A file
+    whose audio did move on is put to `is_rot`: a deliberate replacement or a
+    transcode is not rot and must not block rotation for ever.
+    """
+    previous = next(iter(dated_copies(dest.parent)), None)
+    if previous is None:
+        return []  # nothing older to lose, and no link-dest to read
+    db = dict(_databases(vault))["musaeus.db"]
+    if not db.is_file():
+        return []
+    src_root = vault / "Libraries" / "ALAC-Archival"
+    copy_root = dest / "ALAC-Archival"
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        rows = {
+            r[0]: (r[1], r[2])
+            for r in conn.execute("SELECT path, baselined_at, audio_hash FROM archive_tier_hashes")
+        }
+    except sqlite3.Error:
+        return []
+    bad: list[str] = []
+    for p in copy_root.rglob("*"):
+        if not p.is_file() or p.stat().st_nlink != 1:
+            continue
+        key = str(src_root / p.relative_to(copy_root))
+        row = rows.get(key)
+        if row is None or not row[1]:
+            continue
+        try:
+            current = audio_hash(p, strict=True)
+        except Exception:  # noqa: BLE001 -- unreadable: rsync's checksum pass says so
+            continue
+        if current == row[1]:
+            continue  # re-tagged or merely re-copied: the audio is the same
+        if not is_rot(conn, current, path=key, baselined_at=row[0]):
+            continue  # replaced on purpose, or transcoded and rebaselined
+        bad.append(str(p.relative_to(copy_root)))
+    if bad:
+        return [
+            f"{len(bad)} master(s) no longer hold the audio they were baselined "
+            f"with, so this copy holds the damage: {', '.join(bad[:3])}. "
+            "Keeping every copy; run `musaeus bitrot` and repair before backing up again"
+        ]
+    return []
+
+
 def verify_copy(vault: Path, dest: Path) -> tuple[int, list[str]]:
     """(files in the copy, problems). No problems means the copy is complete."""
     problems: list[str] = []
@@ -196,6 +255,7 @@ def verify_copy(vault: Path, dest: Path) -> tuple[int, list[str]]:
             ok = str(exc)
         if ok != "ok":
             problems.append(f"{name} copy failed its integrity check: {ok}")
+    problems.extend(_baseline_problems(vault, dest))
     return n_dst, problems
 
 
