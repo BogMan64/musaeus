@@ -1,0 +1,76 @@
+"""M14, audit 2026-12-01: a refused `mv -n` was reported as "restored".
+
+`scripts/musaeus_restore_dupes.py` inferred "the move happened" from "`mv`
+exited 0". `mv -n` exits 0 when it refuses by design, so the exit code carried
+no information. Its only guard was `src_path.exists()`, and `exists()` follows
+the link: a dangling symlink at the restore target answered "nothing here",
+so the guard passed, `mv -n` refused to clobber the link, and the tool printed
+`✓ restored`, `1 restored, 0 error(s).`, exit 0 -- with the only copy still in
+REVIEW, where the 30-day hold then deletes it. Measured end to end as
+`RECORDING LOST: True`.
+
+The pipeline's own generated undo already checks `exists() or is_symlink()`;
+this standalone script did not.
+"""
+
+from __future__ import annotations
+
+import csv
+import importlib.util
+import sys
+from pathlib import Path
+
+_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "musaeus_restore_dupes.py"
+_spec = importlib.util.spec_from_file_location("musaeus_restore_dupes", _SCRIPT)
+restore = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(restore)
+
+
+def _manifest(tmp_path: Path, moved: Path, target: Path) -> Path:
+    path = tmp_path / "moved_manifest_20261201.csv"
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["group_id", "duplicate_type", "source", "destination", "kept_path"])
+        writer.writerow(["near_1", "near", str(target), str(moved), ""])
+    return path
+
+
+def _run(monkeypatch, manifest: Path) -> int:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["musaeus_restore_dupes.py", "--manifest", str(manifest), "--group", "near_1", "--execute"],
+    )
+    return restore.main()
+
+
+def test_a_dangling_symlink_at_the_target_is_not_a_restore(tmp_path, monkeypatch, capsys):
+    moved = tmp_path / "REVIEW" / "The Band - Song.m4a"
+    moved.parent.mkdir(parents=True)
+    moved.write_bytes(b"the only copy")
+    target = tmp_path / "ARCHIVE" / "A" / "Song.m4a"
+    target.parent.mkdir(parents=True)
+    target.symlink_to(tmp_path / "GONE.m4a")
+    assert not target.exists() and target.is_symlink()
+
+    rc = _run(monkeypatch, _manifest(tmp_path, moved, target))
+
+    out = capsys.readouterr()
+    assert rc == 1, f"a refused restore exited {rc}"
+    assert "✓ restored" not in out.out, out.out
+    assert "0 restored, 1 error(s)." in out.out, out.out
+    assert moved.exists(), "the only copy was left where a 30-day hold deletes it"
+
+
+def test_a_real_restore_still_reports_restored(tmp_path, monkeypatch, capsys):
+    moved = tmp_path / "REVIEW" / "Song.m4a"
+    moved.parent.mkdir(parents=True)
+    moved.write_bytes(b"the only copy")
+    target = tmp_path / "ARCHIVE" / "A" / "Song.m4a"
+
+    rc = _run(monkeypatch, _manifest(tmp_path, moved, target))
+
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    assert "✓ restored" in out.out
+    assert target.is_file() and not moved.exists()

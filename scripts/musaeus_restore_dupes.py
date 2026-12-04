@@ -81,9 +81,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Selectively restore DupeResolver moves by group")
     parser.add_argument("--manifest", required=True, type=Path, help="Path to moved_manifest_*.csv")
     parser.add_argument("--group", help="Restore only this group_id")
-    parser.add_argument("--file", help="Restore only rows whose source/destination contains this substring")
-    parser.add_argument("--list", action="store_true", help="List every group_id in the manifest and exit")
-    parser.add_argument("--execute", action="store_true", help="Actually perform the restore (default: dry run)")
+    parser.add_argument(
+        "--file", help="Restore only rows whose source/destination contains this substring"
+    )
+    parser.add_argument(
+        "--list", action="store_true", help="List every group_id in the manifest and exit"
+    )
+    parser.add_argument(
+        "--execute", action="store_true", help="Actually perform the restore (default: dry run)"
+    )
     args = parser.parse_args()
 
     if not args.manifest.exists():
@@ -126,18 +132,36 @@ def main() -> int:
             continue
 
         src_path = Path(src)
-        if src_path.exists():
-            print(f"    ⚠ SKIPPED — something already exists at the restore target {src}", file=sys.stderr)
+        # exists() follows the link: a dangling symlink at the target answers
+        # "nothing here" while `mv -n` still refuses to clobber it (M14).
+        if src_path.exists() or src_path.is_symlink():
+            print(
+                f"    ⚠ SKIPPED — something already exists at the restore target {src}",
+                file=sys.stderr,
+            )
             errors += 1
             continue
 
         try:
             src_path.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["mv", "-n", str(dst_path), str(src_path)], check=True)
-            print("    ✓ restored")
         except (OSError, subprocess.CalledProcessError) as exc:
             print(f"    ✗ FAILED: {exc}", file=sys.stderr)
             errors += 1
+            continue
+
+        # `mv -n` exits 0 when it refuses, so the exit code proves nothing.
+        # A restore is reported only when the file is at the restore path and
+        # gone from the review path (audit 2026-12-01, M14).
+        if not src_path.is_file() or dst_path.is_file() or dst_path.is_symlink():
+            print(
+                f"    ✗ NOT RESTORED — {dst} is still in place or {src} is not a "
+                "file; refusing to report this as restored",
+                file=sys.stderr,
+            )
+            errors += 1
+            continue
+        print("    ✓ restored")
 
     if args.execute:
         print(f"\n{len(matches) - errors} restored, {errors} error(s).")

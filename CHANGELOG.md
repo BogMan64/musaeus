@@ -81,6 +81,14 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- `scripts/musaeus_restore_dupes.py --execute` reported a restore when `mv -n`
+  had refused one. Its only guard was `src_path.exists()`, which follows the
+  link, so a dangling symlink at the restore target answered "nothing here";
+  `mv -n` then refused to clobber it and exited 0, and the tool printed
+  `✓ restored`, `1 restored, 0 error(s).`, exit 0 -- with the only copy still
+  in REVIEW, where the 30-day hold deletes it. Any entry at the target, link or
+  not, is now an obstruction, and a restore is reported only when the file is
+  at the restore path and gone from the review path. (audit 2026-12-01, M14)
 - The monthly backup verified its new copy against the archive **as it was at
   that moment**, so a rotted master produced a faithful copy, a passing check,
   and then rotation deleted the oldest copy -- the only one that predates the
