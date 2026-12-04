@@ -287,6 +287,22 @@ class HoldExpiryStage(BaseStage):
                     continue
                 result.files_changed += 1
                 if ledger is None:
+                    # The preview asks the same survivor question the run does,
+                    # so it does not promise a delete the run will defer. It
+                    # opens no ledger and writes nothing (CodeRabbit, #359).
+                    holds = (
+                        _another_row_holds_it(ctx.conn, row)
+                        if root != corrupted and row["audio_hash"]
+                        else False
+                    )
+                    if holds is None:
+                        result.files_changed -= 1
+                        result.files_skipped += 1
+                        result.notes.append(
+                            f"[DRY] would keep {path.name} -- another row records "
+                            f"this audio but its file could not be decoded"
+                        )
+                        continue
                     result.notes.append(f"[DRY] would delete {path.name}")
                     continue
                 try:

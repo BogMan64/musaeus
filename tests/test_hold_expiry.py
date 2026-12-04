@@ -493,3 +493,28 @@ def test_a_candidate_that_cannot_be_decoded_defers_the_delete(ctx, past_the_hold
     assert result.files_errored == 1
     assert not result.success, "a run that left a file must not report success"
     assert any("could not be decoded" in e for e in result.errors), result.errors
+
+
+def test_the_preview_defers_when_a_candidate_cannot_be_decoded(ctx, past_the_hold):
+    """CodeRabbit, #359: a preview must not promise a delete the run defers.
+
+    Same state as the test above, in dry run: the survivor check is read-only,
+    so it runs here too and the note says the file would be kept.
+    """
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
+    h = _held_hash(ctx, song)
+    other = ctx.config.alac_library / "keeper.m4a"
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_bytes(b"not audio at all")
+    upsert_archive(
+        ctx.conn,
+        {"file_path": str(other), "status": "CATALOGUED", "audio_hash": h},
+    )
+    ctx.conn.commit()
+
+    result = HoldExpiryStage().dry_run(ctx)
+
+    assert song.exists() and _row(ctx, song), "a preview deleted a file"
+    assert result.files_skipped == 1
+    assert any(n.startswith("[DRY] would keep") for n in result.notes), result.notes
+    assert not any("would delete" in n for n in result.notes), result.notes
