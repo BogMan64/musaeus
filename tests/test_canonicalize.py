@@ -845,6 +845,26 @@ class TestSurroundIsDownmixed:
         assert row["audio_hash"] == arrived, "dedupe and purge still recognise the arrival"
         assert row["audio_hash_is_arrival"] == 1
 
+    def test_a_downmix_is_marked_when_a_later_channel_probe_fails(self, ctx, monkeypatch):
+        """CodeRabbit, #359: the marker came from a SECOND probe made only to
+        word the message. If that probe failed, a verified 6-to-2 downmix went
+        unmarked and doctor could read its arrival hash as a fact about the
+        file. The count verified during conversion is the evidence."""
+        ctx.inbox.mkdir(parents=True, exist_ok=True)
+        path = ctx.inbox / "s.flac"
+        _gen_channels(path, "flac", 6)
+        _register_catalogued(ctx, path, "flac", ".flac")
+        # Any later probe - the one the message used to make - now fails.
+        monkeypatch.setattr(
+            CanonicalizeStage, "_resolve_channels", staticmethod(lambda row, source: None)
+        )
+
+        CanonicalizeStage().execute(ctx)
+
+        sql = "SELECT audio_hash_is_arrival FROM archive"
+        row = ctx.conn.execute(sql).fetchone()
+        assert row["audio_hash_is_arrival"] == 1
+
     def test_a_lossless_conversion_does_not_mark_the_hash(self, ctx):
         """ALAC conversion leaves the PCM as it was, so the row still describes
         its file and nothing downstream needs a caveat."""

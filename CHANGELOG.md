@@ -95,9 +95,12 @@ removes them in reviewed batches. Full detail in the sections below.
   downmix or transcode and by the purge script's in-place downmix), doctor
   leaves a marked row out of the surviving-audio set, and the deny guard
   requires another row whose file exists and still decodes to that audio. The
-  8 masters downmixed in place on 2026-10-25 are marked the next time that
-  script runs over them; until then their rows are still stale, which the
-  hold's own re-hash now refuses rather than deletes on. (audit 2026-12-01, M2)
+  8 masters downmixed in place on 2026-10-25 are NOT reached by a rerun: the
+  script selects `channels > 2`, and those rows already say 2. They need an
+  explicit backfill of `audio_hash_is_arrival` (or a re-hash of the row)
+  before Audit and doctor can tell their arrival hash apart; until then the
+  hold's own re-hash refuses to delete on that hash rather than trusting it.
+  (audit 2026-12-01, M2)
 - The 30-day hold deleted a review copy because a stored hash said a keeper
   existed and `Path.is_file()` was true. Neither is a reading of the bytes:
   the keeper's path can be refilled by another recording after a rename, and

@@ -116,8 +116,14 @@ def keeper_in_library(conn, held_hash: str | None) -> bool:
     return False
 
 
-def _another_row_holds_it(conn, row) -> bool:
-    """True when another row's file still decodes to this audio.
+def _another_row_holds_it(conn, row) -> bool | None:
+    """Does another row's FILE still decode to this audio?
+
+    True when one does. False when a candidate was seen and none decoded to it:
+    a GHOST row, or a row whose file now holds another recording, is a
+    confirmed absence. None when a candidate exists but could not be decoded,
+    so nothing proves either way -- a decode failure is not a mismatch, and
+    deleting on it could deny audio that still survives (CodeRabbit, #359).
 
     The deny guard asked only whether another ROW carried the hash, so a GHOST
     row -- or a row whose file was downmixed or re-encoded since -- stopped the
@@ -129,6 +135,7 @@ def _another_row_holds_it(conn, row) -> bool:
     held = row["audio_hash"]
     if not held:
         return False
+    uncertain = False
     for other in conn.execute(
         "SELECT file_path FROM archive WHERE audio_hash = ? AND id != ?",
         (held, row["id"]),
@@ -140,8 +147,9 @@ def _another_row_holds_it(conn, row) -> bool:
             if audio_hash(path, strict=True) == held:
                 return True
         except Exception:  # noqa: BLE001 -- undecodable proves nothing
+            uncertain = True
             continue
-    return False
+    return None if uncertain else False
 
 
 def _identity_problem(row) -> str:
@@ -200,18 +208,32 @@ class HoldExpiryStage(BaseStage):
             return "it is on tribute_keep.tsv"
         return ""
 
-    def _delete(self, ctx: RunContext, ledger, row, path: Path, deny: bool) -> None:
-        """Records first, then the file, then commit, as DenyListStage moves: a
+    def _delete(self, ctx: RunContext, ledger, row, path: Path, deny: bool) -> str:
+        """delete the file and its row; return "" or why it was kept.
+
+        Records first, then the file, then commit, as DenyListStage moves: a
         delete cannot be rolled back and a DB write can (CodeRabbit, #286). A
         crash before the commit leaves a row whose file is gone, which Ghost finds.
+
+        A candidate survivor that cannot be decoded defers the delete: denying
+        audio that may still exist would refuse the survivor's next rebuild,
+        and deleting the held copy would leave nobody holding it (CodeRabbit,
+        #359).
         """
         reason = f"held {HOLD_DAYS} days after {row['status']}"
         h = row["audio_hash"]
-        try:
+        if deny and h:
             # Audio another FILE still holds is not denied: that would refuse
             # the survivor. A row is not a file (audit 2026-12-01, M2).
-            if deny and h and not _another_row_holds_it(ctx.conn, row):
+            holds = _another_row_holds_it(ctx.conn, row)
+            if holds is None:
+                return (
+                    "another row records this audio but its file could not be "
+                    "decoded, so nothing proves a copy survives"
+                )
+            if not holds:
                 deny_hash(ledger, h, reason, str(path))
+        try:
             ctx.log_event("HOLD_EXPIRED", file_path=str(path), stage=self.NAME, note=reason)
             ctx.conn.execute("DELETE FROM archive_tier_hashes WHERE path = ?", (str(path),))
             ctx.conn.execute("DELETE FROM archive WHERE id = ?", (row["id"],))
@@ -222,6 +244,7 @@ class HoldExpiryStage(BaseStage):
             raise
         ledger.commit()
         ctx.conn.commit()
+        return ""
 
     def _process(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
@@ -268,13 +291,23 @@ class HoldExpiryStage(BaseStage):
                     continue
                 try:
                     # A damaged file is not denied: its replacement is wanted.
-                    self._delete(ctx, ledger, row, path, deny=root != corrupted)
+                    deferred = self._delete(ctx, ledger, row, path, deny=root != corrupted)
                 except OSError as exc:
                     result.success = False
                     result.files_changed -= 1
                     result.files_errored += 1
                     result.errors.append(f"could not delete {path}: {exc}")
                     continue
+                if deferred:
+                    # The delete was deferred because a possible survivor could
+                    # not be checked. It did not happen, and a run that left a
+                    # file must not report success (CodeRabbit, #359).
+                    result.success = False
+                    result.files_changed -= 1
+                    result.files_errored += 1
+                    result.errors.append(f"kept past the hold: {path.name} -- {deferred}")
+                    continue
+                _remove_emptied_dirs(path.parent, root)
                 _remove_emptied_dirs(path.parent, root)
                 logger.info("[hold-expiry] deleted %s", path)
                 result.notes.append(f"deleted {path.name}")

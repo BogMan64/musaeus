@@ -465,3 +465,31 @@ def test_a_row_whose_file_holds_another_recording_does_not_stop_it_being_denied(
 
     assert not song.exists()
     assert _denied_hash(ctx, h), "a claimed hash over another recording refused the replacement"
+
+
+def test_a_candidate_that_cannot_be_decoded_defers_the_delete(ctx, past_the_hold):
+    """CodeRabbit, #359: a decode failure is not a mismatch.
+
+    The held file is proven to be its recording; a second row records the same
+    audio but its file cannot be decoded. Nothing proves a copy survives, and
+    nothing proves it does not. Deleting here would deny audio that may still
+    exist, and the denial would refuse that survivor's next rebuild.
+    """
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
+    h = _held_hash(ctx, song)
+    other = ctx.config.alac_library / "keeper.m4a"
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_bytes(b"not audio at all")
+    upsert_archive(
+        ctx.conn,
+        {"file_path": str(other), "status": "CATALOGUED", "audio_hash": h},
+    )
+    ctx.conn.commit()
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists() and _row(ctx, song), "deleted though a possible survivor was unchecked"
+    assert not _denied_hash(ctx, h), "the audio was denied while a copy might survive"
+    assert result.files_errored == 1
+    assert not result.success, "a run that left a file must not report success"
+    assert any("could not be decoded" in e for e in result.errors), result.errors

@@ -267,7 +267,7 @@ def test_a_short_audio_stream_hidden_by_a_long_container_never_replaces_the_song
                        capture_output=True, check=True)  # fmt: skip
 
     monkeypatch.setattr(canon, "_convert_to_alac", _short)
-    monkeypatch.setattr(canon, "_verify_conversion", lambda src, dest: 2)
+    monkeypatch.setattr(canon, "_verify_conversion", lambda src, dest: (2, 6))
     mod.main()
     assert _probe(song, "stream=channels").split()[0].strip(",") == "6"
 
