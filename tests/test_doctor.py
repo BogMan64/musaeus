@@ -400,6 +400,7 @@ class TestSoleCopyFallsBackToAudioHash:
         # by this test, as open_db would add it. The group link is dropped so
         # this test isolates the audio_hash half of the check: the keeper test
         # is covered in test_hold_expiry.py.
+        # nosemgrep: alter-table-add-column-outside-db -- the state is a catalogue from before the migration, so the test builds the column open_db would add
         conn.execute("ALTER TABLE archive ADD COLUMN audio_hash_is_arrival INTEGER")
         conn.execute("DROP TABLE IF EXISTS duplicates")
         conn.execute(
