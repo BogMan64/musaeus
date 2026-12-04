@@ -85,19 +85,34 @@ removes them in reviewed batches. Full detail in the sections below.
   that moment**, so a rotted master produced a faithful copy, a passing check,
   and then rotation deleted the oldest copy -- the only one that predates the
   damage. One missed or failed bitrot check between two backups made that
-  permanent. `verify_copy` now reads `archive_tier_hashes`, the audio each file
-  was baselined with, and refuses to rotate when a master no longer holds it;
-  only files that changed since the last copy are read (rsync `--link-dest`
-  hardlinks the rest), and a deliberate replacement or transcode is not called
-  rot. `bitrot_repair.is_rot` decided "replaced on purpose" by asking whether
-  *any* catalogued row held those bytes -- a lookup with no relation to the
-  path -- so a master overwritten by another song's file was called deliberate
-  and the baseline was rewritten to the wrong audio; the lookup is now scoped
-  to `file_path`. The two ship together because the second rewrites the first's
-  reference. Proved over three monthly runs with the bitrot check missed: the
-  old code removes `…20260101` and the good copy is gone, the new code keeps
-  every copy. `tests/test_backup_baseline_reference.py` fails on the old code
-  with "the last good copy was deleted". (audit 2026-12-01, H1 + M1)
+  permanent. `verify_copy` now compares every baselined file in the copy
+  against `archive_tier_hashes`, the bytes and the decoded audio each file was
+  baselined with, and refuses to rotate while any master differs from them. A
+  byte match is proof and needs no decode; only a file whose bytes moved is
+  decoded, to tell a re-tag from rot. A transcode blocks rotation too, until
+  `bitrot --rebaseline` refreshes the row, because the baseline is the promise.
+  A copy where not one file matched a baselined path, a row with no
+  `audio_hash` whose bytes differ, and a file that could not be read or
+  decoded are reported rather than passed. `bitrot_repair.is_rot` decided
+  "replaced on purpose" by asking whether *any* catalogued row held those
+  bytes -- a lookup with no relation to the path -- so a master overwritten by
+  another song's file was called deliberate and the baseline was rewritten to
+  the wrong audio; the lookup is now scoped to `file_path`, and the backup no
+  longer consults it. The two ship together because the second rewrites the
+  first's reference. Proved over three monthly runs with the bitrot check
+  missed: the old code removes `…20260101` and the good copy is gone, the new
+  code keeps every copy. `tests/test_backup_baseline_reference.py` fails on
+  the old code with "the last good copy was deleted". (audit 2026-12-01, H1 + M1)
+- `musaeus audit` printed `AUDIT PASSED: the catalogue, the disk and the hash
+  index agree.` over a population it had silently shrunk: `GHOST` rows were
+  excluded beside `DELETED`, so a master the disk had lost was checked by
+  nothing and named nowhere, and a vault whose every file was gone passed with
+  "checked nothing". Ghosts are now counted and named in a `NOTE` line, and
+  the pass sentence says how many rows it actually checked and that it does
+  not cover them. A ghost is still not put back in the failure set -- a file
+  gone for ever would fail every night -- so the verdict does not change, only
+  its honesty. Whether a permanent `GHOST` becomes `DELETED` is Grey's call.
+  (audit 2026-12-01, M24)
 - `genre-suggest apply` compared the law's genre to the approved spelling with
   `!=`. Sanitize writes "/" as "-", so the law's `R&B-Funk-Soul` and the
   vocabulary's `R&B/Funk/Soul` are one genre, and approving the vocabulary's

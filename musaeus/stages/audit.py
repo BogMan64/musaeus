@@ -76,6 +76,37 @@ _EXCLUDED_SUBDIRS = frozenset(
 )
 
 
+#: Statuses that are no longer live library members. `finalized_at` is history
+#: and is never cleared when a row moves on, so the audit asks the status.
+_TERMINAL = ("DELETED", "QUARANTINED", "TRIBUTE_REVIEW")
+#: Terminal, plus GHOST -- a row whose file the disk no longer has. A ghost is
+#: left out of the file checks (a file gone for ever would fail every night,
+#: the crying-wolf failure recorded below) but it is counted and named, never
+#: dropped in silence (M24, audit 2026-12-01).
+_NOT_CHECKED = (*_TERMINAL, "GHOST")
+
+
+def _status_list(statuses: tuple[str, ...]) -> str:
+    """A SQL IN list from code constants (never from input)."""
+    return "(" + ", ".join(f"'{s}'" for s in statuses) + ")"
+
+
+def _population(ctx: RunContext) -> tuple[int, list[str]]:
+    """How many rows this run checks, and the ghosted ones it leaves out."""
+    checked = ctx.conn.execute(
+        "SELECT COUNT(*) FROM archive WHERE finalized_at IS NOT NULL"
+        f"   AND status NOT IN {_status_list(_NOT_CHECKED)}"
+    ).fetchone()[0]
+    ghosts = [
+        row[0]
+        for row in ctx.conn.execute(
+            "SELECT file_path FROM archive WHERE finalized_at IS NOT NULL"
+            "   AND status = 'GHOST' ORDER BY file_path"
+        )
+    ]
+    return int(checked), ghosts
+
+
 def _scan_alac_library_files(alac_library: Path) -> set[Path]:
     """Every real audio file physically present in ALAC-Library, excluding
     the special-purpose subdirectories that aren't normal archive content."""
@@ -155,7 +186,7 @@ class AuditStage(BaseStage):
         finalized_rows = ctx.conn.execute(
             "SELECT id, file_path, audio_hash FROM archive "
             " WHERE finalized_at IS NOT NULL"
-            "   AND status NOT IN ('DELETED', 'QUARANTINED', 'TRIBUTE_REVIEW', 'GHOST')"
+            f"   AND status NOT IN {_status_list(_NOT_CHECKED)}"
         ).fetchall()
 
         # ── Check 1: DB says finalized -> file must exist, under a FINAL root
@@ -308,6 +339,7 @@ class AuditStage(BaseStage):
     def _report(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
         ok_notes, problems = self._run_checks(ctx)
+        checked, ghosts = _population(ctx)
 
         result.files_processed = len(ok_notes) + len(problems)
         result.files_changed = len(ok_notes)
@@ -320,6 +352,14 @@ class AuditStage(BaseStage):
             result.errors.append(p)
             logger.error("[audit] %s", p)
 
+        if ghosts:
+            shown = ", ".join(ghosts[:3])
+            more = "" if len(ghosts) <= 3 else f" and {len(ghosts) - 3} more"
+            result.notes.append(
+                f"  NOTE  {len(ghosts)} GHOST row(s) were not checked, because the "
+                f"disk no longer has the file: {shown}{more}"
+            )
+
         if problems:
             result.success = False
             result.notes.append(
@@ -329,7 +369,19 @@ class AuditStage(BaseStage):
         else:
             # Not "safe to wipe the DB": the catalogue is never wiped (Grey,
             # 2026-09-30) and cannot be rebuilt from the event log.
-            result.notes.append("AUDIT PASSED: the catalogue, the disk and the hash index agree.")
+            if checked:
+                result.notes.append(
+                    f"AUDIT PASSED: the {checked} finalized row(s) this run checked "
+                    "agree with the disk and the hash index."
+                )
+            else:
+                result.notes.append("AUDIT PASSED over an empty population: it checked nothing.")
+            if ghosts:
+                result.notes.append(
+                    f"That pass does not cover the {len(ghosts)} GHOST row(s) above: "
+                    "a ghost is a master the disk no longer has, not one this run "
+                    "verified."
+                )
 
         ctx.record_stage(result)
         return result
