@@ -386,6 +386,37 @@ class TestSoleCopyFallsBackToAudioHash:
 
         assert line.count == 0
 
+    def test_a_row_whose_hash_is_its_arrival_audio_proves_nothing(self, vault):
+        """M2, audit 2026-12-01: a downmixed keeper keeps the arrival hash.
+
+        Doctor counted `audio_hash` plus a file at the path as a copy of that
+        audio, which is the same false proof the hold now refuses. A marked row
+        is not a copy of the audio it names.
+        """
+        kept = _add(vault, "kept.m4a", artist="The Cars", title="My Best Friend's Girl")
+        gone = _add(vault, "gone.m4a", artist="The Cars", title="Cars My Best Friend's Girl, The")
+        conn = sqlite3.connect(vault.db_path)
+        # Doctor reads without upgrading (CodeRabbit, #288); the column is added
+        # by this test, as open_db would add it. The group link is dropped so
+        # this test isolates the audio_hash half of the check: the keeper test
+        # is covered in test_hold_expiry.py.
+        conn.execute("ALTER TABLE archive ADD COLUMN audio_hash_is_arrival INTEGER")
+        conn.execute("DROP TABLE IF EXISTS duplicates")
+        conn.execute(
+            "UPDATE archive SET audio_hash='arrival', audio_hash_is_arrival=1 WHERE file_path=?",
+            (str(kept),),
+        )
+        conn.execute(
+            "UPDATE archive SET audio_hash='arrival', status='DUPE_REVIEW' WHERE file_path=?",
+            (str(gone),),
+        )
+        conn.commit()
+        conn.close()
+
+        line = next(f for f in diagnose(vault).findings if "sole copy" in f.check)
+
+        assert line.count == 1, "a held copy was reported as surviving on an arrival hash"
+
     def test_a_dupe_whose_keeper_left_the_library_is_still_a_sole_copy(self, vault):
         """The same link must not hide a real loss: the keeper's file is gone."""
         kept = _add(

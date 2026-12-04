@@ -109,6 +109,9 @@ def test_downmix_keeps_the_song_its_art_tags_and_identity(vault):
     assert "The Paisley Experience" in _probe(song, "format_tags=title")
     row = _row(cfg)
     assert row["channels"] == 2 and row["audio_hash"] == before and row["full_hash"]
+    assert row["audio_hash_is_arrival"] == 1, (
+        "the arrival hash is kept, so the row must say it is one (audit 2026-12-01, M2)"
+    )
     conn = open_db(cfg.db_path)
     assert conn.execute("SELECT COUNT(*) FROM archive_tier_hashes").fetchone()[0] == 0
     conn.close()

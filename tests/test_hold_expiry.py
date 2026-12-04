@@ -136,6 +136,21 @@ def _keeper(ctx, loser_tone: str, keeper_tone: str, keeper_status: str = "CATALO
     return path
 
 
+def _held_hash(ctx, path: Path) -> str:
+    """The audio the catalogue records for this file, whatever the fixture wrote."""
+    return ctx.conn.execute(
+        "SELECT audio_hash FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()[0]
+
+
+def _denied_hash(ctx, h: str) -> bool:
+    conn = open_hash_index(ctx.config.hash_index_path)
+    ensure_deny_list(conn)
+    found = lookup_denied_hash(conn, h) is not None
+    conn.close()
+    return found
+
+
 def _denied(ctx, tone: str) -> bool:
     conn = open_hash_index(ctx.config.hash_index_path)
     ensure_deny_list(conn)
@@ -414,3 +429,39 @@ def test_a_held_file_that_cannot_be_decoded_is_kept_and_said_so(ctx, past_the_ho
 
     assert song.exists() and _row(ctx, song), "deleted on a hash nobody could check"
     assert any("could not be decoded" in n for n in result.notes), result.notes
+
+
+# ── M2, audit 2026-12-01: the deny guard needs a file, not a row ──────────────
+#
+# `_delete` refused to deny the audio when ANY other row carried the hash. A
+# GHOST row, or a row whose file was downmixed since, stopped the deny and a
+# re-arrival passed the list untouched.
+
+
+def test_a_ghost_row_carrying_the_audio_does_not_stop_it_being_denied(ctx, past_the_hold):
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
+    h = _held_hash(ctx, song)
+    upsert_archive(
+        ctx.conn,
+        {"file_path": str(ctx.config.inbox / "gone.flac"), "status": "GHOST", "audio_hash": h},
+    )
+    ctx.conn.commit()
+
+    HoldExpiryStage().run(ctx)
+
+    assert not song.exists()
+    assert _denied_hash(ctx, h), "a row for a file nobody has refused the replacement"
+
+
+def test_a_row_whose_file_holds_another_recording_does_not_stop_it_being_denied(ctx, past_the_hold):
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
+    h = _held_hash(ctx, song)
+    other = _held(ctx, ctx.config.alac_library, "keeper.m4a", "CATALOGUED", "h2")
+    # The other row CLAIMS the held audio, but its file holds a different one.
+    ctx.conn.execute("UPDATE archive SET audio_hash = ? WHERE file_path = ?", (h, str(other)))
+    ctx.conn.commit()
+
+    HoldExpiryStage().run(ctx)
+
+    assert not song.exists()
+    assert _denied_hash(ctx, h), "a claimed hash over another recording refused the replacement"

@@ -116,6 +116,34 @@ def keeper_in_library(conn, held_hash: str | None) -> bool:
     return False
 
 
+def _another_row_holds_it(conn, row) -> bool:
+    """True when another row's file still decodes to this audio.
+
+    The deny guard asked only whether another ROW carried the hash, so a GHOST
+    row -- or a row whose file was downmixed or re-encoded since -- stopped the
+    audio being denied and a re-arrival passed the list untouched. That breaks
+    the promise that deleted audio is refused if it comes back. A real file is
+    required, and it is asked for its audio rather than trusted (audit
+    2026-12-01, M2).
+    """
+    held = row["audio_hash"]
+    if not held:
+        return False
+    for other in conn.execute(
+        "SELECT file_path FROM archive WHERE audio_hash = ? AND id != ?",
+        (held, row["id"]),
+    ).fetchall():
+        path = Path(other["file_path"])
+        if not path.is_file():
+            continue
+        try:
+            if audio_hash(path, strict=True) == held:
+                return True
+        except Exception:  # noqa: BLE001 -- undecodable proves nothing
+            continue
+    return False
+
+
 def _identity_problem(row) -> str:
     """Why the file at this row's path is not the recording the row records.
 
@@ -180,14 +208,9 @@ class HoldExpiryStage(BaseStage):
         reason = f"held {HOLD_DAYS} days after {row['status']}"
         h = row["audio_hash"]
         try:
-            # Audio another row carries is not denied: that would refuse the survivor.
-            if (
-                deny
-                and h
-                and not ctx.conn.execute(
-                    "SELECT 1 FROM archive WHERE audio_hash = ? AND id != ? LIMIT 1", (h, row["id"])
-                ).fetchone()
-            ):
+            # Audio another FILE still holds is not denied: that would refuse
+            # the survivor. A row is not a file (audit 2026-12-01, M2).
+            if deny and h and not _another_row_holds_it(ctx.conn, row):
                 deny_hash(ledger, h, reason, str(path))
             ctx.log_event("HOLD_EXPIRED", file_path=str(path), stage=self.NAME, note=reason)
             ctx.conn.execute("DELETE FROM archive_tier_hashes WHERE path = ?", (str(path),))

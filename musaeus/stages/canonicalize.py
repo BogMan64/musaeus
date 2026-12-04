@@ -887,6 +887,13 @@ class CanonicalizeStage(BaseStage):
                 if (self._resolve_channels(row, source) or 0) > 2
                 else ""
             )
+            # The PCM moved, so the row's `audio_hash` -- the audio the file
+            # ARRIVED with -- no longer describes this file. It is kept on
+            # purpose (dedupe and the purge script recognise a repeat arrival
+            # by it), and marked so nothing downstream reads it as a fact
+            # about the file (audit 2026-12-01, M2). A lossless conversion
+            # leaves the PCM alone and does not mark.
+            row["_pcm_changed"] = action == "TRANSCODE" or bool(mixed)
             if action == "TRANSCODE":
                 _want_lossless(ctx, row, "sub-lossless source, transcoded to AAC")
                 return "TRANSCODED", f"sub-lossless -> 256k AAC-in-.m4a (staged){mixed}"
@@ -1047,7 +1054,10 @@ class CanonicalizeStage(BaseStage):
                            canonicalized_at = datetime('now'),
                            canon_action = ?,
                            channels = COALESCE(NULLIF(?, 0), channels),
-                           codec = COALESCE(NULLIF(?, ''), codec)
+                           codec = COALESCE(NULLIF(?, ''), codec),
+                           audio_hash_is_arrival = MAX(
+                               COALESCE(audio_hash_is_arrival, 0), ?
+                           )
                      WHERE id = ?
                     """,
                     (
@@ -1055,6 +1065,7 @@ class CanonicalizeStage(BaseStage):
                         outcome,
                         row.get("_final_channels") or 0,
                         row.get("_final_codec") or "",
+                        1 if row.get("_pcm_changed") else 0,
                         row["id"],
                     ),
                 )
