@@ -227,6 +227,161 @@ class TestOrganizeRunLive:
         assert result.files_errored == 1
         assert any("missing" in e.lower() for e in result.errors)
 
+    def test_the_rename_never_reaches_a_path_another_row_owns(self, ctx, monkeypatch):
+        """M7 (audit 2026-12-01): the guard ran in the planner, not the executor.
+
+        A stale row whose file is gone owns the destination and looks free on
+        disk. The executor renamed first and only then hit the DB collision,
+        so a kill in that window left the bytes at the other song's path with
+        the row still naming the old one. The rename must never happen.
+        """
+        source = _make_track(ctx, "flat.m4a", "Test Artist", "Album", "Song")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        owned_path = Path(actions[0]["destination"])
+        upsert_archive(ctx.conn, {"file_path": str(owned_path), "status": "DELETED"})
+        ctx.conn.commit()
+
+        real_rename = Path.rename
+
+        def killing_rename(self_path, target):
+            real_rename(self_path, target)
+            if Path(target) == owned_path:
+                # Die exactly where the audit's kill lands.
+                raise SystemExit(137)
+
+        monkeypatch.setattr(Path, "rename", killing_rename)
+
+        try:
+            result = OrganizeStage().run(ctx)
+        except SystemExit:
+            result = None
+
+        assert source.is_file(), "the master was renamed onto another row's path"
+        assert not owned_path.exists()
+        assert result is not None, "the run died on the move it should have refused"
+        assert result.files_errored == 1
+        assert any(str(owned_path) in e for e in result.errors), result.errors
+        assert result.success is False, "a file that could not be filed is a problem"
+
+    def test_a_song_already_at_its_collision_name_is_skipped_not_refused(self, ctx):
+        """CodeRabbit on #366: the guard checked the ideal path, not the target.
+
+        Two catalogued copies already sit at "Artist - Song.m4a" and
+        "Artist - Song (2).m4a": both are correctly filed. Organizing the
+        second must be a no-op. The guard refused it, because the ideal path
+        (the first copy's) is owned by another row -- it never got as far as
+        `_is_collision_name_for()`, which recognizes the no-op.
+        """
+        from musaeus.only_files import install
+
+        source = _make_track(ctx, "flat.m4a", "Test Artist", "Album", "Song")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        base = Path(actions[0]["destination"])
+        base.parent.mkdir(parents=True, exist_ok=True)
+
+        def row_at(path: Path) -> int:
+            path.write_bytes(b"OTHER COPY")
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": "CATALOGUED",
+                    "artist": "Test Artist",
+                    "album": "Album",
+                    "title": "Song",
+                },
+            )
+            ctx.conn.commit()
+            return ctx.conn.execute(
+                "SELECT id FROM archive WHERE file_path = ?", (str(path),)
+            ).fetchone()[0]
+
+        row_at(base)
+        second = base.with_name(f"{base.stem} (2){base.suffix}")
+        second_id = row_at(second)
+        source.unlink()  # the flat copy is not part of this run
+        ctx.conn.execute("DELETE FROM archive WHERE file_path = ?", (str(source),))
+        ctx.conn.commit()
+        install(ctx.conn, [second_id])
+
+        result = OrganizeStage().run(ctx)
+
+        assert second.is_file(), "the correctly filed song was moved"
+        assert result.files_changed == 0
+        assert result.files_errored == 0, result.errors
+        assert result.success is True
+
+    def test_a_third_copy_takes_the_next_free_collision_name(self, ctx):
+        """CodeRabbit on #366, second half: the guard refused a flat file whose
+        ideal path was taken, instead of letting `unique_path()` pick " (3)"."""
+        from musaeus.only_files import install
+
+        source = _make_track(ctx, "flat.m4a", "Test Artist", "Album", "Song")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        base = Path(actions[0]["destination"])
+        base.parent.mkdir(parents=True, exist_ok=True)
+
+        def row_at(path: Path) -> int:
+            if not path.exists():
+                path.write_bytes(b"OTHER COPY")
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": "CATALOGUED",
+                    "artist": "Test Artist",
+                    "album": "Album",
+                    "title": "Song",
+                },
+            )
+            ctx.conn.commit()
+            return ctx.conn.execute(
+                "SELECT id FROM archive WHERE file_path = ?", (str(path),)
+            ).fetchone()[0]
+
+        row_at(base)
+        row_at(base.with_name(f"{base.stem} (2){base.suffix}"))
+        source_id = ctx.conn.execute(
+            "SELECT id FROM archive WHERE file_path = ?", (str(source),)
+        ).fetchone()[0]
+        install(ctx.conn, [source_id])
+
+        result = OrganizeStage().run(ctx)
+
+        third = base.with_name(f"{base.stem} (3){base.suffix}")
+        assert not source.exists()
+        assert third.is_file()
+        assert result.files_errored == 0, result.errors
+        assert result.success is True
+
+    def test_a_path_an_earlier_move_freed_is_not_refused(self, ctx):
+        """The executor updates the earlier row as it moves, so the later move
+        may use the path it freed (Codex review of #230, round 2, executor)."""
+        source = _make_track(ctx, "a.m4a", "Test Artist", "Album", "Song A")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        target = Path(actions[0]["destination"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"OTHER SONG")
+        upsert_archive(
+            ctx.conn,
+            {
+                "file_path": str(target),
+                "status": "CATALOGUED",
+                "artist": "Other Artist",
+                "album": "Other Album",
+                "title": "Other Song",
+            },
+        )
+        ctx.conn.commit()
+
+        result = OrganizeStage().run(ctx)
+
+        assert not source.exists()
+        assert target.is_file()
+        assert target.read_bytes() == b"FAKE AUDIO DATA"
+        assert result.files_errored == 0
+        assert result.success is True
+
 
 # ── Dry run ───────────────────────────────────────────────────────────────────
 
