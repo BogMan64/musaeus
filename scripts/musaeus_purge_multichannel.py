@@ -266,11 +266,14 @@ def main() -> int:
     # writes audio_hash_is_arrival, and only open_db runs the migrations that
     # add it to a catalogue written by an older build. A raw connection here
     # aborted the first downmix on the live database (review of #359).
-    # --check must write nothing, so it opens the catalogue read-only.
+    # --check must write nothing, so it opens the catalogue read-only. A
+    # "file:" URI also reinterprets "#", "?" and "%" in the path
+    # (sqlite.org/uri.html), so the path is escaped through Path.as_uri()
+    # (CodeRabbit, review of #361).
     if args.apply:
         conn = open_db(cfg.db_path)
     else:
-        conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{Path(cfg.db_path).as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
 
     statuses = ("CATALOGUED", "DUPE_REVIEW") if args.include_quarantine else ("CATALOGUED",)
