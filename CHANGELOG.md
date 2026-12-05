@@ -86,6 +86,13 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- Organize's "another catalogue row owns this path" guard ran only in the
+  planner. The executor asked the disk, so a row whose file was gone looked
+  free: the rename happened before the `SAVEPOINT`, and a kill in that window
+  handed the master's bytes to the other song (audit 2026-12-01, M7). The
+  executor now builds the owned-path set once, allows a path an earlier move
+  in the same run freed, names the destination when it refuses, and reports a
+  file it could not file as a failed stage.
 - `tribute-quarantine` treated a cleared `finalized_at` as "arrival" and never
   looked at where the file was. An unstamped row whose bytes sit in
   `ALAC-Archival` is a filed master that another writer cleared, so the stage
