@@ -92,7 +92,9 @@ removes them in reviewed batches. Full detail in the sections below.
   handed the master's bytes to the other song (audit 2026-12-01, M7). The
   executor now builds the owned-path set once, allows a path an earlier move
   in the same run freed, names the destination when it refuses, and reports a
-  file it could not file as a failed stage.
+  file it could not file as a failed stage. The guard tests the resolved
+  target, not the ideal path: a song already filed at its collision name is a
+  no-op, and a third copy takes the next free ` (N)` (CodeRabbit on #366).
 - `scripts/musaeus_relink_recovered_dupes.py` moved a held file and marked it
   `CATALOGUED` without re-hashing it, so a truncated copy, a different take or
   rot could be filed under a recording it is not (audit 2026-12-01, M18). It

@@ -1274,22 +1274,6 @@ class OrganizeStage(BaseStage):
             candidate_path = fit_path(dest_root / rel)
             target_dir = candidate_path.parent
 
-            if (
-                str(candidate_path) in owned
-                and str(candidate_path) != str(current_path)
-                and str(candidate_path) not in vacated
-            ):
-                logger.error(
-                    "[organize] %s: another catalogue row owns %s; skipped",
-                    current_path.name,
-                    candidate_path,
-                )
-                result.files_errored += 1
-                result.errors.append(
-                    f"{current_path.name}: another catalogue row owns {candidate_path}; skipped"
-                )
-                continue
-
             # unique_path() checks disk existence to avoid collisions, but
             # the file being organized right now already exists at its
             # OWN current path -- if that happens to be the candidate
@@ -1312,6 +1296,24 @@ class OrganizeStage(BaseStage):
             # Check if already organized
             if str(current_path) == str(target_path):
                 skipped += 1
+                continue
+
+            # Another catalogue row owns the path this move is about to take:
+            # the DB's unique file_path would undo the rename, but only after
+            # the bytes had moved. Checked on the RESOLVED target, not the
+            # ideal path -- a song already sitting at its collision name is a
+            # no-op above, and a flat third copy gets the next free " (N)"
+            # from unique_path() first (CodeRabbit on #366).
+            if str(target_path) in owned and str(target_path) not in vacated:
+                logger.error(
+                    "[organize] %s: another catalogue row owns %s; skipped",
+                    current_path.name,
+                    target_path,
+                )
+                result.files_errored += 1
+                result.errors.append(
+                    f"{current_path.name}: another catalogue row owns {target_path}; skipped"
+                )
                 continue
 
             # Check if only needs rename (same directory)

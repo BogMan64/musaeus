@@ -263,6 +263,97 @@ class TestOrganizeRunLive:
         assert any(str(owned_path) in e for e in result.errors), result.errors
         assert result.success is False, "a file that could not be filed is a problem"
 
+    def test_a_song_already_at_its_collision_name_is_skipped_not_refused(self, ctx):
+        """CodeRabbit on #366: the guard checked the ideal path, not the target.
+
+        Two catalogued copies already sit at "Artist - Song.m4a" and
+        "Artist - Song (2).m4a": both are correctly filed. Organizing the
+        second must be a no-op. The guard refused it, because the ideal path
+        (the first copy's) is owned by another row -- it never got as far as
+        `_is_collision_name_for()`, which recognizes the no-op.
+        """
+        from musaeus.only_files import install
+
+        source = _make_track(ctx, "flat.m4a", "Test Artist", "Album", "Song")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        base = Path(actions[0]["destination"])
+        base.parent.mkdir(parents=True, exist_ok=True)
+
+        def row_at(path: Path) -> int:
+            path.write_bytes(b"OTHER COPY")
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": "CATALOGUED",
+                    "artist": "Test Artist",
+                    "album": "Album",
+                    "title": "Song",
+                },
+            )
+            ctx.conn.commit()
+            return ctx.conn.execute(
+                "SELECT id FROM archive WHERE file_path = ?", (str(path),)
+            ).fetchone()[0]
+
+        row_at(base)
+        second = base.with_name(f"{base.stem} (2){base.suffix}")
+        second_id = row_at(second)
+        source.unlink()  # the flat copy is not part of this run
+        ctx.conn.execute("DELETE FROM archive WHERE file_path = ?", (str(source),))
+        ctx.conn.commit()
+        install(ctx.conn, [second_id])
+
+        result = OrganizeStage().run(ctx)
+
+        assert second.is_file(), "the correctly filed song was moved"
+        assert result.files_changed == 0
+        assert result.files_errored == 0, result.errors
+        assert result.success is True
+
+    def test_a_third_copy_takes_the_next_free_collision_name(self, ctx):
+        """CodeRabbit on #366, second half: the guard refused a flat file whose
+        ideal path was taken, instead of letting `unique_path()` pick " (3)"."""
+        from musaeus.only_files import install
+
+        source = _make_track(ctx, "flat.m4a", "Test Artist", "Album", "Song")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        base = Path(actions[0]["destination"])
+        base.parent.mkdir(parents=True, exist_ok=True)
+
+        def row_at(path: Path) -> int:
+            if not path.exists():
+                path.write_bytes(b"OTHER COPY")
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": "CATALOGUED",
+                    "artist": "Test Artist",
+                    "album": "Album",
+                    "title": "Song",
+                },
+            )
+            ctx.conn.commit()
+            return ctx.conn.execute(
+                "SELECT id FROM archive WHERE file_path = ?", (str(path),)
+            ).fetchone()[0]
+
+        row_at(base)
+        row_at(base.with_name(f"{base.stem} (2){base.suffix}"))
+        source_id = ctx.conn.execute(
+            "SELECT id FROM archive WHERE file_path = ?", (str(source),)
+        ).fetchone()[0]
+        install(ctx.conn, [source_id])
+
+        result = OrganizeStage().run(ctx)
+
+        third = base.with_name(f"{base.stem} (3){base.suffix}")
+        assert not source.exists()
+        assert third.is_file()
+        assert result.files_errored == 0, result.errors
+        assert result.success is True
+
     def test_a_path_an_earlier_move_freed_is_not_refused(self, ctx):
         """The executor updates the earlier row as it moves, so the later move
         may use the path it freed (Codex review of #230, round 2, executor)."""
