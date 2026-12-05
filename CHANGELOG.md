@@ -92,6 +92,17 @@ removes them in reviewed batches. Full detail in the sections below.
   moved it to `REVIEW/TRIBUTE_REMOVED` and the 30-day hold deleted the only
   copy and denied its audio. The file's real path decides now, in the stage
   and in `musaeus plan` (audit 2026-12-01, M12).
+- `scripts/musaeus_remove_tribute_tracks.py` moved whatever file sat at one of
+  its 28 recorded paths: the only test was `Path(...).exists()`. A genuine
+  studio master at such a path was moved out of `ALAC-Archival`, stamped
+  `TRIBUTE_REVIEW`, and its row put in the 30-day delete queue. The file is
+  decoded and its `audio_hash` compared with the row first, a row the pipeline
+  already holds needs `--include-held`, and a list that matches nothing now
+  exits non-zero instead of reporting a clean run (audit 2026-12-01, M23).
+  The move and the catalogue writes are one `SAVEPOINT`, and a failed write
+  moves the file back (M22). The four path-keyed tables no longer keep naming
+  the vacated path, so a later arrival there is not judged against a stale
+  baseline (M38).
 - `scripts/musaeus_purge_multichannel.py --downmix` wrote
   `audio_hash_is_arrival` but opened the catalogue with a raw
   `sqlite3.connect`, which never runs the migration that adds the column.
