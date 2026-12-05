@@ -17,6 +17,7 @@ real hash of real bytes.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,17 @@ class TestRebaseline:
             ).fetchone()[0]
             == 1
         )
+
+    def test_missing_says_when_every_file_already_has_a_baseline(self, ctx):
+        path = _archive_file(ctx, "Artist/Album/a.m4a", b"BASELINED")
+        _baseline(ctx, path)
+        ctx.set("bitrot_rebaseline", True)
+        ctx.set("bitrot_missing", True)
+
+        result = BitRotStage().run(ctx)
+
+        assert result.files_changed == 0
+        assert any("already has a baseline" in n for n in result.notes)
 
     def test_rebaseline_forgets_a_path_whose_file_moved(self, ctx):
         # 2026-10-19: refiles left 5,476 old paths in the baseline, each
@@ -672,3 +684,27 @@ class TestAMissingMasterIsAFailure:
 
         assert result.success is False
         assert any("MASTERS MISSING: 1" in n for n in result.notes)
+
+
+def test_missing_without_rebaseline_is_refused(monkeypatch, capsys):
+    """The flag alone would verify, not baseline: refused before any setup."""
+    from musaeus import cli
+
+    monkeypatch.setattr(sys, "argv", ["musaeus", "bitrot", "--missing"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "--rebaseline" in capsys.readouterr().err
+
+
+def test_missing_with_backfill_pcm_is_refused(monkeypatch, capsys):
+    """The dispatcher would run the backfill and quietly drop --missing."""
+    from musaeus import cli
+
+    monkeypatch.setattr(
+        sys, "argv", ["musaeus", "bitrot", "--rebaseline", "--missing", "--backfill-pcm"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "one at a time" in capsys.readouterr().err

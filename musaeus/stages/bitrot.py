@@ -307,7 +307,8 @@ class BitRotStage(BaseStage):
 
     def _rebaseline(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
-        files = _scan_archive_files(ctx.config.alac_archive)
+        scanned = _scan_archive_files(ctx.config.alac_archive)
+        files = scanned
 
         missing = ctx.get("bitrot_missing", False)
         if missing:
@@ -324,7 +325,10 @@ class BitRotStage(BaseStage):
         result.notes.append(f"files to baseline: {len(files)}")
         unhashable: list[str] = []
         if not files:
-            result.notes.append("nothing to do — ALAC_Archive is empty or missing")
+            if missing and scanned:
+                result.notes.append("nothing to do — every audio file already has a baseline")
+            else:
+                result.notes.append("nothing to do — ALAC_Archive is empty or missing")
             ctx.record_stage(result)
             return result
 

@@ -2831,6 +2831,25 @@ def main() -> None:
         )
         sys.exit(2)
 
+    if command == "bitrot" and getattr(args, "missing", False):
+        # Refused here, before the first-run wizard or any mkdir: the flag
+        # does nothing on its own, and combined with --backfill-pcm the
+        # dispatcher would run the backfill and quietly drop it (CodeRabbit,
+        # review of #362).
+        if not getattr(args, "rebaseline", False):
+            print(
+                "ERROR: --missing only means something with --rebaseline.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        if getattr(args, "backfill_pcm", False):
+            print(
+                "ERROR: --missing records missing baselines; --backfill-pcm fills "
+                "PCM identities in rows that already exist. Run one at a time.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
     # ── Who is running? Before the first-run wizard, before any mkdir ─────────
     # A shell or an AI runs this before starting work. It must answer on a
     # vault that does not exist yet, and must not create one (2026-11-25).
@@ -2984,12 +3003,6 @@ def main() -> None:
             if getattr(args, "rebaseline", False):
                 stash["bitrot_rebaseline"] = True
             if getattr(args, "missing", False):
-                if not getattr(args, "rebaseline", False):
-                    print(
-                        "ERROR: --missing only means something with --rebaseline.",
-                        file=sys.stderr,
-                    )
-                    sys.exit(2)
                 stash["bitrot_missing"] = True
             if getattr(args, "backfill_pcm", False):
                 stash["bitrot_backfill_pcm"] = True
