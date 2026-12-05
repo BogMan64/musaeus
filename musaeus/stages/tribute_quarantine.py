@@ -313,6 +313,27 @@ def _library_artists(conn) -> set[str]:  # type: ignore[no-untyped-def]
     return {comparison_key(r[0]) for r in rows}
 
 
+def _is_in_archive(path: str | None, root: Path) -> bool:
+    """True when the file already sits in the ARCHIVE (ALAC-Archival).
+
+    `finalized_at` is the pipeline's progress mark, and other writers clear it
+    (deny_list, restore), so an unstamped row whose bytes are in the ARCHIVE
+    was read as an arrival: the stage moved a master out and the 30-day hold
+    deleted the only copy (audit 2026-12-01, M12). Where the bytes are is the
+    fact this stage needs, and it cannot be cleared by another writer.
+    """
+    if not path:
+        return False
+    try:
+        Path(path).resolve().relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        # RuntimeError is a symlink loop on Python 3.10-3.12 (3.13 raises
+        # OSError): a path that cannot be resolved is outside the archive,
+        # and one bad row must not abort the batch.
+        return False
+    return True
+
+
 # ── Tribute Quarantine Stage ─────────────────────────────────────────────────
 
 
@@ -331,10 +352,14 @@ class TributeQuarantineStage(BaseStage):
     @classmethod
     def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
         """List currently eligible arrivals matching the real quarantine rule."""
-        rows = conn.execute(
-            "SELECT file_path, artist, title, album FROM archive "
-            "WHERE status='CATALOGUED' AND finalized_at IS NULL"
-        ).fetchall()
+        rows = [
+            r
+            for r in conn.execute(
+                "SELECT file_path, artist, title, album FROM archive "
+                "WHERE status='CATALOGUED' AND finalized_at IS NULL"
+            ).fetchall()
+            if not _is_in_archive(r["file_path"], cfg.alac_archive)
+        ]
         batch_date = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
         reserved: set[Path] = set()
         actions: list[dict[str, str]] = []
@@ -396,12 +421,18 @@ class TributeQuarantineStage(BaseStage):
         the next Act 1 (review of #86, finding 1). A filed master has been
         through intake already; removing one is a human decision, made
         with scripts/delete_reviewed_tracks.py.
+
+        "Filed" is decided by the file's real path as well: an unstamped row
+        whose bytes sit in the ARCHIVE is a master whose progress mark was
+        cleared, not an arrival (audit 2026-12-01, M12).
         """
         rows = ctx.conn.execute(
             "SELECT id, file_path, artist, title, album FROM archive "
             "WHERE status='CATALOGUED' AND finalized_at IS NULL"
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [
+            dict(r) for r in rows if not _is_in_archive(r["file_path"], ctx.config.alac_archive)
+        ]
 
     def _batch_date(self, ctx: RunContext) -> str:
         """Same convention as FinalizeStage/DupeResolverStage's own

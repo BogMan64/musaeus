@@ -86,6 +86,12 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- `tribute-quarantine` treated a cleared `finalized_at` as "arrival" and never
+  looked at where the file was. An unstamped row whose bytes sit in
+  `ALAC-Archival` is a filed master that another writer cleared, so the stage
+  moved it to `REVIEW/TRIBUTE_REMOVED` and the 30-day hold deleted the only
+  copy and denied its audio. The file's real path decides now, in the stage
+  and in `musaeus plan` (audit 2026-12-01, M12).
 - `scripts/musaeus_purge_multichannel.py --downmix` wrote
   `audio_hash_is_arrival` but opened the catalogue with a raw
   `sqlite3.connect`, which never runs the migration that adds the column.
