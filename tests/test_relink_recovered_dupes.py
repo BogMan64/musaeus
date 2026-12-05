@@ -467,3 +467,102 @@ def test_a_verified_orphan_is_relinked(script, monkeypatch, tmp_path):
     assert row["file_path"].startswith(str(script.cfg.alac_library))
     assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
     conn.close()
+
+
+# ── A dry run writes nothing, and a failure is never a skip ────────────────
+
+
+def test_a_dry_run_creates_no_database_files(script, monkeypatch, tmp_path):
+    """The dry-run opener was a plain `sqlite3.connect`, and the ledger was
+    ATTACHed by path: both create the file when it is missing. A dry run on a
+    mis-set path left two 0-byte databases behind (audit 2026-12-01, L7)."""
+    absent = tmp_path / "absent" / "musaeus.db"
+    absent_index = tmp_path / "absent" / "hash_index.db"
+    monkeypatch.setattr(script, "DB_PATH", str(absent))
+    monkeypatch.setattr(script, "HASH_INDEX_PATH", absent_index)
+
+    rc = _run(script, monkeypatch)
+
+    assert rc == 1, "a dry run that cannot read the catalogue must say so"
+    assert not absent.exists(), "the dry run created a catalogue"
+    assert not absent_index.exists(), "the dry run created a ledger"
+
+
+def test_a_savepoint_that_cannot_be_opened_never_moves_the_file(script, monkeypatch, tmp_path):
+    """SAVEPOINT ran after the move: a failing one raised uncaught and left the
+    audio at the new path with the row still naming the old one."""
+    source = tmp_path / "hold" / "Orphan - Song.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PLACEHOLDER")
+    digest = "c" * 64
+    monkeypatch.setattr(script, "audio_hash", lambda path, strict=True: digest)
+    _held_row(script, source, recorded=digest)
+
+    real_open_db = script.open_db
+
+    class _NoSavepoint:
+        def __init__(self, real):
+            object.__setattr__(self, "_real", real)
+
+        def __getattr__(self, name):
+            return getattr(object.__getattribute__(self, "_real"), name)
+
+        def __setattr__(self, name, value):
+            setattr(object.__getattribute__(self, "_real"), name, value)
+
+        def execute(self, sql, *args, **kwargs):
+            if str(sql).lstrip().upper().startswith("SAVEPOINT"):
+                raise sqlite3.OperationalError("disk I/O error")
+            return object.__getattribute__(self, "_real").execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(script, "open_db", lambda path: _NoSavepoint(real_open_db(path)))
+
+    assert _run(script, monkeypatch, "--execute") == 1
+
+    assert source.is_file(), "the audio was moved without a savepoint to undo it"
+    conn = _connect(script)
+    row = conn.execute("SELECT status, file_path FROM archive").fetchone()
+    assert row["status"] == "DUPE_REVIEW"
+    assert row["file_path"] == str(source)
+    conn.close()
+    assert not any(script.cfg.alac_library.rglob("*.m4a"))
+
+
+def test_a_failed_move_is_a_failure_not_a_skip(script, monkeypatch, tmp_path):
+    """An OSError from the move counted as `skipped`, so the run reported a
+    clean exit with the row still in the hold."""
+    source = tmp_path / "hold" / "Orphan - Song.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PLACEHOLDER")
+    digest = "d" * 64
+    monkeypatch.setattr(script, "audio_hash", lambda path, strict=True: digest)
+    _held_row(script, source, recorded=digest)
+
+    def refuse(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(script.shutil, "move", refuse)
+
+    assert _run(script, monkeypatch, "--execute") == 1
+
+    assert source.is_file()
+    conn = _connect(script)
+    row = conn.execute("SELECT status, file_path FROM archive").fetchone()
+    assert row["status"] == "DUPE_REVIEW"
+    assert row["file_path"] == str(source)
+    conn.close()
+
+
+def test_the_ledger_and_library_come_from_the_settings(tmp_path, monkeypatch):
+    """L7: the script named `ALAC-Library` (hyphen) and `_history/hash_index.db`
+    itself; config derives `Libraries/ALAC_Library` and `_db_backups`."""
+    monkeypatch.setenv("MUSAEUS_VAULT_ROOT", str(tmp_path))
+    monkeypatch.setattr(config_module, "_cached_config", None)
+    cfg = config_module.get_config()
+
+    mod = _load_module()
+
+    assert cfg.alac_library == mod.ALAC_LIBRARY
+    assert cfg.hash_index_path == mod.HASH_INDEX_PATH
+    assert mod.HASH_INDEX_PATH.name == "hash_index.db"
+    assert "_db_backups" in mod.HASH_INDEX_PATH.parts

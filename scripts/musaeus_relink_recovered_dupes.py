@@ -68,10 +68,14 @@ from musaeus.stages.organize import (  # noqa: E402
     unique_path,
 )
 
-VAULT_ROOT = get_config().vault_root
-DB_PATH = get_config().db_path
-HASH_INDEX_PATH = VAULT_ROOT / "ALAC-Library" / "_history" / "hash_index.db"
-ALAC_LIBRARY = VAULT_ROOT / "ALAC-Library"
+# Config is the only place these paths are derived. The script used to name
+# `ALAC-Library` (hyphen) and `_history/hash_index.db` itself; neither exists
+# on the vault, so it died at the ATTACH (audit 2026-12-01, L7).
+_CFG = get_config()
+VAULT_ROOT = _CFG.vault_root
+DB_PATH = _CFG.db_path
+HASH_INDEX_PATH = _CFG.hash_index_path
+ALAC_LIBRARY = _CFG.alac_library
 
 
 def _rollback_savepoint(conn: sqlite3.Connection, name: str) -> str | None:
@@ -141,17 +145,27 @@ def _batch_date() -> str:
 
 
 def _recovered_rows(conn: sqlite3.Connection) -> list[dict]:
-    conn.execute(f"ATTACH DATABASE '{HASH_INDEX_PATH}' AS h")
-    rows = conn.execute(
-        """
-        SELECT a.file_path, a.audio_hash, a.artist, a.album, a.title, a.ext
-          FROM main.archive a
-          JOIN h.finalized_hashes h ON h.audio_hash = a.audio_hash
-         WHERE a.status = 'DUPE_REVIEW'
-         GROUP BY a.file_path
-        """
-    ).fetchall()
-    conn.execute("DETACH DATABASE h")
+    """Rows whose hash the ledger says was finalized, found through `h`.
+
+    The ledger is attached read-only in every mode. A plain ATTACH opens the
+    file for writing and creates it when it is missing, so a dry run on a
+    mis-set path left an empty 0-byte ledger behind (and an empty catalogue).
+    Read-only refuses the write and will not invent the file.
+    """
+    ledger = Path(HASH_INDEX_PATH)
+    conn.execute("ATTACH DATABASE ? AS h", (ledger.as_uri() + "?mode=ro",))
+    try:
+        rows = conn.execute(
+            """
+            SELECT a.file_path, a.audio_hash, a.artist, a.album, a.title, a.ext
+              FROM main.archive a
+              JOIN h.finalized_hashes h ON h.audio_hash = a.audio_hash
+             WHERE a.status = 'DUPE_REVIEW'
+             GROUP BY a.file_path
+            """
+        ).fetchall()
+    finally:
+        conn.execute("DETACH DATABASE h")
     return [dict(r) for r in rows]
 
 
@@ -188,8 +202,17 @@ def main() -> int:
 
     # open_db is the only opener that applies the live column migrations, and
     # the keeper check below reads duplicates.audio_hash. A dry run must not
-    # write the schema, and open_db migrates on open (CodeRabbit, #365).
-    conn = open_db(Path(DB_PATH)) if args.execute else sqlite3.connect(str(DB_PATH))
+    # write the schema, and open_db migrates on open (CodeRabbit, #365) --
+    # so it opens `mode=ro`, which also cannot create a missing catalogue.
+    try:
+        conn = (
+            open_db(Path(DB_PATH))
+            if args.execute
+            else sqlite3.connect(f"{Path(DB_PATH).as_uri()}?mode=ro", uri=True)
+        )
+    except sqlite3.Error as exc:
+        print(f"cannot open the catalogue at {DB_PATH}: {exc}", file=sys.stderr)
+        return 1
     conn.row_factory = sqlite3.Row
     # A catalogue no migration-aware command has opened yet has no
     # duplicates.audio_hash, so the keeper cannot be asked. The dry run says
@@ -198,7 +221,11 @@ def main() -> int:
         r[1] == "audio_hash" for r in conn.execute("PRAGMA table_info(duplicates)")
     )
 
-    rows = _recovered_rows(conn)
+    try:
+        rows = _recovered_rows(conn)
+    except sqlite3.Error as exc:
+        print(f"cannot read the hash ledger at {HASH_INDEX_PATH}: {exc}", file=sys.stderr)
+        return 1
     if args.limit:
         rows = rows[: args.limit]
 
@@ -280,18 +307,32 @@ def main() -> int:
             moved += 1
             continue
 
+        # The unit must exist before the bytes leave the hold. A SAVEPOINT
+        # that cannot be created -- a closed connection, a disk-full or a
+        # corrupt catalogue -- used to raise AFTER the move, stranding the
+        # audio at the new path with its row still naming the old one.
+        try:
+            conn.execute("SAVEPOINT relink_move")
+        except sqlite3.Error as exc:
+            failed += 1
+            print(f"    FAILED (DB): {exc} -- the file was not moved", file=sys.stderr)
+            continue
+
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(target))
         except OSError as exc:
-            print(f"    FAILED: {exc}", file=sys.stderr)
-            skipped += 1
+            # Nothing was written, so this only releases the empty unit. A
+            # move that did not happen is a failure, not a skip: the row is
+            # still in the hold and the run must not report a clean exit.
+            _rollback_savepoint(conn, "relink_move")
+            failed += 1
+            print(f"    FAILED (MOVE): {exc} -- nothing was changed", file=sys.stderr)
             continue
 
         # The move and the catalogue writes are one unit: a failed UPDATE must
         # leave the file and the row where they started, not the audio at the
         # new path with a row still naming the old one (audit 2026-12-01, M19).
-        conn.execute("SAVEPOINT relink_move")
         try:
             conn.execute(
                 "UPDATE archive SET status = 'CATALOGUED', file_path = ? WHERE file_path = ?",
