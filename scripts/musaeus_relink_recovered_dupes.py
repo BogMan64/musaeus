@@ -103,13 +103,29 @@ def _keeper_indeterminate(conn: sqlite3.Connection, source: Path) -> str | None:
     invisible: a keeper the group still holds would look absent and the held
     copy would be relinked beside it (CodeRabbit, #365).
     """
+    # The resolver moves a duplicate to the hold but leaves
+    # `duplicates.file_path` naming the original place, so the group has to be
+    # found through the move event as well (CodeRabbit, #365).
+    paths = [str(source)]
+    frontier = [str(source)]
+    while frontier:
+        current = frontier.pop()
+        for (old,) in conn.execute(
+            "SELECT old_value FROM events "
+            "WHERE event_type = 'DUPE_MOVED_FOR_REVIEW' AND new_value = ?",
+            (current,),
+        ):
+            if old and old not in paths:
+                paths.append(old)
+                frontier.append(old)
+    marks = ",".join("?" * len(paths))
     members = conn.execute(
-        """
+        f"""
         SELECT group_id, audio_hash FROM duplicates
-         WHERE file_path = ?
-            OR group_id IN (SELECT group_id FROM duplicates WHERE file_path = ?)
+         WHERE file_path IN ({marks})
+            OR group_id IN (SELECT group_id FROM duplicates WHERE file_path IN ({marks}))
         """,
-        (str(source), str(source)),
+        (*paths, *paths),
     ).fetchall()
     for member in members:
         if member["audio_hash"] is None:

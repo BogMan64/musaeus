@@ -233,6 +233,62 @@ def test_a_group_whose_hashes_were_never_filled_is_not_relinked(script, monkeypa
     conn.close()
 
 
+def test_a_group_named_only_by_the_original_path_is_still_found(script, monkeypatch, tmp_path):
+    """The resolver moves the file but leaves duplicates.file_path behind.
+
+    Looking only at the hold path misses the group, its NULL hashes and its
+    keeper, and the copy is relinked beside it (CodeRabbit, #365).
+    """
+    source = tmp_path / "hold" / "Orphan - Song.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PLACEHOLDER")
+    digest = "a" * 64
+    monkeypatch.setattr(script, "audio_hash", lambda path, strict=True: digest)
+    _held_row(script, source, recorded=digest)
+
+    original = script.cfg.alac_library / "Garth Brooks" / "Friends in Low Places.m4a"
+    keeper = script.cfg.alac_library / "Garth Brooks" / "Friends in Low Places (2).m4a"
+    keeper.parent.mkdir(parents=True)
+    keeper.write_bytes(b"OTHER AUDIO")
+
+    conn = _connect(script)
+    conn.execute(
+        "INSERT INTO archive (file_path, status, artist, title, audio_hash) "
+        "VALUES (?, 'CATALOGUED', 'Garth Brooks', 'Friends in Low Places', ?)",
+        (str(keeper), "b" * 64),
+    )
+    # Both group rows still name the original path and carry a NULL hash.
+    for path, status in ((original, "archive"), (keeper, "keep")):
+        conn.execute(
+            "INSERT INTO duplicates (group_id, file_path, duplicate_type, status) "
+            "VALUES ('g1', ?, 'EXACT', ?)",
+            (str(path), status),
+        )
+    conn.execute(
+        "INSERT INTO events (run_id, event_type, file_path, old_value, new_value, stage) "
+        "VALUES ('r1', 'DUPE_MOVED_FOR_REVIEW', ?, ?, ?, 'dupe-resolver')",
+        (str(source), str(original), str(source)),
+    )
+    conn.commit()
+    conn.close()
+
+    assert _run(script, monkeypatch, "--execute") == 0
+
+    assert source.is_file(), "the held copy was filed beside a keeper the group names"
+    conn = _connect(script)
+    assert (
+        conn.execute("SELECT status FROM archive WHERE file_path = ?", (str(source),)).fetchone()[0]
+        == "DUPE_REVIEW"
+    )
+    assert (
+        conn.execute("SELECT COUNT(*) FROM events WHERE event_type='RELINK_RECOVERED'").fetchone()[
+            0
+        ]
+        == 0
+    )
+    conn.close()
+
+
 # ── M19: a failed database write puts the file back ────────────────────────
 
 

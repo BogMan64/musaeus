@@ -101,7 +101,9 @@ removes them in reviewed batches. Full detail in the sections below.
   run still never migrates, and says per row when an unmigrated catalogue
   cannot answer the keeper question. A duplicate group whose members predate
   `duplicates.audio_hash` keeps the row in the hold too: an unanswered keeper
-  check is not "no keeper" (CodeRabbit, #365).
+  check is not "no keeper". The group is found through the resolver's
+  `DUPE_MOVED_FOR_REVIEW` event when `duplicates.file_path` still names the
+  original place (CodeRabbit, #365).
 - `tribute-quarantine` treated a cleared `finalized_at` as "arrival" and never
   looked at where the file was. An unstamped row whose bytes sit in
   `ALAC-Archival` is a filed master that another writer cleared, so the stage
