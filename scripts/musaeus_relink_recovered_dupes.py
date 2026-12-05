@@ -95,6 +95,31 @@ def _rollback_savepoint(conn: sqlite3.Connection, name: str) -> str | None:
         return f"the catalogue could not be rolled back after the failed write: {exc}"
 
 
+def _keeper_indeterminate(conn: sqlite3.Connection, source: Path) -> str | None:
+    """Why the keeper question cannot be answered for this row, or None.
+
+    `duplicates.audio_hash` was added by a migration and stays NULL on rows
+    that predate it. `keeper_in_library` matches by hash, so a NULL member is
+    invisible: a keeper the group still holds would look absent and the held
+    copy would be relinked beside it (CodeRabbit, #365).
+    """
+    members = conn.execute(
+        """
+        SELECT group_id, audio_hash FROM duplicates
+         WHERE file_path = ?
+            OR group_id IN (SELECT group_id FROM duplicates WHERE file_path = ?)
+        """,
+        (str(source), str(source)),
+    ).fetchall()
+    for member in members:
+        if member["audio_hash"] is None:
+            return (
+                f"duplicates group {member['group_id']} has a member with no audio_hash, "
+                "so the copy this row was kept against cannot be identified"
+            )
+    return None
+
+
 def _batch_date() -> str:
     return datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
 
@@ -219,6 +244,14 @@ def main() -> int:
             continue
         if keeper_in_library(conn, row["audio_hash"]):
             print(f"  SKIP  {source.name}: the copy kept over it is still in the library")
+            skipped += 1
+            continue
+        # "No keeper found" is not "no keeper": a group whose hashes the
+        # migration never filled cannot answer, and an unanswered check must
+        # not become a relink (CodeRabbit, #365).
+        why_unknown = _keeper_indeterminate(conn, source)
+        if why_unknown:
+            print(f"  SKIP  {source.name}: {why_unknown}")
             skipped += 1
             continue
 

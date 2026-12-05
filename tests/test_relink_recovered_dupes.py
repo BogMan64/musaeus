@@ -186,6 +186,53 @@ def test_a_copy_still_in_the_library_stops_the_relink(script, monkeypatch, tmp_p
     conn.close()
 
 
+def test_a_group_whose_hashes_were_never_filled_is_not_relinked(script, monkeypatch, tmp_path):
+    """A NULL member makes the keeper invisible, not absent.
+
+    `duplicates.audio_hash` is nullable and old rows keep NULL. The group
+    branch of keeper_in_library matches by hash, so the keeper cannot be
+    found; without this guard the held copy is filed beside it
+    (CodeRabbit, #365).
+    """
+    source = tmp_path / "hold" / "Orphan - Song.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PLACEHOLDER")
+    digest = "a" * 64
+    monkeypatch.setattr(script, "audio_hash", lambda path, strict=True: digest)
+    _held_row(script, source, recorded=digest)
+
+    keeper = script.cfg.alac_library / "Garth Brooks" / "Friends in Low Places.m4a"
+    keeper.parent.mkdir(parents=True)
+    keeper.write_bytes(b"OTHER AUDIO")
+
+    conn = _connect(script)
+    conn.execute(
+        "INSERT INTO archive (file_path, status, artist, title, audio_hash) "
+        "VALUES (?, 'CATALOGUED', 'Garth Brooks', 'Friends in Low Places', ?)",
+        (str(keeper), "b" * 64),
+    )
+    # Both rows predate the column, so both carry a NULL audio_hash.
+    for path, status in ((source, "archive"), (keeper, "keep")):
+        conn.execute(
+            "INSERT INTO duplicates (group_id, file_path, duplicate_type, status) "
+            "VALUES ('g1', ?, 'EXACT', ?)",
+            (str(path), status),
+        )
+    conn.commit()
+    conn.close()
+
+    assert _run(script, monkeypatch, "--execute") == 0
+
+    assert source.is_file(), "the held copy was filed beside an unidentifiable keeper"
+    conn = _connect(script)
+    row = conn.execute(
+        "SELECT status, file_path FROM archive WHERE file_path = ?", (str(source),)
+    ).fetchone()
+    assert row["status"] == "DUPE_REVIEW"
+    assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+    conn.close()
+
+
 # ── M19: a failed database write puts the file back ────────────────────────
 
 

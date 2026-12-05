@@ -99,7 +99,9 @@ removes them in reviewed batches. Full detail in the sections below.
   let a later commit keep the failed write. An executing run opens the
   catalogue with `open_db`, so the keeper check always has its column; a dry
   run still never migrates, and says per row when an unmigrated catalogue
-  cannot answer the keeper question (CodeRabbit, #365).
+  cannot answer the keeper question. A duplicate group whose members predate
+  `duplicates.audio_hash` keeps the row in the hold too: an unanswered keeper
+  check is not "no keeper" (CodeRabbit, #365).
 - `tribute-quarantine` treated a cleared `finalized_at` as "arrival" and never
   looked at where the file was. An unstamped row whose bytes sit in
   `ALAC-Archival` is a filed master that another writer cleared, so the stage
