@@ -326,7 +326,10 @@ def _is_in_archive(path: str | None, root: Path) -> bool:
         return False
     try:
         Path(path).resolve().relative_to(root.resolve())
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
+        # RuntimeError is a symlink loop on Python 3.10-3.12 (3.13 raises
+        # OSError): a path that cannot be resolved is outside the archive,
+        # and one bad row must not abort the batch.
         return False
     return True
 
