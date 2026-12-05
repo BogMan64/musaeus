@@ -227,12 +227,13 @@ class TestOrganizeRunLive:
         assert result.files_errored == 1
         assert any("missing" in e.lower() for e in result.errors)
 
-    def test_a_destination_another_row_owns_is_refused(self, ctx):
-        """M7 (audit 2026-12-01): the planner refused it but the executor did not.
+    def test_the_rename_never_reaches_a_path_another_row_owns(self, ctx, monkeypatch):
+        """M7 (audit 2026-12-01): the guard ran in the planner, not the executor.
 
-        A stale row whose file is gone owns the path and looks free on disk.
-        The rename happened before the savepoint, so a kill in that window
-        handed the master's bytes to the other song.
+        A stale row whose file is gone owns the destination and looks free on
+        disk. The executor renamed first and only then hit the DB collision,
+        so a kill in that window left the bytes at the other song's path with
+        the row still naming the old one. The rename must never happen.
         """
         source = _make_track(ctx, "flat.m4a", "Test Artist", "Album", "Song")
         actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
@@ -240,10 +241,24 @@ class TestOrganizeRunLive:
         upsert_archive(ctx.conn, {"file_path": str(owned_path), "status": "DELETED"})
         ctx.conn.commit()
 
-        result = OrganizeStage().run(ctx)
+        real_rename = Path.rename
+
+        def killing_rename(self_path, target):
+            real_rename(self_path, target)
+            if Path(target) == owned_path:
+                # Die exactly where the audit's kill lands.
+                raise SystemExit(137)
+
+        monkeypatch.setattr(Path, "rename", killing_rename)
+
+        try:
+            result = OrganizeStage().run(ctx)
+        except SystemExit:
+            result = None
 
         assert source.is_file(), "the master was renamed onto another row's path"
         assert not owned_path.exists()
+        assert result is not None, "the run died on the move it should have refused"
         assert result.files_errored == 1
         assert any(str(owned_path) in e for e in result.errors), result.errors
         assert result.success is False, "a file that could not be filed is a problem"
