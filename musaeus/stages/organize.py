@@ -1200,6 +1200,13 @@ class OrganizeStage(BaseStage):
         # The only roots created during a run are batch directories Finalize
         # makes before Organize starts, so one snapshot is equivalent.
         roots = self._roots(ctx)
+        # The planner has always refused a destination another row owns; the
+        # executor asked only the disk, so a catalogue row whose file was gone
+        # looked free. A kill between its rename and the commit then handed
+        # the master's bytes to that other song (audit 2026-12-01, M7).
+        owned = {r[0] for r in ctx.conn.execute("SELECT file_path FROM archive")}
+        # A path freed by an earlier move in this run is free for a later one.
+        vacated: set[str] = set()
         # Grey's filing rulings, read once -- the same map FinalizeStage files
         # by, so the two stages cannot place one credit in two folders.
         cfg = getattr(ctx, "config", None)
@@ -1291,6 +1298,24 @@ class OrganizeStage(BaseStage):
                 skipped += 1
                 continue
 
+            # Another catalogue row owns the path this move is about to take:
+            # the DB's unique file_path would undo the rename, but only after
+            # the bytes had moved. Checked on the RESOLVED target, not the
+            # ideal path -- a song already sitting at its collision name is a
+            # no-op above, and a flat third copy gets the next free " (N)"
+            # from unique_path() first (CodeRabbit on #366).
+            if str(target_path) in owned and str(target_path) not in vacated:
+                logger.error(
+                    "[organize] %s: another catalogue row owns %s; skipped",
+                    current_path.name,
+                    target_path,
+                )
+                result.files_errored += 1
+                result.errors.append(
+                    f"{current_path.name}: another catalogue row owns {target_path}; skipped"
+                )
+                continue
+
             # Check if only needs rename (same directory)
             # Text differs (checked above), so equal parents mean a rename. On
             # Windows that includes an album-capitals-only change, where the
@@ -1314,6 +1339,7 @@ class OrganizeStage(BaseStage):
 
                 renamed += 1
                 result.files_changed += 1
+                vacated.add(str(current_path))
 
             # Needs move (different directory)
             elif current_path.parent != target_path.parent:
@@ -1341,11 +1367,17 @@ class OrganizeStage(BaseStage):
 
                 moved += 1
                 result.files_changed += 1
+                vacated.add(str(current_path))
 
             # Commit periodically
             if result.files_processed % _COMMIT_EVERY == 0 and not dry_run:
                 ctx.conn.commit()
                 logger.info("[organize] checkpoint %d", result.files_processed)
+
+        # A file that could not be filed is not a run without problems: the
+        # collision used to leave success=True while the row stayed put.
+        if result.files_errored:
+            result.success = False
 
         prefix = "Would" if dry_run else "Done"
         result.notes.append(f"{prefix}: renamed={renamed}, moved={moved}, skipped={skipped}")

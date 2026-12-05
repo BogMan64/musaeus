@@ -86,6 +86,15 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- Organize's "another catalogue row owns this path" guard ran only in the
+  planner. The executor asked the disk, so a row whose file was gone looked
+  free: the rename happened before the `SAVEPOINT`, and a kill in that window
+  handed the master's bytes to the other song (audit 2026-12-01, M7). The
+  executor now builds the owned-path set once, allows a path an earlier move
+  in the same run freed, names the destination when it refuses, and reports a
+  file it could not file as a failed stage. The guard tests the resolved
+  target, not the ideal path: a song already filed at its collision name is a
+  no-op, and a third copy takes the next free ` (N)` (CodeRabbit on #366).
 - `scripts/musaeus_relink_recovered_dupes.py` derived its ledger and library
   paths from a hardcoded `ALAC-Library/_history/hash_index.db`, a tree that
   does not exist; the real ones are `Libraries/ALAC_Library` and
