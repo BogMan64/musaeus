@@ -227,6 +227,55 @@ class TestOrganizeRunLive:
         assert result.files_errored == 1
         assert any("missing" in e.lower() for e in result.errors)
 
+    def test_a_destination_another_row_owns_is_refused(self, ctx):
+        """M7 (audit 2026-12-01): the planner refused it but the executor did not.
+
+        A stale row whose file is gone owns the path and looks free on disk.
+        The rename happened before the savepoint, so a kill in that window
+        handed the master's bytes to the other song.
+        """
+        source = _make_track(ctx, "flat.m4a", "Test Artist", "Album", "Song")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        owned_path = Path(actions[0]["destination"])
+        upsert_archive(ctx.conn, {"file_path": str(owned_path), "status": "DELETED"})
+        ctx.conn.commit()
+
+        result = OrganizeStage().run(ctx)
+
+        assert source.is_file(), "the master was renamed onto another row's path"
+        assert not owned_path.exists()
+        assert result.files_errored == 1
+        assert any(str(owned_path) in e for e in result.errors), result.errors
+        assert result.success is False, "a file that could not be filed is a problem"
+
+    def test_a_path_an_earlier_move_freed_is_not_refused(self, ctx):
+        """The executor updates the earlier row as it moves, so the later move
+        may use the path it freed (Codex review of #230, round 2, executor)."""
+        source = _make_track(ctx, "a.m4a", "Test Artist", "Album", "Song A")
+        actions, _ = OrganizeStage.plan_actions(ctx.conn, ctx.config)
+        target = Path(actions[0]["destination"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"OTHER SONG")
+        upsert_archive(
+            ctx.conn,
+            {
+                "file_path": str(target),
+                "status": "CATALOGUED",
+                "artist": "Other Artist",
+                "album": "Other Album",
+                "title": "Other Song",
+            },
+        )
+        ctx.conn.commit()
+
+        result = OrganizeStage().run(ctx)
+
+        assert not source.exists()
+        assert target.is_file()
+        assert target.read_bytes() == b"FAKE AUDIO DATA"
+        assert result.files_errored == 0
+        assert result.success is True
+
 
 # ── Dry run ───────────────────────────────────────────────────────────────────
 

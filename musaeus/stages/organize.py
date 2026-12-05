@@ -1200,6 +1200,13 @@ class OrganizeStage(BaseStage):
         # The only roots created during a run are batch directories Finalize
         # makes before Organize starts, so one snapshot is equivalent.
         roots = self._roots(ctx)
+        # The planner has always refused a destination another row owns; the
+        # executor asked only the disk, so a catalogue row whose file was gone
+        # looked free. A kill between its rename and the commit then handed
+        # the master's bytes to that other song (audit 2026-12-01, M7).
+        owned = {r[0] for r in ctx.conn.execute("SELECT file_path FROM archive")}
+        # A path freed by an earlier move in this run is free for a later one.
+        vacated: set[str] = set()
         # Grey's filing rulings, read once -- the same map FinalizeStage files
         # by, so the two stages cannot place one credit in two folders.
         cfg = getattr(ctx, "config", None)
@@ -1267,6 +1274,22 @@ class OrganizeStage(BaseStage):
             candidate_path = fit_path(dest_root / rel)
             target_dir = candidate_path.parent
 
+            if (
+                str(candidate_path) in owned
+                and str(candidate_path) != str(current_path)
+                and str(candidate_path) not in vacated
+            ):
+                logger.error(
+                    "[organize] %s: another catalogue row owns %s; skipped",
+                    current_path.name,
+                    candidate_path,
+                )
+                result.files_errored += 1
+                result.errors.append(
+                    f"{current_path.name}: another catalogue row owns {candidate_path}; skipped"
+                )
+                continue
+
             # unique_path() checks disk existence to avoid collisions, but
             # the file being organized right now already exists at its
             # OWN current path -- if that happens to be the candidate
@@ -1314,6 +1337,7 @@ class OrganizeStage(BaseStage):
 
                 renamed += 1
                 result.files_changed += 1
+                vacated.add(str(current_path))
 
             # Needs move (different directory)
             elif current_path.parent != target_path.parent:
@@ -1341,11 +1365,17 @@ class OrganizeStage(BaseStage):
 
                 moved += 1
                 result.files_changed += 1
+                vacated.add(str(current_path))
 
             # Commit periodically
             if result.files_processed % _COMMIT_EVERY == 0 and not dry_run:
                 ctx.conn.commit()
                 logger.info("[organize] checkpoint %d", result.files_processed)
+
+        # A file that could not be filed is not a run without problems: the
+        # collision used to leave success=True while the row stayed put.
+        if result.files_errored:
+            result.success = False
 
         prefix = "Would" if dry_run else "Done"
         result.notes.append(f"{prefix}: renamed={renamed}, moved={moved}, skipped={skipped}")
