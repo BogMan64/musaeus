@@ -208,8 +208,12 @@ def test_a_failed_update_moves_the_file_back(script, monkeypatch, tmp_path):
 
 def test_a_transaction_ending_error_still_moves_the_file_back(script, monkeypatch, tmp_path):
     """RAISE(ROLLBACK) discards the savepoint with the transaction."""
-    source = _alac(tmp_path / "hold" / "Orphan - Song.m4a", 440)
-    _held_row(script, source, recorded=audio_hash(source, strict=True))
+    source = tmp_path / "hold" / "Orphan - Song.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PLACEHOLDER")
+    digest = "a" * 64
+    monkeypatch.setattr(script, "audio_hash", lambda path, strict=True: digest)
+    _held_row(script, source, recorded=digest)
 
     conn = _connect(script)
     conn.execute(
