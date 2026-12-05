@@ -50,6 +50,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import MusicConfig, get_config  # noqa: E402
+from musaeus.db import open_db  # noqa: E402
 
 CSV_FIELDS = ["reason", "codec", "bitrate_kbps", "sample_rate", "channels", "duration_sec", "path"]
 
@@ -261,7 +262,15 @@ def main() -> int:
 
         hold_for_process(exclusive=True, what="scripts/musaeus_purge_multichannel.py",
                          runs_root=cfg.runs_root)  # fmt: skip
-    conn = sqlite3.connect(cfg.db_path)
+    # open_db, not sqlite3.connect, for a run that writes: the UPDATE below
+    # writes audio_hash_is_arrival, and only open_db runs the migrations that
+    # add it to a catalogue written by an older build. A raw connection here
+    # aborted the first downmix on the live database (review of #359).
+    # --check must write nothing, so it opens the catalogue read-only.
+    if args.apply:
+        conn = open_db(cfg.db_path)
+    else:
+        conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
 
     statuses = ("CATALOGUED", "DUPE_REVIEW") if args.include_quarantine else ("CATALOGUED",)

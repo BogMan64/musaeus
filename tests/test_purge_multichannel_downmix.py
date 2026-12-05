@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -537,3 +538,40 @@ def test_the_delete_mode_refuses_todays_wanted_list(vault, monkeypatch):
         cfg.tunemymusic_csv_path.read_text(encoding="utf-8")
         == "Title,Artist,Album\nShotgun,Jr. Walker,Shotgun\n"
     )
+
+
+def test_a_catalogue_that_predates_the_mark_column_still_downmixes(vault):
+    """Review of #359: the script wrote a column it never created.
+
+    A catalogue written by an older build has no `audio_hash_is_arrival`
+    until something opens it through `open_db`, which runs the migrations.
+    The script used a raw `sqlite3.connect`, so the first UPDATE raised
+    "no such column" and the whole run aborted (the file itself was rolled
+    back). Opening through `open_db` fixes the catalogue first.
+    """
+    mod, cfg, song = vault
+    raw = sqlite3.connect(cfg.db_path)
+    raw.execute("ALTER TABLE archive DROP COLUMN audio_hash_is_arrival")
+    raw.commit()
+    raw.close()
+
+    assert mod.main() == 0, "the first downmix aborted on a catalogue without the column"
+    row = _row(cfg)
+    assert row["channels"] == 2 and row["audio_hash_is_arrival"] == 1
+
+
+def test_a_check_run_does_not_migrate_the_catalogue(vault, monkeypatch):
+    """A dry run must write nothing: --check opens the catalogue read-only."""
+    mod, cfg, song = vault
+    raw = sqlite3.connect(cfg.db_path)
+    raw.execute("ALTER TABLE archive DROP COLUMN audio_hash_is_arrival")
+    raw.commit()
+    raw.close()
+
+    monkeypatch.setattr(sys, "argv", ["prog", "--check", "--downmix"])
+    assert mod.main() == 0
+
+    raw = sqlite3.connect(cfg.db_path)
+    cols = {r[1] for r in raw.execute("PRAGMA table_info(archive)")}
+    raw.close()
+    assert "audio_hash_is_arrival" not in cols, "a --check run migrated the live catalogue"
