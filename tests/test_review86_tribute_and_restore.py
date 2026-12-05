@@ -92,6 +92,34 @@ def test_an_arrival_is_still_checked(ctx):
     assert not arrival.exists(), "an arrival matching a pattern must still go to review"
 
 
+def test_an_unstamped_row_whose_bytes_are_in_the_archive_is_not_an_arrival(ctx):
+    """M12 (audit 2026-12-01): the stamp is not the fact. `finalized_at` is
+    cleared by other writers, so an unstamped row whose file sits in
+    ALAC-Archival is a filed master -- moving it out lets the 30-day hold
+    delete the only copy."""
+    master = _row(
+        ctx, ctx.config.alac_archive / "Dean Martin" / "Sleep Warm" / "song.m4a", filed=False
+    )
+
+    TributeQuarantineStage().run(ctx)
+
+    assert master.is_file(), "the stage moved a master out of the ARCHIVE"
+    status = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(master),)
+    ).fetchone()[0]
+    assert status == "CATALOGUED"
+
+
+def test_the_plan_leaves_that_row_alone_too(ctx):
+    master = _row(
+        ctx, ctx.config.alac_archive / "Dean Martin" / "Sleep Warm" / "song.m4a", filed=False
+    )
+
+    actions, _ = TributeQuarantineStage.plan_actions(ctx.conn, ctx.config)
+
+    assert all(a["source"] != str(master) for a in actions), "musaeus plan would move a master"
+
+
 def test_relax_needs_a_word_ending():
     assert is_junk("Miles Davis", "Oleo", "Relaxin' with the Miles Davis Quintet") == (False, "")
     assert is_junk("Sleepy Sounds Co", "Waves", "Relaxing Piano")[0]
