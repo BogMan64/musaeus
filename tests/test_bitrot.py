@@ -115,6 +115,50 @@ class TestRebaseline:
         ).fetchone()
         assert row["sha256"] == file_hash(path)
 
+    def test_missing_baselines_only_the_files_without_a_row(self, ctx):
+        """--missing leaves an existing baseline alone (Grey, 2026-12-04).
+
+        The 19 cat masters with no baseline row needed one; a full rebaseline
+        would also rewrite every other SHA-256 and absorb any rot since the
+        last pass. The changed file here proves the old row is untouched.
+        """
+        old = _archive_file(ctx, "Artist/Album/old.m4a", b"ORIGINAL")
+        _baseline(ctx, old)
+        old.write_bytes(b"CHANGED SINCE THE BASELINE")
+        new = _archive_file(ctx, "Artist/Album/new.m4a", b"NEVER BASELINED")
+        ctx.set("bitrot_rebaseline", True)
+        ctx.set("bitrot_missing", True)
+
+        result = BitRotStage().run(ctx)
+
+        assert result.success is True
+        assert result.files_changed == 1
+        assert ctx.conn.execute(
+            "SELECT sha256 FROM archive_tier_hashes WHERE path = ?", (str(old),)
+        ).fetchone()["sha256"] != file_hash(old), "an existing baseline was overwritten"
+        assert ctx.conn.execute(
+            "SELECT sha256 FROM archive_tier_hashes WHERE path = ?", (str(new),)
+        ).fetchone()["sha256"] == file_hash(new)
+        assert ctx.conn.execute("SELECT COUNT(*) FROM archive_tier_hashes").fetchone()[0] == 2
+
+    def test_missing_does_not_forget_a_lost_path(self, ctx):
+        """A --missing pass is partial: it must never run the gone-path cleanup."""
+        gone = _archive_file(ctx, "Artist/Album/gone.m4a", b"LOST")
+        _baseline(ctx, gone)
+        gone.unlink()
+        _archive_file(ctx, "Artist/Album/new.m4a", b"NEW")
+        ctx.set("bitrot_rebaseline", True)
+        ctx.set("bitrot_missing", True)
+
+        BitRotStage().run(ctx)
+
+        assert (
+            ctx.conn.execute(
+                "SELECT COUNT(*) FROM archive_tier_hashes WHERE path = ?", (str(gone),)
+            ).fetchone()[0]
+            == 1
+        )
+
     def test_rebaseline_forgets_a_path_whose_file_moved(self, ctx):
         # 2026-10-19: refiles left 5,476 old paths in the baseline, each
         # reported "missing from disk" by every verify after.
