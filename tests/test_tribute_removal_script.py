@@ -204,8 +204,11 @@ def test_a_transaction_ending_error_still_moves_the_file_back(script, monkeypatc
     The rollback in the handler must not raise and skip the move-back
     (CodeRabbit, review of #364).
     """
-    master = _alac(script.cfg.alac_archive / "Garth Brooks" / "Friends in Low Places.m4a", 440)
-    master_hash = audio_hash(master, strict=True)
+    master = script.cfg.alac_archive / "Garth Brooks" / "Friends in Low Places.m4a"
+    master.parent.mkdir(parents=True)
+    master.write_bytes(b"PLACEHOLDER")
+    master_hash = "a" * 64
+    monkeypatch.setattr(script, "audio_hash", lambda path, strict=True: master_hash)
     _row(script, master, recorded=master_hash)
 
     conn = _connect(script)
