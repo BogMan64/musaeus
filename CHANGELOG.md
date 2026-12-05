@@ -86,7 +86,9 @@ removes them in reviewed batches. Full detail in the sections below.
   normal content cannot decode, because CorruptStage moves each file there
   for exactly that reason. The identity check added in #358 now exempts that
   folder's undecodable files: nothing is denied on that path, and the folder
-  can empty again. A file there that DOES decode, to an audio its row does
+  can empty again. Only a decoder that RAN and refused the file is excused; a
+  timeout, a missing ffmpeg or an I/O error keeps the file for a later run
+  (CodeRabbit, #360). A file there that DOES decode, to an audio its row does
   not record, is still refused as a replacement (Grey, 2026-12-04).
 - A row's `audio_hash` could not be told from a fact about its file.
   Canonicalize keeps the arrival hash over a downmix or a lossy transcode on

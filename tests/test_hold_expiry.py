@@ -27,7 +27,7 @@ from musaeus.db import (
     open_hash_index,
     upsert_archive,
 )
-from musaeus.hasher import audio_hash
+from musaeus.hasher import HasherError, HasherTimeout, audio_hash
 from musaeus.stages import hold_expiry
 from musaeus.stages.hold_expiry import HOLD_DAYS, HoldExpiryStage
 
@@ -564,3 +564,33 @@ def test_a_corrupt_folder_file_that_decodes_to_another_recording_stays(ctx, past
     assert song.exists() and _row(ctx, song), "a replacement was deleted"
     assert result.files_skipped == 1 and result.files_changed == 0
     assert any("different recording" in n for n in result.notes), result.notes
+
+
+@pytest.mark.parametrize(
+    ("failure", "why"),
+    [
+        (HasherTimeout("audio decode timed out (>600s)"), "a timeout"),
+        (HasherError("ffmpeg not found — cannot compute audio hash"), "ffmpeg is missing"),
+    ],
+    ids=["timeout", "missing-ffmpeg"],
+)
+def test_a_check_that_did_not_finish_is_not_a_decode_verdict(
+    ctx, past_the_hold, monkeypatch, failure, why
+):
+    """CodeRabbit, #360: only a decoder that ran and refused the file counts.
+
+    A timeout, a missing ffmpeg or an I/O error says nothing about the file.
+    Deleting on one would delete a healthy file that the next run could
+    check, and the identity check cannot try again once the file is gone.
+    """
+    song = _held(ctx, ctx.config.quarantine / "corrupted", "song.flac", "QUARANTINED", "h1")
+
+    def failed(path, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(hold_expiry, "audio_hash", failed)
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists() and _row(ctx, song), f"deleted on {why}"
+    assert result.files_skipped == 1 and result.files_changed == 0
+    assert any("did not finish" in n for n in result.notes), result.notes

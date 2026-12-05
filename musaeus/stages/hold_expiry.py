@@ -20,8 +20,10 @@ restore scripts stay: they are small, and they are the record of what went.
 QUARANTINE/corrupted is the one folder whose normal content cannot decode:
 CorruptStage moved each file there because its decode failed. Such a file
 still expires. Nothing is denied on that path, and refusing it stranded the
-folder for ever (review of #358). A file there that DOES decode, to an audio
-its row does not record, is a replacement and is refused.
+folder for ever (review of #358). Only a decoder that RAN and refused the
+file counts: a timeout or a machine failure keeps it for a later run
+(CodeRabbit, #360). A file there that DOES decode, to an audio its row does
+not record, is a replacement and is refused.
 
 What it refuses, however old
 ----------------------------
@@ -42,7 +44,7 @@ from pathlib import Path
 from ..config import AUDIO_EXTENSIONS
 from ..context import RunContext, StageResult
 from ..db import deny_hash, ensure_deny_list, open_hash_index
-from ..hasher import audio_hash
+from ..hasher import HasherTimeout, audio_hash
 from .base import BaseStage
 from .organize import _remove_emptied_dirs
 from .tribute_quarantine import _kept_songs, _song_key
@@ -55,9 +57,14 @@ KEEP_FILENAME = "hold_keep.txt"
 
 _HELD_STATUSES = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
 
-#: `_identity_problem`'s answer for a file nothing could decode. A constant so
-#: the caller can tell "cannot be checked" from "is another recording".
+#: `_identity_problem`'s answers. Constants so the caller can tell "the
+#: decoder refused this file" from "the check never finished" and from "this is
+#: another recording". Only the first may be excused in QUARANTINE/corrupted.
 _UNDECODABLE = "the file could not be decoded, so nothing proves it is the held recording"
+_UNCHECKED = (
+    "the file check did not finish (a timeout or a machine failure), so "
+    "nothing proves it is the held recording"
+)
 
 
 def _kept_files(meta_dir: Path) -> set[str]:
@@ -173,13 +180,23 @@ def _identity_problem(row) -> str:
     too -- nothing is deleted on a hash nobody could check -- except in
     QUARANTINE/corrupted, whose files are there for exactly that reason. The
     caller decides that, because it knows which folder the file came from.
+
+    A timeout, a missing ffmpeg or an I/O error is `_UNCHECKED`, never
+    `_UNDECODABLE`: the check did not finish, so it says nothing about the
+    file, and the caller keeps it for a later run (CodeRabbit, #360).
     """
     path = Path(row["file_path"])
     if not path.is_file():
         return "the file is not there"
     try:
         current = audio_hash(path, strict=True)
-    except Exception:  # noqa: BLE001 -- undecodable proves nothing
+    except HasherTimeout:
+        return _UNCHECKED
+    except Exception as exc:  # noqa: BLE001 -- a failed check is not a verdict
+        from .sentinel import _is_environmental
+
+        if _is_environmental(str(exc)):
+            return _UNCHECKED
         return _UNDECODABLE
     if current != row["audio_hash"]:
         return "the file at that path is now a different recording"
@@ -216,10 +233,11 @@ class HoldExpiryStage(BaseStage):
     ) -> str:
         """Why this held file must stay, or "" when it may go.
 
-        `damaged` is QUARANTINE/corrupted. An undecodable file is that
-        folder's normal content -- CorruptStage moved it there because its
-        decode failed -- so it expires; a file there that decodes to an audio
-        the row does not record is a replacement and is still refused.
+        `damaged` is QUARANTINE/corrupted. A file a decoder RAN and refused
+        is that folder's normal content -- CorruptStage moved it there
+        because its decode failed -- so it expires. A check that did not
+        finish (`_UNCHECKED`) and a file that decodes to an audio the row
+        does not record are both still refused.
         """
         if row is None or row["status"] not in _HELD_STATUSES:
             return "no held record points at it"
