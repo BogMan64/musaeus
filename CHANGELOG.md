@@ -94,7 +94,12 @@ removes them in reviewed batches. Full detail in the sections below.
   the library already holds (M17). Both are checked per row now; a row that
   fails either stays in the hold. A failed `UPDATE` after the move moved the
   file back instead of stranding it at the new path with no row (M19), and the
-  run exits non-zero when a row failed.
+  run exits non-zero when a row failed. The move-back runs even when the
+  connection itself cannot be rolled back, and the run then stops rather than
+  let a later commit keep the failed write. An executing run opens the
+  catalogue with `open_db`, so the keeper check always has its column; a dry
+  run still never migrates, and says per row when an unmigrated catalogue
+  cannot answer the keeper question (CodeRabbit, #365).
 - `tribute-quarantine` treated a cleared `finalized_at` as "arrival" and never
   looked at where the file was. An unstamped row whose bytes sit in
   `ALAC-Archival` is a filed master that another writer cleared, so the stage
