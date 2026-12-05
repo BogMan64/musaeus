@@ -22,6 +22,11 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Added
 
+- `musaeus bitrot --rebaseline --missing` records a baseline only for files
+  that have none, leaving every existing SHA-256 untouched. A full
+  `--rebaseline` rewrites them all, which would absorb any rot since the last
+  pass -- on 2026-12-04, 19 catalogued masters had no baseline row at all
+  (Grey's yes that day).
 - `--only-file PATH` on `normalize`, `tagger` and `organize`: a run limited
   to the rows a list names, one archive id or one path per line. Grey's
   batch rule (10, then 50, then 100, stopping on anything to repair) needed a

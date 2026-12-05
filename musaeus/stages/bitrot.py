@@ -186,6 +186,9 @@ class BitRotStage(BaseStage):
     from the archive's current state instead of verifying against it.
     Use ctx.set("bitrot_limit", N) to cap how many files a single run
     processes (full-archive hashing is I/O heavy).
+    Use ctx.set("bitrot_missing", True) with a rebaseline to record only
+    files that have no baseline row, leaving every existing row untouched
+    (a full rebaseline would absorb any rot since the last one).
     """
 
     NAME = "bitrot"
@@ -304,7 +307,16 @@ class BitRotStage(BaseStage):
 
     def _rebaseline(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
-        files = _scan_archive_files(ctx.config.alac_archive)
+        scanned = _scan_archive_files(ctx.config.alac_archive)
+        files = scanned
+
+        missing = ctx.get("bitrot_missing", False)
+        if missing:
+            # Only paths with no row: a full rebaseline would also rewrite
+            # every existing SHA-256, absorbing any rot since the last one
+            # (2026-12-04: the 19 cat masters no baseline row covered).
+            have = {p for (p,) in ctx.conn.execute("SELECT path FROM archive_tier_hashes")}
+            files = [p for p in files if str(p) not in have]
 
         limit = ctx.get("bitrot_limit", 0)
         if limit:
@@ -313,7 +325,10 @@ class BitRotStage(BaseStage):
         result.notes.append(f"files to baseline: {len(files)}")
         unhashable: list[str] = []
         if not files:
-            result.notes.append("nothing to do — ALAC_Archive is empty or missing")
+            if missing and scanned:
+                result.notes.append("nothing to do — every audio file already has a baseline")
+            else:
+                result.notes.append("nothing to do — ALAC_Archive is empty or missing")
             ctx.record_stage(result)
             return result
 
@@ -368,7 +383,7 @@ class BitRotStage(BaseStage):
 
         ctx.conn.commit()
         result.notes.append(f"baselined: {result.files_changed}")
-        if not limit and not result.files_errored:
+        if not limit and not missing and not result.files_errored:
             # A file that could not be hashed has no new row: an old path
             # pointing at it must not go either (Codex review of #214, round 4).
             self._drop_gone(ctx, result, {str(p) for p in files})
