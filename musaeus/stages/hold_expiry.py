@@ -17,6 +17,14 @@ Audio older than HOLD_DAYS in REVIEW/DUPES_MOVED, REVIEW/TRIBUTE_REMOVED,
 QUARANTINE/denied and QUARANTINE/corrupted, with its row. Manifests and
 restore scripts stay: they are small, and they are the record of what went.
 
+QUARANTINE/corrupted is the one folder whose normal content cannot decode:
+CorruptStage moved each file there because its decode failed. Such a file
+still expires. Nothing is denied on that path, and refusing it stranded the
+folder for ever (review of #358). Only a decoder that RAN and refused the
+file counts: a timeout or a machine failure keeps it for a later run
+(CodeRabbit, #360). A file there that DOES decode, to an audio its row does
+not record, is a replacement and is refused.
+
 What it refuses, however old
 ----------------------------
 A file no held row points at: nothing says what it is. A dupe loser whose
@@ -36,7 +44,7 @@ from pathlib import Path
 from ..config import AUDIO_EXTENSIONS
 from ..context import RunContext, StageResult
 from ..db import deny_hash, ensure_deny_list, open_hash_index
-from ..hasher import audio_hash
+from ..hasher import HasherTimeout, audio_hash
 from .base import BaseStage
 from .organize import _remove_emptied_dirs
 from .tribute_quarantine import _kept_songs, _song_key
@@ -48,6 +56,15 @@ HOLD_DAYS = 30
 KEEP_FILENAME = "hold_keep.txt"
 
 _HELD_STATUSES = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
+
+#: `_identity_problem`'s answers. Constants so the caller can tell "the
+#: decoder refused this file" from "the check never finished" and from "this is
+#: another recording". Only the first may be excused in QUARANTINE/corrupted.
+_UNDECODABLE = "the file could not be decoded, so nothing proves it is the held recording"
+_UNCHECKED = (
+    "the file check did not finish (a timeout or a machine failure), so "
+    "nothing proves it is the held recording"
+)
 
 
 def _kept_files(meta_dir: Path) -> set[str]:
@@ -113,6 +130,10 @@ def keeper_in_library(conn, held_hash: str | None) -> bool:
                 return True
         except Exception:  # noqa: BLE001 -- undecodable: not proof of a keeper
             continue
+    # A keeper whose row is marked `audio_hash_is_arrival` -- downmixed or
+    # transcoded in place -- is deliberately not counted: its file no longer
+    # holds the arrival audio, so the held copy is that audio's last copy and
+    # stays (Grey, 2026-12-04).
     return False
 
 
@@ -156,15 +177,27 @@ def _identity_problem(row) -> str:
     """Why the file at this row's path is not the recording the row records.
 
     "" when it is. Grey, 2026-12-04: a file that cannot be decoded is refused
-    too -- nothing is deleted on a hash nobody could check.
+    too -- nothing is deleted on a hash nobody could check -- except in
+    QUARANTINE/corrupted, whose files are there for exactly that reason. The
+    caller decides that, because it knows which folder the file came from.
+
+    A timeout, a missing ffmpeg or an I/O error is `_UNCHECKED`, never
+    `_UNDECODABLE`: the check did not finish, so it says nothing about the
+    file, and the caller keeps it for a later run (CodeRabbit, #360).
     """
     path = Path(row["file_path"])
     if not path.is_file():
         return "the file is not there"
     try:
         current = audio_hash(path, strict=True)
-    except Exception:  # noqa: BLE001 -- undecodable proves nothing
-        return "the file could not be decoded, so nothing proves it is the held recording"
+    except HasherTimeout:
+        return _UNCHECKED
+    except Exception as exc:  # noqa: BLE001 -- a failed check is not a verdict
+        from .sentinel import _is_environmental
+
+        if _is_environmental(str(exc)):
+            return _UNCHECKED
+        return _UNDECODABLE
     if current != row["audio_hash"]:
         return "the file at that path is now a different recording"
     return ""
@@ -195,12 +228,23 @@ class HoldExpiryStage(BaseStage):
             return [f"{len(alive)} file(s) logged as deleted are on disk: {', '.join(alive[:3])}"]
         return []
 
-    def _refusal(self, ctx: RunContext, row, kept: set[tuple[str, str]]) -> str:
-        """Why this held file must stay, or "" when it may go."""
+    def _refusal(
+        self, ctx: RunContext, row, kept: set[tuple[str, str]], *, damaged: bool = False
+    ) -> str:
+        """Why this held file must stay, or "" when it may go.
+
+        `damaged` is QUARANTINE/corrupted. A file a decoder RAN and refused
+        is that folder's normal content -- CorruptStage moved it there
+        because its decode failed -- so it expires. A check that did not
+        finish (`_UNCHECKED`) and a file that decodes to an audio the row
+        does not record are both still refused.
+        """
         if row is None or row["status"] not in _HELD_STATUSES:
             return "no held record points at it"
         problem = _identity_problem(row)
         if problem:
+            if damaged and problem == _UNDECODABLE:
+                return ""
             return problem
         if row["status"] == "DUPE_REVIEW" and not keeper_in_library(ctx.conn, row["audio_hash"]):
             return "the copy kept over it has left the library"
@@ -279,7 +323,7 @@ class HoldExpiryStage(BaseStage):
                 why = (
                     f"it is on {KEEP_FILENAME}"
                     if path.name in kept_files
-                    else self._refusal(ctx, row, kept)
+                    else self._refusal(ctx, row, kept, damaged=root == corrupted)
                 )
                 if why:
                     result.files_skipped += 1
@@ -323,7 +367,6 @@ class HoldExpiryStage(BaseStage):
                     result.files_errored += 1
                     result.errors.append(f"kept past the hold: {path.name} -- {deferred}")
                     continue
-                _remove_emptied_dirs(path.parent, root)
                 _remove_emptied_dirs(path.parent, root)
                 logger.info("[hold-expiry] deleted %s", path)
                 result.notes.append(f"deleted {path.name}")

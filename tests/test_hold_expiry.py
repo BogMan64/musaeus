@@ -27,7 +27,7 @@ from musaeus.db import (
     open_hash_index,
     upsert_archive,
 )
-from musaeus.hasher import audio_hash
+from musaeus.hasher import HasherError, HasherTimeout, audio_hash
 from musaeus.stages import hold_expiry
 from musaeus.stages.hold_expiry import HOLD_DAYS, HoldExpiryStage
 
@@ -518,3 +518,79 @@ def test_the_preview_defers_when_a_candidate_cannot_be_decoded(ctx, past_the_hol
     assert result.files_skipped == 1
     assert any(n.startswith("[DRY] would keep") for n in result.notes), result.notes
     assert not any("would delete" in n for n in result.notes), result.notes
+
+
+def test_an_undecodable_file_in_corrupted_expires(ctx, past_the_hold):
+    """Review of #358: the corrupt folder's own content must still expire.
+
+    CorruptStage moves a file to QUARANTINE/corrupted because its decode
+    failed, so an undecodable file is that folder's normal content. Refusing
+    every one of them stranded the folder for ever. Nothing is denied on the
+    path (deny=False), so the delete takes nothing from a survivor.
+    """
+    path = ctx.config.quarantine / "corrupted" / "2026-11-05" / "bad.flac"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"this is not audio at all")
+    upsert_archive(
+        ctx.conn,
+        {"file_path": str(path), "status": "QUARANTINED", "audio_hash": "a" * 64},
+    )
+    ctx.conn.commit()
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert not path.exists(), "an undecodable corrupt file was kept for ever"
+    assert _row(ctx, path) is None
+    assert result.files_changed == 1 and result.files_skipped == 0
+    assert result.success, result.errors
+    assert HoldExpiryStage().verify_effect(ctx, result) == []
+
+
+def test_a_corrupt_folder_file_that_decodes_to_another_recording_stays(ctx, past_the_hold):
+    """The exception is the damaged file itself, not a replacement.
+
+    A file that decodes, at a row whose hash is another recording, is not the
+    damage the row records. Deleting it would delete someone's master.
+    """
+    song = _held(ctx, ctx.config.quarantine / "corrupted", "song.flac", "QUARANTINED", "h1")
+    ctx.conn.execute(
+        "UPDATE archive SET audio_hash = ? WHERE file_path = ?",
+        (_tone_name_hash("h2"), str(song)),
+    )
+    ctx.conn.commit()
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists() and _row(ctx, song), "a replacement was deleted"
+    assert result.files_skipped == 1 and result.files_changed == 0
+    assert any("different recording" in n for n in result.notes), result.notes
+
+
+@pytest.mark.parametrize(
+    ("failure", "why"),
+    [
+        (HasherTimeout("audio decode timed out (>600s)"), "a timeout"),
+        (HasherError("ffmpeg not found — cannot compute audio hash"), "ffmpeg is missing"),
+    ],
+    ids=["timeout", "missing-ffmpeg"],
+)
+def test_a_check_that_did_not_finish_is_not_a_decode_verdict(
+    ctx, past_the_hold, monkeypatch, failure, why
+):
+    """CodeRabbit, #360: only a decoder that ran and refused the file counts.
+
+    A timeout, a missing ffmpeg or an I/O error says nothing about the file.
+    Deleting on one would delete a healthy file that the next run could
+    check, and the identity check cannot try again once the file is gone.
+    """
+    song = _held(ctx, ctx.config.quarantine / "corrupted", "song.flac", "QUARANTINED", "h1")
+
+    def failed(path, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(hold_expiry, "audio_hash", failed)
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists() and _row(ctx, song), f"deleted on {why}"
+    assert result.files_skipped == 1 and result.files_changed == 0
+    assert any("did not finish" in n for n in result.notes), result.notes
