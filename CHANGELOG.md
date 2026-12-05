@@ -81,6 +81,13 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- `scripts/musaeus_purge_multichannel.py --downmix` wrote
+  `audio_hash_is_arrival` but opened the catalogue with a raw
+  `sqlite3.connect`, which never runs the migration that adds the column.
+  A catalogue written by an older build (the live one, until something
+  opens it through `open_db`) made the first downmix raise "no such
+  column" and abort the run; the script's rollback put the original file
+  back, so nothing was lost. It opens through `open_db` now.
 - A file that could not be decoded was kept past the 30-day hold for ever,
   including every file in `QUARANTINE/corrupted` -- the one folder whose
   normal content cannot decode, because CorruptStage moves each file there

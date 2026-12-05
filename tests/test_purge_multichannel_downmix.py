@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -537,3 +538,64 @@ def test_the_delete_mode_refuses_todays_wanted_list(vault, monkeypatch):
         cfg.tunemymusic_csv_path.read_text(encoding="utf-8")
         == "Title,Artist,Album\nShotgun,Jr. Walker,Shotgun\n"
     )
+
+
+def test_a_catalogue_that_predates_the_mark_column_still_downmixes(vault):
+    """Review of #359: the script wrote a column it never created.
+
+    A catalogue written by an older build has no `audio_hash_is_arrival`
+    until something opens it through `open_db`, which runs the migrations.
+    The script used a raw `sqlite3.connect`, so the first UPDATE raised
+    "no such column" and the whole run aborted (the file itself was rolled
+    back). Opening through `open_db` fixes the catalogue first.
+    """
+    mod, cfg, song = vault
+    raw = sqlite3.connect(cfg.db_path)
+    raw.execute("ALTER TABLE archive DROP COLUMN audio_hash_is_arrival")
+    raw.commit()
+    raw.close()
+
+    assert mod.main() == 0, "the first downmix aborted on a catalogue without the column"
+    row = _row(cfg)
+    assert row["channels"] == 2 and row["audio_hash_is_arrival"] == 1
+
+
+def test_a_check_run_does_not_migrate_the_catalogue(vault, monkeypatch):
+    """A dry run must write nothing: --check opens the catalogue read-only."""
+    mod, cfg, song = vault
+    raw = sqlite3.connect(cfg.db_path)
+    raw.execute("ALTER TABLE archive DROP COLUMN audio_hash_is_arrival")
+    raw.commit()
+    raw.close()
+
+    monkeypatch.setattr(sys, "argv", ["prog", "--check", "--downmix"])
+    assert mod.main() == 0
+
+    raw = sqlite3.connect(cfg.db_path)
+    cols = {r[1] for r in raw.execute("PRAGMA table_info(archive)")}
+    raw.close()
+    assert "audio_hash_is_arrival" not in cols, "a --check run migrated the live catalogue"
+
+
+def test_a_check_run_reads_a_database_path_needing_uri_escaping(tmp_path, monkeypatch):
+    """A "file:" URI reinterprets "#", "?" and "%" (sqlite.org/uri.html).
+
+    A vault path holding one is not rare -- "AC/DC #1" or "100% Hits" -- and
+    the raw f"file:{path}?mode=ro" lost the filename at the "#" (or the mode
+    at the "?"), so a dry run could not open the catalogue at all
+    (CodeRabbit, review of #361).
+    """
+    root = tmp_path / "vault#1 and 100% music"
+    cfg = MusicConfig(
+        vault_root=root, inbox=root / "INBOX", staging=root / "STAGING",
+        quarantine=root / "QUARANTINE", runs_root=root / "RUNS",
+        meta_dir=root / "MetaData", alac_library=root / "ALAC-Library",
+        db_path=root / "musaeus.db",
+    )  # fmt: skip
+    cfg.ensure_dirs()
+    open_db(cfg.db_path).close()
+
+    mod = _load()
+    monkeypatch.setattr(mod, "get_config", lambda: cfg)
+    monkeypatch.setattr(sys, "argv", ["prog", "--check", "--downmix"])
+    assert mod.main() == 0
