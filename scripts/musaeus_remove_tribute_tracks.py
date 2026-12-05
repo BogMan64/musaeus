@@ -117,6 +117,20 @@ def target_path(tribute_act: str, album: str, title: str, source: Path) -> Path:
     return unique_path(dest_dir / filename)
 
 
+def _rollback_savepoint(conn: sqlite3.Connection, name: str) -> None:
+    """Undo a savepoint, or tolerate one a transaction-ending error removed.
+
+    A disk-full or I/O error, and `RAISE(ROLLBACK)`, abandon the whole
+    transaction and with it the savepoint; the file still has to be put back
+    (CodeRabbit, review of #364).
+    """
+    try:
+        conn.execute(f"ROLLBACK TO {name}")
+        conn.execute(f"RELEASE {name}")
+    except sqlite3.Error:
+        conn.rollback()
+
+
 def refusal(row: sqlite3.Row, source: Path, *, include_held: bool) -> str | None:
     """Why this row must not be moved, or None when it may be.
 
@@ -216,8 +230,7 @@ def main() -> int:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(source), str(dest))
             except OSError as exc:
-                conn.execute("ROLLBACK TO tribute_move")
-                conn.execute("RELEASE tribute_move")
+                _rollback_savepoint(conn, "tribute_move")
                 errors.append(f"id={rowid}: move failed: {exc}")
                 print(f"           [ERROR] move failed: {exc}")
                 continue
@@ -254,8 +267,7 @@ def main() -> int:
                 conn.execute("RELEASE tribute_move")
                 conn.commit()
             except sqlite3.Error as exc:
-                conn.execute("ROLLBACK TO tribute_move")
-                conn.execute("RELEASE tribute_move")
+                _rollback_savepoint(conn, "tribute_move")
                 print(
                     f"           [ERROR] DB write failed: {exc} -- moving the file back",
                     file=sys.stderr,

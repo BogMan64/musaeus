@@ -198,6 +198,35 @@ def test_a_failed_catalogue_write_puts_the_file_back(script, monkeypatch):
     assert not any(script.cfg.tribute_review_dir.rglob("*.m4a"))
 
 
+def test_a_transaction_ending_error_still_moves_the_file_back(script, monkeypatch):
+    """RAISE(ROLLBACK) discards the savepoint with the transaction.
+
+    The rollback in the handler must not raise and skip the move-back
+    (CodeRabbit, review of #364).
+    """
+    master = _alac(script.cfg.alac_archive / "Garth Brooks" / "Friends in Low Places.m4a", 440)
+    master_hash = audio_hash(master, strict=True)
+    _row(script, master, recorded=master_hash)
+
+    conn = _connect(script)
+    conn.execute(
+        "CREATE TRIGGER fail_update BEFORE UPDATE ON archive "
+        "BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END"
+    )
+    conn.commit()
+    conn.close()
+
+    assert _run(script, monkeypatch, "--execute") == 1
+
+    assert master.is_file(), "the master was stranded when the savepoint vanished"
+    conn = _connect(script)
+    row = conn.execute("SELECT status, file_path FROM archive").fetchone()
+    assert row["status"] == "CATALOGUED"
+    assert row["file_path"] == str(master)
+    assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+    conn.close()
+
+
 # ── M38: every path-keyed table follows the move ────────────────────────────
 
 
