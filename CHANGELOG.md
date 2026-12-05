@@ -86,6 +86,20 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- `scripts/musaeus_relink_recovered_dupes.py` moved a held file and marked it
+  `CATALOGUED` without re-hashing it, so a truncated copy, a different take or
+  rot could be filed under a recording it is not (audit 2026-12-01, M18). It
+  also never asked `keeper_in_library()` whether the copy the row was kept
+  against still exists, and so could create a second `CATALOGUED` copy of audio
+  the library already holds (M17). Both are checked per row now; a row that
+  fails either stays in the hold. A failed `UPDATE` after the move moved the
+  file back instead of stranding it at the new path with no row (M19), and the
+  run exits non-zero when a row failed. The move-back runs even when the
+  connection itself cannot be rolled back, and the run then stops rather than
+  let a later commit keep the failed write. An executing run opens the
+  catalogue with `open_db`, so the keeper check always has its column; a dry
+  run still never migrates, and says per row when an unmigrated catalogue
+  cannot answer the keeper question (CodeRabbit, #365).
 - `tribute-quarantine` treated a cleared `finalized_at` as "arrival" and never
   looked at where the file was. An unstamped row whose bytes sit in
   `ALAC-Archival` is a filed master that another writer cleared, so the stage

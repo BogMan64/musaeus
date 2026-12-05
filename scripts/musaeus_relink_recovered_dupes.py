@@ -59,6 +59,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import get_config  # noqa: E402  (the vault comes from settings.env)
+from musaeus.db import open_db  # noqa: E402
+from musaeus.hasher import HasherError, audio_hash  # noqa: E402
+from musaeus.stages.hold_expiry import keeper_in_library  # noqa: E402
 from musaeus.stages.organize import (  # noqa: E402
     build_track_filename,
     sanitize_path_component,
@@ -69,6 +72,27 @@ VAULT_ROOT = get_config().vault_root
 DB_PATH = get_config().db_path
 HASH_INDEX_PATH = VAULT_ROOT / "ALAC-Library" / "_history" / "hash_index.db"
 ALAC_LIBRARY = VAULT_ROOT / "ALAC-Library"
+
+
+def _rollback_savepoint(conn: sqlite3.Connection, name: str) -> str | None:
+    """Undo a savepoint, or tolerate one a transaction-ending error removed.
+
+    A disk-full or I/O error, and `RAISE(ROLLBACK)`, abandon the whole
+    transaction and with it the savepoint; the file still has to be put back.
+    Returns a problem when the connection could not be rolled back at all,
+    so the caller restores the file and stops before anything commits it.
+    """
+    try:
+        conn.execute(f"ROLLBACK TO {name}")
+        conn.execute(f"RELEASE {name}")
+        return None
+    except sqlite3.Error:
+        pass
+    try:
+        conn.rollback()
+        return None
+    except sqlite3.Error as exc:
+        return f"the catalogue could not be rolled back after the failed write: {exc}"
 
 
 def _batch_date() -> str:
@@ -95,14 +119,22 @@ def _target_path(row: dict, source: Path, batch_date: str) -> Path:
     album = row.get("album") or "Unsorted"
     title = row.get("title") or "Unknown Title"
     filename = build_track_filename(artist, title, source.suffix)
-    target_dir = ALAC_LIBRARY / batch_date / sanitize_path_component(artist) / sanitize_path_component(album)
+    target_dir = (
+        ALAC_LIBRARY / batch_date / sanitize_path_component(artist) / sanitize_path_component(album)
+    )
     return unique_path(target_dir / filename)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Relink recovered DUPE_REVIEW rows back into ALAC-Library")
-    parser.add_argument("--limit", type=int, default=None, help="Only process the first N matching rows")
-    parser.add_argument("--execute", action="store_true", help="Actually move files + update DB (default: dry run)")
+    parser = argparse.ArgumentParser(
+        description="Relink recovered DUPE_REVIEW rows back into ALAC-Library"
+    )
+    parser.add_argument(
+        "--limit", type=int, default=None, help="Only process the first N matching rows"
+    )
+    parser.add_argument(
+        "--execute", action="store_true", help="Actually move files + update DB (default: dry run)"
+    )
     args = parser.parse_args()
 
     if args.execute:
@@ -113,8 +145,17 @@ def main() -> int:
 
         hold_for_process(exclusive=True, what="scripts/musaeus_relink_recovered_dupes.py")
 
-    conn = sqlite3.connect(DB_PATH)
+    # open_db is the only opener that applies the live column migrations, and
+    # the keeper check below reads duplicates.audio_hash. A dry run must not
+    # write the schema, and open_db migrates on open (CodeRabbit, #365).
+    conn = open_db(Path(DB_PATH)) if args.execute else sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
+    # A catalogue no migration-aware command has opened yet has no
+    # duplicates.audio_hash, so the keeper cannot be asked. The dry run says
+    # so per row instead of crashing halfway (CodeRabbit, #365).
+    keeper_checkable = any(
+        r[1] == "audio_hash" for r in conn.execute("PRAGMA table_info(duplicates)")
+    )
 
     rows = _recovered_rows(conn)
     if args.limit:
@@ -126,6 +167,7 @@ def main() -> int:
 
     moved = 0
     skipped = 0
+    failed = 0
     for row in rows:
         source = Path(row["file_path"])
 
@@ -148,6 +190,38 @@ def main() -> int:
             skipped += 1
             continue
 
+        # The row is only proof of what the file was when it was hashed. A
+        # truncated copy, a different take or rot in the hold would be filed
+        # and catalogued as a recording it is not (audit 2026-12-01, M18).
+        try:
+            actual = audio_hash(source, strict=True)
+        except HasherError as exc:
+            print(f"  SKIP  {source.name}: cannot hash ({exc})")
+            skipped += 1
+            continue
+        if actual != row["audio_hash"]:
+            print(
+                f"  SKIP  {source.name}: audio_hash mismatch "
+                f"(row {row['audio_hash']}, file {actual})"
+            )
+            skipped += 1
+            continue
+
+        # The duplicate decision itself, re-checked live: if the copy this row
+        # was kept against is still catalogued on disk, this is a real
+        # duplicate and must stay in the hold (hold_expiry's own rule, M17).
+        if not keeper_checkable:
+            print(
+                f"  SKIP  {source.name}: the catalogue has no duplicates.audio_hash "
+                "column, so the keeper cannot be checked"
+            )
+            skipped += 1
+            continue
+        if keeper_in_library(conn, row["audio_hash"]):
+            print(f"  SKIP  {source.name}: the copy kept over it is still in the library")
+            skipped += 1
+            continue
+
         print(f"  [{row.get('artist')} — {row.get('title')}]")
         print(f"    from: {source}")
         print(f"    to:   {target}")
@@ -165,26 +239,56 @@ def main() -> int:
             skipped += 1
             continue
 
-        conn.execute(
-            "UPDATE archive SET status = 'CATALOGUED', file_path = ? WHERE file_path = ?",
-            (str(target), str(source)),
-        )
-        conn.execute(
-            "INSERT INTO events (run_id, event_type, file_path, old_value, new_value, stage, note) "
-            "VALUES (?, 'RELINK_RECOVERED', ?, ?, ?, 'relink-recovered-dupes', ?)",
-            (
-                f"relink_{datetime.now(tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
-                str(target),
-                str(source),
-                str(target),
-                f"audio_hash={row['audio_hash']} recovered from phantom-duplicate misclassification",
-            ),
-        )
-        conn.commit()
+        # The move and the catalogue writes are one unit: a failed UPDATE must
+        # leave the file and the row where they started, not the audio at the
+        # new path with a row still naming the old one (audit 2026-12-01, M19).
+        conn.execute("SAVEPOINT relink_move")
+        try:
+            conn.execute(
+                "UPDATE archive SET status = 'CATALOGUED', file_path = ? WHERE file_path = ?",
+                (str(target), str(source)),
+            )
+            conn.execute(
+                "INSERT INTO events (run_id, event_type, file_path, old_value, new_value, stage, note) "
+                "VALUES (?, 'RELINK_RECOVERED', ?, ?, ?, 'relink-recovered-dupes', ?)",
+                (
+                    f"relink_{datetime.now(tz=timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+                    str(target),
+                    str(source),
+                    str(target),
+                    f"audio_hash={row['audio_hash']} recovered from phantom-duplicate misclassification",
+                ),
+            )
+            conn.execute("RELEASE relink_move")
+            conn.commit()
+        except sqlite3.Error as exc:
+            stuck = _rollback_savepoint(conn, "relink_move")
+            failed += 1
+            print(f"    FAILED (DB): {exc} -- reverting the move", file=sys.stderr)
+            # Whatever the rollback did, the file goes back first: a connection
+            # that could not be rolled back must not keep an audio file out of
+            # the hold (CodeRabbit, #365).
+            try:
+                shutil.move(str(target), str(source))
+            except OSError as revert_exc:
+                print(
+                    f"    ALSO FAILED to revert the move: {revert_exc} -- the file is at "
+                    f"{target}, the row still says {source}",
+                    file=sys.stderr,
+                )
+                return 1
+            if stuck:
+                print(f"    {stuck}; stopping before anything commits it", file=sys.stderr)
+                return 1
+            skipped += 1
+            continue
         moved += 1
         print("    done")
 
     print(f"\n{moved} {'relinked' if args.execute else 'would relink'}, {skipped} skipped.")
+    if failed:
+        print(f"{failed} row(s) failed and were left in the hold.", file=sys.stderr)
+        return 1
     return 0
 
 
