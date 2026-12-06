@@ -144,28 +144,44 @@ def _batch_date() -> str:
     return datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
 
 
+def _ledger_hashes() -> set[str]:
+    """Every audio hash the ledger says was finalized, read on its own
+    connection.
+
+    The ledger is opened `mode=ro` directly: a plain ATTACH would open it for
+    writing and create it when missing, and an ATTACH of a `file:` URI only
+    stays read-only on SQLite builds that interpret URI filenames for a
+    connection opened without them. A separate URI connection asks for what
+    this needs and nothing more (CodeRabbit on #367).
+    """
+    ledger = Path(HASH_INDEX_PATH)
+    conn = sqlite3.connect(f"{ledger.as_uri()}?mode=ro", uri=True)
+    try:
+        return {r[0] for r in conn.execute("SELECT audio_hash FROM finalized_hashes") if r[0]}
+    finally:
+        conn.close()
+
+
 def _recovered_rows(conn: sqlite3.Connection) -> list[dict]:
     """Rows whose hash the ledger says was finalized, found through `h`.
 
-    The ledger is attached read-only in every mode. A plain ATTACH opens the
-    file for writing and creates it when it is missing, so a dry run on a
-    mis-set path left an empty 0-byte ledger behind (and an empty catalogue).
-    Read-only refuses the write and will not invent the file.
+    The ledger's hashes are copied into a temp table on the catalogue
+    connection rather than attached: no ATTACH, no URI-flag dependence, and
+    the catalogue is only ever read.
     """
-    ledger = Path(HASH_INDEX_PATH)
-    conn.execute("ATTACH DATABASE ? AS h", (ledger.as_uri() + "?mode=ro",))
-    try:
-        rows = conn.execute(
-            """
-            SELECT a.file_path, a.audio_hash, a.artist, a.album, a.title, a.ext
-              FROM main.archive a
-              JOIN h.finalized_hashes h ON h.audio_hash = a.audio_hash
-             WHERE a.status = 'DUPE_REVIEW'
-             GROUP BY a.file_path
-            """
-        ).fetchall()
-    finally:
-        conn.execute("DETACH DATABASE h")
+    hashes = _ledger_hashes()
+    conn.execute("CREATE TEMP TABLE IF NOT EXISTS ledger_hashes (audio_hash TEXT PRIMARY KEY)")
+    conn.execute("DELETE FROM ledger_hashes")
+    conn.executemany("INSERT OR IGNORE INTO ledger_hashes VALUES (?)", [(h,) for h in hashes])
+    rows = conn.execute(
+        """
+        SELECT a.file_path, a.audio_hash, a.artist, a.album, a.title, a.ext
+          FROM main.archive a
+          JOIN ledger_hashes h ON h.audio_hash = a.audio_hash
+         WHERE a.status = 'DUPE_REVIEW'
+         GROUP BY a.file_path
+        """
+    ).fetchall()
     return [dict(r) for r in rows]
 
 

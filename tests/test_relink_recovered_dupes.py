@@ -566,3 +566,46 @@ def test_the_ledger_and_library_come_from_the_settings(tmp_path, monkeypatch):
     assert cfg.hash_index_path == mod.HASH_INDEX_PATH
     assert mod.HASH_INDEX_PATH.name == "hash_index.db"
     assert "_db_backups" in mod.HASH_INDEX_PATH.parts
+
+
+def test_execute_mode_never_attaches_the_ledger_by_uri(script, monkeypatch, tmp_path):
+    """`open_db` does not pass uri=True, so an ATTACH of a `file:` URI is only
+    read-only on builds that interpret URI filenames for that connection; on a
+    build that does not, the ATTACH treats the string as a path and the run
+    stops at row zero (CodeRabbit on #367)."""
+    source = tmp_path / "hold" / "Orphan - Song.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PLACEHOLDER")
+    digest = "e" * 64
+    monkeypatch.setattr(script, "audio_hash", lambda path, strict=True: digest)
+    _held_row(script, source, recorded=digest)
+
+    real_open_db = script.open_db
+
+    class _LiteralAttach:
+        """A connection on a build where ATTACH does not read a file: URI."""
+
+        def __init__(self, real):
+            object.__setattr__(self, "_real", real)
+
+        def __getattr__(self, name):
+            return getattr(object.__getattribute__(self, "_real"), name)
+
+        def __setattr__(self, name, value):
+            setattr(object.__getattribute__(self, "_real"), name, value)
+
+        def execute(self, sql, *args, **kwargs):
+            text = str(sql).lstrip().upper()
+            if text.startswith("ATTACH") and any("file:" in str(a) for a in args):
+                raise sqlite3.OperationalError("unable to open database file")
+            return object.__getattribute__(self, "_real").execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(script, "open_db", lambda path: _LiteralAttach(real_open_db(path)))
+
+    assert _run(script, monkeypatch, "--execute") == 0
+
+    assert not source.exists()
+    conn = _connect(script)
+    row = conn.execute("SELECT status FROM archive").fetchone()
+    assert row["status"] == "CATALOGUED"
+    conn.close()
