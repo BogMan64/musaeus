@@ -1,7 +1,7 @@
 """
 Tests for HoldExpiryStage.
 
-Grey, 2026-11-05: what REVIEW and QUARANTINE hold is deleted after 30 days,
+Grey, 2026-11-05: what QUARANTINE holds is deleted after 30 days,
 with nobody checking it by hand. So what matters most here is what the stage
 must refuse, because no person is left to catch it: a file too young, the last
 copy of a song, a song Grey put on the keep list, a file nothing vouches for.
@@ -165,7 +165,8 @@ def _row(ctx, path: Path):
 
 def test_a_file_past_the_hold_goes_with_its_row_and_its_records_stay(ctx, past_the_hold):
     cfg = ctx.config
-    song = _held(ctx, cfg.tribute_review_dir, "Hey Jude.flac", "TRIBUTE_REVIEW", "h1")
+    song = _held(ctx, cfg.dupes_quarantine_dir, "Hey Jude.flac", "DUPE_REVIEW", "h1")
+    _keeper(ctx, "h1", "k1")
     manifest = song.parents[1] / "tribute_manifest.csv"
     manifest.write_text("source,destination\n", encoding="utf-8")
 
@@ -182,12 +183,11 @@ def test_a_file_past_the_hold_goes_with_its_row_and_its_records_stay(ctx, past_t
 @pytest.mark.parametrize(
     ("place", "status"),
     [
-        (lambda c: c.dupes_review_dir, "DUPE_REVIEW"),
-        (lambda c: c.tribute_review_dir, "TRIBUTE_REVIEW"),
+        (lambda c: c.dupes_quarantine_dir, "DUPE_REVIEW"),
         (lambda c: c.quarantine / "denied", "QUARANTINED"),
         (lambda c: c.quarantine / "corrupted", "QUARANTINED"),
     ],
-    ids=["dupes", "tribute", "denied", "corrupted"],
+    ids=["dupes", "denied", "corrupted"],
 )
 def test_every_held_folder_is_covered_and_nothing_goes_early(ctx, monkeypatch, place, status):
     song = _held(ctx, place(ctx.config), "song.flac", status, "h1")
@@ -219,7 +219,7 @@ def test_a_damaged_file_is_not_denied_so_its_replacement_can_arrive(ctx, past_th
 def test_a_dupe_loser_whose_keeper_left_the_library_is_the_last_copy(
     ctx, past_the_hold, keeper_status
 ):
-    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
     _keeper(ctx, "h1", "k1", keeper_status)
 
     result = HoldExpiryStage().run(ctx)
@@ -231,7 +231,7 @@ def test_a_dupe_loser_whose_keeper_left_the_library_is_the_last_copy(
 
 def test_a_keeper_row_with_no_file_does_not_prove_a_copy_survives(ctx, past_the_hold):
     """Audit only reports a CATALOGUED row whose file has gone (CodeRabbit, #286)."""
-    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
     _keeper(ctx, "h1", "k1").unlink()
 
     HoldExpiryStage().run(ctx)
@@ -241,7 +241,7 @@ def test_a_keeper_row_with_no_file_does_not_prove_a_copy_survives(ctx, past_the_
 
 def test_a_dupe_loser_goes_when_its_keeper_has_moved_since(ctx, past_the_hold):
     """`duplicates` still has the keeper's INBOX path; only its audio is current."""
-    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
     _keeper(ctx, "h1", "k1")
 
     HoldExpiryStage().run(ctx)
@@ -252,32 +252,13 @@ def test_a_dupe_loser_goes_when_its_keeper_has_moved_since(ctx, past_the_hold):
 def test_audio_another_row_carries_is_not_denied(ctx, past_the_hold):
     """An exact copy shares its audio with the survivor; denying it would
     refuse the survivor on the next rebuild."""
-    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "shared")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "shared")
     _keeper(ctx, "shared", "shared")
 
     HoldExpiryStage().run(ctx)
 
     assert not song.exists()
     assert not _denied(ctx, "shared")
-
-
-def test_a_song_on_the_keep_list_stays(ctx, past_the_hold):
-    (ctx.config.meta_dir / "tribute_keep.tsv").write_text(
-        "Randy Crawford\tStreet Life\n", encoding="utf-8"
-    )
-    song = _held(
-        ctx,
-        ctx.config.tribute_review_dir,
-        "Street Life.flac",
-        "TRIBUTE_REVIEW",
-        "h1",
-        artist="Randy Crawford",
-        title="Street Life (Edit)",
-    )
-
-    HoldExpiryStage().run(ctx)
-
-    assert song.exists()
 
 
 def test_a_file_grey_said_stays_stays(ctx, past_the_hold):
@@ -309,7 +290,7 @@ def test_a_keep_list_saved_by_a_windows_editor_still_keeps_its_files(ctx, past_t
 
 
 def test_a_file_no_held_row_vouches_for_stays(ctx, past_the_hold):
-    folder = ctx.config.dupes_review_dir
+    folder = ctx.config.dupes_quarantine_dir
     stray = folder / "stray.flac"
     folder.mkdir(parents=True, exist_ok=True)
     stray.write_bytes(b"audio")
@@ -322,7 +303,7 @@ def test_a_file_no_held_row_vouches_for_stays(ctx, past_the_hold):
 
 
 def test_a_preview_deletes_nothing(ctx, past_the_hold):
-    song = _held(ctx, ctx.config.tribute_review_dir, "song.flac", "TRIBUTE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
 
     result = HoldExpiryStage().dry_run(ctx)
 
@@ -334,9 +315,9 @@ def test_a_preview_deletes_nothing(ctx, past_the_hold):
 def test_a_failed_delete_leaves_no_denial_for_the_next_file_to_commit(
     ctx, past_the_hold, monkeypatch
 ):
-    folder = ctx.config.tribute_review_dir
-    stuck = _held(ctx, folder, "a.flac", "TRIBUTE_REVIEW", "h1")
-    goes = _held(ctx, folder, "b.flac", "TRIBUTE_REVIEW", "h2")
+    folder = ctx.config.quarantine / "denied"
+    stuck = _held(ctx, folder, "a.flac", "QUARANTINED", "h1")
+    goes = _held(ctx, folder, "b.flac", "QUARANTINED", "h2")
     real_unlink = Path.unlink
 
     def refuse_one(self):
@@ -355,7 +336,7 @@ def test_a_failed_delete_leaves_no_denial_for_the_next_file_to_commit(
 def test_a_database_error_before_the_delete_leaves_no_half_record(ctx, past_the_hold):
     """BaseStage commits after a stage fails, so what is pending must be undone
     first (CodeRabbit, #286). A real failure, part way through the writes."""
-    song = _held(ctx, ctx.config.tribute_review_dir, "song.flac", "TRIBUTE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
     ctx.conn.execute(
         "CREATE TRIGGER no_delete BEFORE DELETE ON archive "
         "BEGIN SELECT RAISE(ABORT, 'refused'); END"
@@ -370,7 +351,7 @@ def test_a_database_error_before_the_delete_leaves_no_half_record(ctx, past_the_
 
 
 def test_a_file_that_will_not_delete_keeps_its_row(ctx, past_the_hold, monkeypatch):
-    song = _held(ctx, ctx.config.tribute_review_dir, "song.flac", "TRIBUTE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
 
     def refuse(self):
         raise PermissionError("read-only")
@@ -398,7 +379,7 @@ def test_a_file_that_will_not_delete_keeps_its_row(ctx, past_the_hold, monkeypat
 
 
 def test_a_keeper_path_holding_another_recording_is_not_a_keeper_in_the_library(ctx, past_the_hold):
-    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
     keeper = _keeper(ctx, "h1", "k1")
     _write_tone(keeper, "h2")  # the keeper's path now holds a different recording
 
@@ -410,7 +391,7 @@ def test_a_keeper_path_holding_another_recording_is_not_a_keeper_in_the_library(
 
 
 def test_a_held_file_that_is_no_longer_its_recording_is_not_unlinked(ctx, past_the_hold):
-    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
     _keeper(ctx, "h1", "k1")
     _write_tone(song, "h2")  # the held path now holds a different recording
 
@@ -421,7 +402,7 @@ def test_a_held_file_that_is_no_longer_its_recording_is_not_unlinked(ctx, past_t
 
 
 def test_a_held_file_that_cannot_be_decoded_is_kept_and_said_so(ctx, past_the_hold):
-    song = _held(ctx, ctx.config.dupes_review_dir, "song.flac", "DUPE_REVIEW", "h1")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
     _keeper(ctx, "h1", "k1")
     song.write_bytes(b"not audio at all")
 

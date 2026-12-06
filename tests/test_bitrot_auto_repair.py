@@ -73,7 +73,7 @@ def test_rot_is_repaired_from_the_backup_and_reported(vault):
     good = _rot(master)
     BitRotStage().execute(ctx)
     assert audio_hash(master) == good
-    damaged = list((ctx.config.vault_root / "REVIEW" / "BITROT_DAMAGED").rglob("*.m4a"))
+    damaged = list((ctx.config.quarantine / "BITROT_DAMAGED").rglob("*.m4a"))
     assert len(damaged) == 1 and audio_hash(damaged[0]) != good  # set aside, not deleted
     assert len(sent) == 1 and len(sent[0][0]) == 1 and not sent[0][1]
     ev = ctx.conn.execute(

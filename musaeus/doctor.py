@@ -54,19 +54,16 @@ _AUDIO_SUFFIXES = frozenset({".m4a", ".flac", ".mp3", ".wav", ".aac", ".ogg"})
 
 
 def _under_any(path: Path, cfg) -> bool:
-    """Is `path` inside either review queue?
+    """Is `path` inside the duplicate hold?
 
-    Derived from config, not a literal folder name -- the review dirs moved
-    out of Libraries/ once already (2026-09-20), and a name-based exclusion
-    silently stops matching when that happens.
+    Derived from config, not a literal folder name -- the hold moved out of
+    Libraries/ once already (2026-09-20), then under QUARANTINE (2026-12-06),
+    and a name-based exclusion silently stops matching when that happens.
 
     Reached via getattr for the same reason the stranded-review check below
     does: tests pass a stand-in config carrying only the keys they need.
     """
-    for parent in (
-        getattr(cfg, "dupes_review_dir", None),
-        getattr(cfg, "tribute_review_dir", None),
-    ):
+    for parent in (getattr(cfg, "dupes_quarantine_dir", None),):
         if parent is None:
             continue
         try:
@@ -227,7 +224,7 @@ def diagnose(cfg: MusicConfig) -> Report:
         rep.add(
             "warn",
             "held rows with a missing file",
-            f"{held_gone} rows set aside in REVIEW or QUARANTINE whose file is no longer there",
+            f"{held_gone} rows set aside in QUARANTINE whose file is no longer there",
             held_gone,
         )
 
@@ -313,12 +310,7 @@ def diagnose(cfg: MusicConfig) -> Report:
     #     stand-in config that carries only the keys a given test needs, the
     #     same reason _authority_disagreements reaches for meta_dir that way.
     review_dirs = [
-        d
-        for d in (
-            getattr(cfg, "dupes_review_dir", None),
-            getattr(cfg, "tribute_review_dir", None),
-        )
-        if d is not None and d.exists()
+        d for d in (getattr(cfg, "dupes_quarantine_dir", None),) if d is not None and d.exists()
     ]
     stranded = [
         p

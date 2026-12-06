@@ -113,7 +113,7 @@ def test_artist_consolidate_lists_canon_rename(vault) -> None:
     assert conn.execute("SELECT artist FROM archive").fetchone()[0] == "Old Name"
 
 
-def test_tribute_preview_names_quarantine_and_reason(vault) -> None:
+def test_tribute_preview_names_the_delete_and_reason(vault) -> None:
     cfg, conn = vault
     source = cfg.inbox / "karaoke.m4a"
     add_track(conn, source, artist="Hit Tunes Karaoke")
@@ -121,9 +121,13 @@ def test_tribute_preview_names_quarantine_and_reason(vault) -> None:
     stage = build_plan(cfg, [TributeQuarantineStage]).stages[0]
 
     assert stage.candidates == 1
+    assert stage.actions[0]["action"] == "delete"
     assert stage.actions[0]["source"] == str(source)
-    assert "TRIBUTE_REMOVED" in stage.actions[0]["destination"]
+    # A delete has no destination; an empty one must not render as an arrow
+    # to nowhere in the preview.
+    assert stage.actions[0]["destination"] == ""
     assert stage.actions[0]["reason"]
+    # A preview never touches the file.
     assert source.exists()
 
 

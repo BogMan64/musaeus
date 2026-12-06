@@ -62,6 +62,20 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Changed
 
+- The top-level `REVIEW/` folder is gone. Grey no longer wants a separate
+  place to check MUSAEUS's decisions. A losing duplicate now waits in
+  `QUARANTINE/DUPES_MOVED/<date>/<Artist>/<Album>/` with status
+  `DUPE_REVIEW`, and the existing 30-day `HoldExpiryStage` rule covers it --
+  one hold rule for everything set aside. `dupes_review_dir` is renamed
+  `dupes_quarantine_dir`; `tribute_review_dir` survives only as a legacy
+  read-only accessor for old restore scripts and is no longer created.
+  Tribute/karaoke/meditation junk is deleted in the run, not moved: before
+  the first unlink the stage writes `RUNS/LOGS/junk_deleted_<stamp>.csv`
+  naming every file and its reason, and puts the original a knock-off names
+  on `MetaData/TuneMyMusic.csv` so the real recording can be found again.
+  Each deleted row keeps a `DELETED` tombstone and its audio hash goes on
+  the deny list, so the same junk cannot be re-ingested. Bitrot's damaged
+  aside moved from `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

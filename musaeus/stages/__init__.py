@@ -57,7 +57,7 @@ Available stages:
                    number, Composer_Canon.tsv, or a title prefix. Added to
                    Act 1 2026-08-24, after GenreValidate
   MBEnrichStage  — MusicBrainz artist + release MBID enrichment
-  HoldExpiryStage — delete what REVIEW and QUARANTINE have held for 30 days
+  HoldExpiryStage — delete what QUARANTINE has held for 30 days
   OriginalYearStage — recover a recording's FIRST release year from
                    MusicBrainz into original_year, leaving `year` (the
                    edition year) untouched. Deliberately NOT in

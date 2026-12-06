@@ -12,7 +12,7 @@ never "repaired" back.
 
 The good copy is the first backup copy (newest first) holding the same relative
 path whose audio matches the baseline -- a backup that rotted too is never used.
-The damaged file is set aside, not deleted, in REVIEW/BITROT_DAMAGED/<date>/.
+The damaged file is set aside, not deleted, in QUARANTINE/BITROT_DAMAGED/<date>/.
 The restored file gets the damaged file's tags when they can still be read (a
 backup can be older than this week's tags), and its byte hash becomes the new
 baseline.

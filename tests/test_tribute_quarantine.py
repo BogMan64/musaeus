@@ -1,17 +1,15 @@
 """
-Tests for TributeQuarantineStage — detect + quarantine tribute-band/
+Tests for TributeQuarantineStage — detect + delete tribute-band/
 karaoke/meditation content. Wired into Act 1 on 2026-09-01; see
 test_tribute_quarantine_wiring.py for its position and verification.
 
-Uses real files on disk (not mocked): this stage's whole purpose is a
-real filesystem move, a real manifest, and a real restore script -- same
+Uses real files on disk (not mocked): this stage's whole purpose is a real
+filesystem delete, a real delete list, and a real wanted-list line -- same
 rationale as DupeResolverStage's own test suite.
 """
 
 from __future__ import annotations
 
-import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -20,8 +18,6 @@ from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
 from musaeus.stages.tribute_quarantine import TributeQuarantineStage, is_junk
-
-_TEST_BATCH_DATE = "2026-01-15"
 
 
 @pytest.fixture
@@ -43,12 +39,16 @@ def ctx(cfg: MusicConfig) -> RunContext:
     cfg.ensure_dirs()
     conn = open_db(cfg.db_path)
     c = RunContext.new(cfg, conn, dry_run=False)
-    c.set("finalize_batch_date", _TEST_BATCH_DATE)
     return c
 
 
 def _make_row(
-    ctx: RunContext, relpath: str, artist: str, title: str = "Song", album: str = "Album"
+    ctx: RunContext,
+    relpath: str,
+    artist: str,
+    title: str = "Song",
+    album: str = "Album",
+    audio_hash: str | None = None,
 ) -> Path:
     path = ctx.alac_library / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +61,7 @@ def _make_row(
             "artist": artist,
             "title": title,
             "album": album,
+            **({"audio_hash": audio_hash} if audio_hash else {}),
         },
     )
     ctx.conn.commit()
@@ -115,7 +116,7 @@ class TestIsJunkDetection:
 
 
 class TestTributeQuarantineRun:
-    def test_matched_file_moved_and_status_updated(self, ctx, cfg):
+    def test_matched_file_is_deleted_and_its_row_tombstoned(self, ctx, cfg):
         path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
 
         result = TributeQuarantineStage().run(ctx)
@@ -128,12 +129,56 @@ class TestTributeQuarantineRun:
             "SELECT status, file_path FROM archive WHERE artist = ?",
             ("Karaoke Channel, The",),
         ).fetchone()
-        assert row["status"] == "TRIBUTE_REVIEW"
-        # Assert against the CONFIGURED review dir, not a literal folder name.
-        # The queue moved out of Libraries/ on 2026-09-20 and a name-based
-        # assertion silently stops describing where files actually go.
-        assert str(cfg.tribute_review_dir) in row["file_path"]
-        assert Path(row["file_path"]).exists()
+        assert row["status"] == "DELETED"
+        # The tombstone keeps the old path: it is the only DB record of what
+        # the deleted file was, and it stops the row counting as library
+        # content.
+        assert row["file_path"] == str(path)
+        event = ctx.conn.execute(
+            "SELECT event_type, old_value, new_value FROM events WHERE file_path = ?",
+            (str(path),),
+        ).fetchone()
+        assert event["event_type"] == "FILE_DELETED"
+        assert event["old_value"] == "CATALOGUED"
+        assert event["new_value"] == "DELETED"
+
+    def test_the_delete_list_is_written_before_anything_goes(self, ctx, cfg):
+        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+
+        result = TributeQuarantineStage().run(ctx)
+
+        note = next(n for n in result.notes if n.startswith("delete list:"))
+        listed = Path(note.split("delete list: ", 1)[1])
+        assert listed.exists()
+        assert listed.parent == cfg.runs_root / "LOGS"
+        header, *rows = listed.read_text(encoding="utf-8").splitlines()
+        assert header == "source,artist,title,album,reason,wanted"
+        assert len(rows) == 1
+        assert str(path) in rows[0]
+
+    def test_a_deleted_knockoffs_audio_is_denied_for_later_batches(self, ctx, cfg):
+        """The file is gone, so only the persistent deny list stops the same
+        junk being ingested on the next batch."""
+        import sqlite3
+
+        _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            audio_hash="junk-hash-1",
+        )
+
+        TributeQuarantineStage().run(ctx)
+
+        led = sqlite3.connect(str(cfg.hash_index_path))
+        try:
+            hit = led.execute(
+                "SELECT reason FROM denied_hashes WHERE audio_hash = 'junk-hash-1'"
+            ).fetchone()
+        finally:
+            led.close()
+        assert hit is not None
+        assert "junk deleted" in hit[0]
 
     def test_clean_file_untouched(self, ctx):
         path = _make_row(ctx, "Beatles/Help/yesterday.m4a", "The Beatles", "Yesterday", "Help!")
@@ -159,50 +204,6 @@ class TestTributeQuarantineRun:
         assert path.exists()
         row = ctx.conn.execute("SELECT status FROM archive WHERE artist = 'Neil Young'").fetchone()
         assert row["status"] == "CATALOGUED"
-
-    def test_manifest_and_restore_script_written(self, ctx):
-        _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
-
-        result = TributeQuarantineStage().run(ctx)
-
-        manifest_note = next(n for n in result.notes if n.startswith("manifest:"))
-        manifest_path = Path(manifest_note.split("manifest: ", 1)[1])
-        assert manifest_path.exists()
-        content = manifest_path.read_text(encoding="utf-8")
-        assert "source" in content and "destination" in content and "reason" in content
-
-        restore_note = next(n for n in result.notes if n.startswith("restore script:"))
-        restore_path = Path(restore_note.split("restore script: ", 1)[1])
-        assert restore_path.exists()
-        assert restore_path.with_suffix(".py").exists()
-        assert os.access(restore_path, os.X_OK)
-
-    def test_restore_script_actually_reverses_the_move(self, ctx):
-        import subprocess
-
-        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
-        original_content = path.read_bytes()
-
-        result = TributeQuarantineStage().run(ctx)
-        assert not path.exists()
-
-        restore_note = next(n for n in result.notes if n.startswith("restore script:"))
-        restore_path = restore_note.split("restore script: ", 1)[1]
-        python_restore_path = str(Path(restore_path).with_suffix(".py"))
-        moved_path = next(ctx.config.tribute_review_dir.rglob("*.m4a"))
-        if os.name == "nt":
-            subprocess.run([sys.executable, python_restore_path], check=True)
-        else:
-            python_run = subprocess.run(
-                [sys.executable, python_restore_path], check=True, capture_output=True, text=True
-            )
-            assert "restored:" in python_run.stdout
-            assert path.exists()
-            path.replace(moved_path)
-            subprocess.run(["bash", restore_path], check=True)
-
-        assert path.exists()
-        assert path.read_bytes() == original_content
 
     def test_missing_file_reported_not_crash(self, ctx):
         upsert_archive(
@@ -253,7 +254,24 @@ class TestTributeQuarantineRun:
 
 
 class TestWantedListExport:
-    def test_a_credited_knockoff_produces_a_wanted_list(self, ctx, cfg) -> None:
+    """The original a knock-off names goes on MetaData/TuneMyMusic.csv.
+
+    Built by hand once as a one-off (2026-09-02), automated the next day,
+    and pointed at the live wanted list on 2026-12-06 when the per-batch
+    copy inside REVIEW/ went away with the folder.
+    """
+
+    @staticmethod
+    def _rows(cfg: MusicConfig) -> list[tuple[str, str, str]]:
+        import csv
+
+        if not cfg.tunemymusic_csv_path.exists():
+            return []
+        with open(cfg.tunemymusic_csv_path, newline="", encoding="utf-8") as fh:
+            rows = list(csv.reader(fh))
+        return [tuple(r[:3]) for r in rows[1:]]
+
+    def test_a_credited_knockoff_puts_the_original_on_the_wanted_list(self, ctx, cfg) -> None:
         _make_row(
             ctx,
             "Steely Dan Tribute/song.m4a",
@@ -262,14 +280,10 @@ class TestWantedListExport:
         )
         result = TributeQuarantineStage().run(ctx)
 
-        wanted_files = list((cfg.tribute_review_dir / _TEST_BATCH_DATE).glob("tunemymusic_*.csv"))
-        assert len(wanted_files) == 1
-        assert (
-            wanted_files[0].read_text(encoding="utf-8").strip() == "Steely Dan - Midnight Cruiser"
-        )
+        assert ("Midnight Cruiser", "Steely Dan", "") in self._rows(cfg)
         assert any("wanted list" in n for n in result.notes)
 
-    def test_an_already_owned_knockoff_writes_no_wanted_list(self, ctx, cfg) -> None:
+    def test_an_already_owned_knockoff_is_not_wanted(self, ctx, cfg) -> None:
         """The whole point of checking ownership before exporting: Grey
         should never be asked to re-acquire something he already has."""
         _make_row(ctx, "Real/song.m4a", artist="Steely Dan", title="Midnight Cruiser")
@@ -281,22 +295,16 @@ class TestWantedListExport:
         )
         TributeQuarantineStage().run(ctx)
 
-        wanted_files = list((cfg.tribute_review_dir / _TEST_BATCH_DATE).glob("tunemymusic_*.csv"))
-        assert wanted_files == []
+        assert all(title != "Midnight Cruiser" for title, _, _ in self._rows(cfg))
 
-    def test_an_uncredited_knockoff_writes_no_wanted_list(self, ctx, cfg) -> None:
+    def test_an_uncredited_knockoff_adds_nothing(self, ctx, cfg) -> None:
         _make_row(ctx, "Fake/song.m4a", artist="Karaoke Channel, The", title="What's Up")
         result = TributeQuarantineStage().run(ctx)
 
-        wanted_files = list((cfg.tribute_review_dir / _TEST_BATCH_DATE).glob("tunemymusic_*.csv"))
-        assert wanted_files == []
+        assert not cfg.tunemymusic_csv_path.exists()
         assert not any("wanted list" in n for n in result.notes)
 
-    def test_the_manifest_still_writes_normally_alongside_it(self, ctx, cfg) -> None:
-        """Guards against the exact regression hit while building this:
-        moved dicts gained artist/title keys for the export, and
-        csv.DictWriter raises on any row key outside its declared
-        fieldnames unless told to ignore extras."""
+    def test_the_delete_list_records_the_wanted_line(self, ctx, cfg) -> None:
         _make_row(
             ctx,
             "Steely Dan Tribute/song.m4a",
@@ -305,13 +313,11 @@ class TestWantedListExport:
         )
         result = TributeQuarantineStage().run(ctx)
 
-        assert not result.errors
-        manifest_files = list(
-            (cfg.tribute_review_dir / _TEST_BATCH_DATE).glob("tribute_manifest_*.csv")
-        )
-        assert len(manifest_files) == 1
-        header = manifest_files[0].read_text(encoding="utf-8").splitlines()[0]
-        assert header == "source,destination,reason"
+        note = next(n for n in result.notes if n.startswith("delete list:"))
+        listed = Path(note.split("delete list: ", 1)[1])
+        header, row = listed.read_text(encoding="utf-8").splitlines()
+        assert header == "source,artist,title,album,reason,wanted"
+        assert "Steely Dan - Midnight Cruiser" in row
 
     def test_multiple_credited_tracks_all_appear(self, ctx, cfg) -> None:
         _make_row(
@@ -328,9 +334,10 @@ class TestWantedListExport:
         )
         TributeQuarantineStage().run(ctx)
 
-        wanted_files = list((cfg.tribute_review_dir / _TEST_BATCH_DATE).glob("tunemymusic_*.csv"))
-        lines = wanted_files[0].read_text(encoding="utf-8").strip().splitlines()
-        assert set(lines) == {"Artist One - Song A", "Artist Two - Song B"}
+        assert {
+            ("Song A", "Artist One"),
+            ("Song B", "Artist Two"),
+        } <= {(title, artist) for title, artist, _ in self._rows(cfg)}
 
 
 class TestTributeInTheTitle:

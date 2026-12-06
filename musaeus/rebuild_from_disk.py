@@ -71,10 +71,11 @@ _COMMIT_EVERY = 50
 # Directory names under ALAC-Library that carry a status other than the
 # ordinary "this is live library content" meaning.
 _STATUS_BY_DIR = {
-    # Current names (REVIEW/ lives outside Libraries/ since 2026-09-20).
+    # Names still present in historical paths and manifests. The live hold is
+    # matched through config before this table (see _status_for); these stay
+    # so an old tree still rebuilds with the right status.
     "DUPES_MOVED": "DUPE_REVIEW",
     "TRIBUTE_REMOVED": "TRIBUTE_REVIEW",
-    # Pre-move names, still present in historical paths and manifests.
     "DUPES_MOVED_FOR_REVIEW": "DUPE_REVIEW",
     "TRIBUTE_REMOVED_FOR_REVIEW": "TRIBUTE_REVIEW",
 }
@@ -216,16 +217,14 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
     Anything else under the library is live content, which by definition
     reached Finalize.
 
-    Since 2026-09-20 those queues live OUTSIDE Libraries/, so they are checked
-    against the configured review directories FIRST. Without that, a review
-    file falls through `relative_to(alac_library)` -> ValueError and would be
-    reported CATALOGUED -- a wrong answer in the dangerous direction.
+    Since 2026-09-20 those queues live OUTSIDE Libraries/, and since
+    2026-12-06 the surviving one sits under QUARANTINE, so they are checked
+    against the configured hold FIRST. Without that, a held file falls
+    through `relative_to(alac_library)` -> ValueError and would be reported
+    CATALOGUED -- a wrong answer in the dangerous direction.
     """
     if cfg is not None:
-        for review_dir, status in (
-            (cfg.dupes_review_dir, "DUPE_REVIEW"),
-            (cfg.tribute_review_dir, "TRIBUTE_REVIEW"),
-        ):
+        for review_dir, status in ((cfg.dupes_quarantine_dir, "DUPE_REVIEW"),):
             try:
                 path.relative_to(review_dir)
                 return status
@@ -305,11 +304,11 @@ def scan_and_rebuild(
         summary["errors"].append(f"library not found: {lib}")
         return summary
 
-    # The review queues moved outside Libraries/ on 2026-09-20. Walk them
-    # explicitly, or a rebuild-from-disk silently loses every file awaiting
-    # Grey's judgement -- 1,831 of them at the time of the move.
+    # The duplicate hold moved outside Libraries/ on 2026-09-20 and under
+    # QUARANTINE on 2026-12-06. Walk it explicitly, or a rebuild-from-disk
+    # silently loses every file awaiting the hold's expiry.
     scan_roots = [lib]
-    for review_dir in (cfg.dupes_review_dir, cfg.tribute_review_dir):
+    for review_dir in (cfg.dupes_quarantine_dir,):
         try:
             review_dir.relative_to(lib)
         except ValueError:

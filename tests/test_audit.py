@@ -135,21 +135,21 @@ class TestAuditOrphanFile:
         assert result.success is False
         assert any("no matching finalized row" in e for e in result.errors)
 
-    def test_dupes_review_dir_excluded_from_orphan_scan(self, ctx):
+    def test_dupes_quarantine_dir_excluded_from_orphan_scan(self, ctx):
         """Files under DUPES_MOVED_FOR_REVIEW are a separate mechanism,
         not expected to have a normal finalized archive row -- must not
         be flagged as orphans."""
-        held = ctx.config.dupes_review_dir / "EXACT" / "group1" / "loser.m4a"
+        held = ctx.config.dupes_quarantine_dir / "EXACT" / "group1" / "loser.m4a"
         _gen_audio(held)
 
         result = AuditStage().execute(ctx)
 
         assert result.success is True
 
-    def test_tribute_review_dir_excluded_from_orphan_scan(self, ctx):
-        """2026-08-19 regression test: TributeQuarantineStage moves files
-        into config.tribute_review_dir, same convention as
-        DUPES_MOVED_FOR_REVIEW -- must not be flagged as orphans either."""
+    def test_legacy_tribute_tree_is_not_an_orphan(self, ctx):
+        """A REVIEW/TRIBUTE_REMOVED tree from an old run may still exist on
+        disk. The stage no longer writes there (REVIEW/ removed
+        2026-12-06), but a leftover must not fail the audit either."""
         held = ctx.config.tribute_review_dir / "2026-01-15" / "Karaoke Channel" / "song.m4a"
         _gen_audio(held)
 
@@ -245,7 +245,7 @@ class TestAuditHashIndexSurvivesPostFinalizeMove:
 
         # Simulate DupeResolverStage quarantining this row: file physically
         # moved, archive.file_path updated, hash index left untouched.
-        quarantined_path = ctx.config.dupes_review_dir / "EXACT" / "group1" / "Track.m4a"
+        quarantined_path = ctx.config.dupes_quarantine_dir / "EXACT" / "group1" / "Track.m4a"
         quarantined_path.parent.mkdir(parents=True, exist_ok=True)
         original_path.rename(quarantined_path)
         ctx.conn.execute(

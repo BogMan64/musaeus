@@ -13,7 +13,7 @@ aside 6 of 112 tribute songs, and a dupe rule once took Synchronicity I (#270).
 
 What it deletes
 ---------------
-Audio older than HOLD_DAYS in REVIEW/DUPES_MOVED, REVIEW/TRIBUTE_REMOVED,
+Audio older than HOLD_DAYS in QUARANTINE/DUPES_MOVED,
 QUARANTINE/denied and QUARANTINE/corrupted, with its row. Manifests and
 restore scripts stay: they are small, and they are the record of what went.
 
@@ -204,7 +204,7 @@ def _identity_problem(row) -> str:
 
 
 class HoldExpiryStage(BaseStage):
-    """Delete audio held in REVIEW and QUARANTINE past HOLD_DAYS."""
+    """Delete audio held in QUARANTINE past HOLD_DAYS."""
 
     NAME = "hold-expiry"
 
@@ -295,8 +295,7 @@ class HoldExpiryStage(BaseStage):
         cfg = ctx.config
         corrupted = cfg.quarantine / "corrupted"
         roots = (
-            cfg.dupes_review_dir,
-            cfg.tribute_review_dir,
+            cfg.dupes_quarantine_dir,
             cfg.quarantine / "denied",
             corrupted,
         )

@@ -82,7 +82,7 @@ def vault(tmp_path, monkeypatch):
 
 
 def _damaged(ctx) -> list[Path]:
-    return list((ctx.config.vault_root / "REVIEW" / "BITROT_DAMAGED").rglob("*.m4a"))
+    return list((ctx.config.quarantine / "BITROT_DAMAGED").rglob("*.m4a"))
 
 
 # ── 4 ───────────────────────────────────────────────────────────────────────

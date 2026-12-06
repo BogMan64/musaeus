@@ -203,11 +203,10 @@ class AuditStage(BaseStage):
         # at its master, so a genre correction must be able to refile it.) A gate
         # that fails 10,423 times for correct state is the crying-wolf half
         # of SOP 4.27, and it blocks the DB-wipe workflow it exists to guard.
-        # The review queues are a legitimate final home too. Until 2026-09-20
-        # they sat INSIDE ALAC-Archival and passed this check for free; moving
-        # them to vault_root/REVIEW made every held row look misplaced (198
-        # errors on the first run after the move). They are listed explicitly
-        # rather than by folder name so they follow if they move again.
+        # The quarantine is a legitimate final home too. A resolved
+        # duplicate's losing copy waits there under the 30-day hold. It is
+        # listed explicitly rather than by folder name so it follows if it
+        # moves again.
         # Not ALAC_Library. It holds the Lossless edition -- copies no row
         # may point at (Grey, 2026-09-25). A row there is the retired
         # bake's drift, a copy posing as a master, and it must fail here.
@@ -215,8 +214,7 @@ class AuditStage(BaseStage):
             r.resolve()
             for r in (
                 ctx.config.alac_archive,
-                ctx.config.dupes_review_dir,
-                ctx.config.tribute_review_dir,
+                ctx.config.dupes_quarantine_dir,
             )
             if r.exists()
         ]
@@ -235,7 +233,7 @@ class AuditStage(BaseStage):
                 if not any(_is_within(resolved, root) for root in final_roots):
                     problems.append(
                         f"DB says finalized but file is under no final root "
-                        f"(not ALAC-Archival, not a review folder): {row['file_path']}"
+                        f"(not ALAC-Archival, not the duplicate hold): {row['file_path']}"
                     )
 
         if finalized_rows and not any(

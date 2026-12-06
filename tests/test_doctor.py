@@ -800,29 +800,26 @@ class TestReviewFoldersWithNoRow:
     """The 19 GB that "library files with no row: 0" could not see.
 
     On 2026-09-06 that check reported 0 while 484 untracked files sat in
-    DUPES_MOVED_FOR_REVIEW. It scans alac_library and skips the review
-    folders; both review folders live under alac_archive, which it never
-    visits. The ✓ was true and useless at once -- worse than a failure,
-    because a ✓ is read as "nothing on disk is unaccounted for".
+    DUPES_MOVED_FOR_REVIEW. It scans alac_library and skips the hold; the
+    hold lives under QUARANTINE, which the scan never visits. The ✓ was
+    true and useless at once -- worse than a failure, because a ✓ is read
+    as "nothing on disk is unaccounted for".
     """
 
     def _review_dirs(self, vault, tmp_path):
-        d = tmp_path / "ALAC_Archive" / "DUPES_MOVED_FOR_REVIEW"
-        t = tmp_path / "ALAC_Archive" / "TRIBUTE_REMOVED_FOR_REVIEW"
+        d = tmp_path / "QUARANTINE" / "DUPES_MOVED"
         d.mkdir(parents=True)
-        t.mkdir(parents=True)
-        vault.dupes_review_dir = d
-        vault.tribute_review_dir = t
-        return d, t
+        vault.dupes_quarantine_dir = d
+        return d
 
     def test_a_stranded_file_is_reported(self, vault, tmp_path):
-        d, _ = self._review_dirs(vault, tmp_path)
+        d = self._review_dirs(vault, tmp_path)
         (d / "Unknown Artist - Unknown Title (312).m4a").write_bytes(b"x")
         f = _finding(diagnose(vault), "review folders with no row")
         assert f.level == "warn" and f.count == 1
 
     def test_a_file_that_still_has_a_row_is_not_stranded(self, vault, tmp_path):
-        d, _ = self._review_dirs(vault, tmp_path)
+        d = self._review_dirs(vault, tmp_path)
         p = d / "held.m4a"
         p.write_bytes(b"x")
         conn = sqlite3.connect(vault.db_path)
@@ -834,13 +831,8 @@ class TestReviewFoldersWithNoRow:
         conn.close()
         assert _finding(diagnose(vault), "review folders with no row").level == "ok"
 
-    def test_the_check_covers_the_tribute_folder_too(self, vault, tmp_path):
-        _, t = self._review_dirs(vault, tmp_path)
-        (t / "24. Estudio K L - Karaoke.flac").write_bytes(b"x")
-        assert _finding(diagnose(vault), "review folders with no row").level == "warn"
-
     def test_a_non_audio_file_is_not_a_stranded_recording(self, vault, tmp_path):
-        d, _ = self._review_dirs(vault, tmp_path)
+        d = self._review_dirs(vault, tmp_path)
         (d / "notes.csv").write_bytes(b"x")
         (d / "rerun.sh").write_bytes(b"x")
         assert _finding(diagnose(vault), "review folders with no row").level == "ok"

@@ -62,7 +62,7 @@ NOTE = "file removed by hand by Grey on 2026-11-11; row closed on Grey's instruc
 # Only files under the three folders Grey emptied; a held file missing from
 # anywhere else is not this incident and stays (CodeRabbit).
 EMPTIED = tuple(
-    str(d) + os.sep for d in (CFG.dupes_review_dir, CFG.tribute_review_dir, CFG.quarantine)
+    str(d) + os.sep for d in (CFG.dupes_quarantine_dir, CFG.tribute_review_dir, CFG.quarantine)
 )
 
 

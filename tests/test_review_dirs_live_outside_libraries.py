@@ -1,8 +1,9 @@
 """A review queue must never resolve inside Libraries/.
 
 Libraries/ is machine-managed and wipeable -- it was wiped on 2026-09-18.
-The review queues hold files awaiting Grey's judgement and CANNOT be rebuilt
-from Curated.RAW.Files, so they live outside it.
+The duplicate hold holds files awaiting Grey's judgement and CANNOT be
+rebuilt from Curated.RAW.Files, so it lives outside it. (There is one queue
+now; the tribute queue was deleted with REVIEW/ on 2026-12-06.)
 
     Anything MUSAEUS can rebuild lives in Libraries/.
     Anything it cannot lives outside it.
@@ -32,7 +33,7 @@ def cfg(tmp_path) -> MusicConfig:
     )
 
 
-@pytest.mark.parametrize("attr", ["dupes_review_dir", "tribute_review_dir"])
+@pytest.mark.parametrize("attr", ["dupes_quarantine_dir"])
 def test_review_dir_is_not_inside_libraries(cfg, attr):
     review = getattr(cfg, attr)
     for wipeable in (cfg.libraries, cfg.alac_archive, cfg.alac_library):
@@ -40,7 +41,7 @@ def test_review_dir_is_not_inside_libraries(cfg, attr):
             review.relative_to(wipeable)
 
 
-@pytest.mark.parametrize("attr", ["dupes_review_dir", "tribute_review_dir"])
+@pytest.mark.parametrize("attr", ["dupes_quarantine_dir"])
 def test_review_dir_is_inside_the_vault(cfg, attr):
     # outside Libraries/, but still in the vault -- not loose on a Desktop.
     getattr(cfg, attr).relative_to(cfg.vault_root)
@@ -63,4 +64,4 @@ def test_doctor_excludes_review_dirs_without_hardcoding_their_names():
 
     helper = src.split("def _under_any(", 1)[1].split("\ndef ", 1)[0]
     assert "DUPES_MOVED_FOR_REVIEW" not in helper, "helper hardcodes the old name"
-    assert "dupes_review_dir" in helper and "tribute_review_dir" in helper
+    assert "dupes_quarantine_dir" in helper

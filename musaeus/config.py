@@ -237,30 +237,34 @@ class MusicConfig:
     # it survives a DB wipe between batches.
     #
     # Moved from alac_library to alac_archive 2026-08-31 with the masters.
-    # All three hold or describe MASTER files: two are review folders full
-    # of masters set aside rather than deleted, and the third is the
-    # re-sourcing list for masters that could not be archived losslessly.
-    # An edition is derived and disposable -- parking the only copy of a
-    # removed master inside one would lose it on the next rebuild.
+    # The hold is where a resolved-duplicate's losing copy waits, still a
+    # MASTER file, so it cannot live in an edition (derived and disposable).
+    #
+    # Grey, 2026-12-06: the top-level REVIEW/ folder is gone. He no longer
+    # wants a separate place to check MUSAEUS's decisions; duplicates now
+    # wait in QUARANTINE, and junk is recorded then deleted.
 
     @property
-    def dupes_review_dir(self) -> Path:
-        """Losing duplicates land here, never deleted. ORPHEUS
-        LESSER_DUPES_MOVED_FOR_REVIEW convention.
+    def dupes_quarantine_dir(self) -> Path:
+        """Losing duplicates wait here until the hold expires.
 
-        Lives OUTSIDE Libraries/: a review queue is work awaiting Grey's
-        judgement and cannot be rebuilt from Curated.RAW.Files, so a wipe
-        of Libraries/ must not be able to reach it."""
-        return self.vault_root / "REVIEW" / "DUPES_MOVED"
+        Named for what it is, not for the old REVIEW/DUPES_MOVED case: the
+        path moved under QUARANTINE on 2026-12-06 (Grey), so the 30-day
+        hold in HoldExpiryStage is the one rule for everything held.
+
+        Lives OUTSIDE Libraries/: a held master cannot be rebuilt from
+        Curated.RAW.Files, so a wipe of Libraries/ must not reach it."""
+        return self.quarantine / "DUPES_MOVED"
 
     @property
     def tribute_review_dir(self) -> Path:
-        """Quarantined tribute/karaoke/meditation tracks land here, never
-        deleted -- same reversible convention as dupes_review_dir. Reuses
-        the exact folder name the 2026-08-12 one-off tribute-removal
-        script already used (TRIBUTE_REMOVED_FOR_REVIEW), for consistency
-        with that precedent rather than introducing a second name for the
-        same concept."""
+        """LEGACY, read-only: where old runs moved tribute junk.
+
+        Nothing writes here any more -- the stage records the original a
+        knock-off names and then deletes the file (Grey, 2026-12-06). The
+        property survives so the one-off removal tool and old restore
+        scripts can still find what earlier versions set aside. It is not
+        created by ensure_dirs."""
         return self.vault_root / "REVIEW" / "TRIBUTE_REMOVED"
 
     @property
@@ -348,8 +352,7 @@ class MusicConfig:
             self.runs_root,
             self.meta_dir,
             self.alac_library,
-            self.dupes_review_dir,
-            self.tribute_review_dir,
+            self.dupes_quarantine_dir,
             self.db_history_dir,
             self.db_path.parent,
         ):

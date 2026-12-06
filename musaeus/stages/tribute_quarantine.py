@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
 """
-MUSAEUS — Tribute Quarantine Stage (in Act 1 since 2026-09-01; arrivals only)
+MUSAEUS — Junk Stage (in Act 1 since 2026-09-01; arrivals only)
 
-Detects and quarantines tribute-band/karaoke/meditation/ASMR-type content.
+Detects tribute-band/karaoke/meditation/ASMR-type content and deletes it.
 Ported from ORPHEUS's orpheus_junk_quarantine.py, per tonight's ORPHEUS
 salvage audit. Standalone, matching the Ghost/Permissions/BPM precedent.
 
-Design differences from the ORPHEUS original:
+What changed on 2026-12-06 (Grey): the REVIEW/ folder is gone. The stage
+used to move junk into REVIEW/TRIBUTE_REMOVED and keep a manifest and a
+restore script. It now deletes the file, because the folder was a check
+Grey no longer needs. Two records replace the restore script:
+
+  - RUNS/LOGS/junk_deleted_<stamp>.csv names every file, its reason, and
+    the original it named, written before the first unlink.
+  - MetaData/TuneMyMusic.csv gains the original a knock-off imitates --
+    the wanted list, so the real recording can be found again. Sleep and
+    meditation noise names no original and adds nothing.
+
+The row keeps a DELETED tombstone and the audio hash goes on the deny
+list, so the same junk is refused if it is ingested again.
+
+Design notes kept from the original:
   - DB-row-driven (archive table, status='CATALOGUED'), not a directory
     walk -- matches every other MUSAEUS stage's convention.
   - Detection reads archive.artist/title/album directly (already
     populated by Scholar), not re-parsed from folder names or re-read
     from file tags on every scan -- MUSAEUS already has this data.
-  - Move target / status / manifest+restore-script conventions borrowed
-    directly from DupeResolverStage: TRIBUTE_REMOVED_FOR_REVIEW/<date>/
-    Artist/Album/ (the exact folder name the 2026-08-12 one-off
-    tribute-removal script already used -- reused for consistency, not
-    reinvented), archive.status = 'TRIBUTE_REVIEW' (same precedent),
-    CSV manifest + auto-generated bash restore script, never deletes.
   - Resumability is automatic via the status transition -- once a row
     leaves 'CATALOGUED' it stops matching future scans, same as
     DupeResolverStage. No extra timestamp column needed.
@@ -32,12 +40,8 @@ from __future__ import annotations
 
 import csv
 import logging
-import os
 import re
-import shlex
-import shutil
 import sqlite3
-import stat
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,10 +49,9 @@ from pathlib import Path
 from ..artist_form import comparison_key
 from ..brackets import strip_bracketed
 from ..context import RunContext, StageResult, elision
-from ..restore_script import write_python_restore_script
+from ..db import deny_hash, ensure_deny_list, open_hash_index
 from ..wanted_list import strip_label_suffix, wanted_lines
 from .base import BaseStage
-from .organize import build_track_filename, sanitize_path_component, unique_path
 
 logger = logging.getLogger(__name__)
 
@@ -339,19 +342,30 @@ def _is_in_archive(path: str | None, root: Path) -> bool:
 
 class TributeQuarantineStage(BaseStage):
     """
-    Detect and quarantine tribute-band/karaoke/meditation-type content.
+    Detect tribute-band/karaoke/meditation-type content and delete it.
+
     Wired into Act 1 on 2026-09-01, after VariousArtistsFix and before
     GenreValidate -- see stages/__init__.py for the ordering reasoning.
-    Files are moved, never deleted, into config.tribute_review_dir,
-    mirroring DupeResolverStage's DUPES_MOVED_FOR_REVIEW convention
-    exactly.
+
+    Arrivals only. A filed master has been through intake already; removing
+    one is a human decision, made with scripts/delete_reviewed_tracks.py.
+
+    Grey, 2026-12-06: the REVIEW/ folder is gone and junk is deleted, not
+    set aside. Two things happen before the first unlink. The exact list of
+    files goes to RUNS/LOGS/, and a knock-off whose title credits the
+    original it imitates puts that original on MetaData/TuneMyMusic.csv (the
+    wanted list), so the real recording can be found again. Sleep and
+    meditation noise names no original and adds nothing -- it is deleted.
+
+    Each deleted row keeps a DELETED tombstone, and its audio hash goes on
+    the deny list, so the same junk cannot be re-ingested by a later batch.
     """
 
     NAME = "tribute-quarantine"
 
     @classmethod
     def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
-        """List currently eligible arrivals matching the real quarantine rule."""
+        """List the arrivals this run would delete, with the reason."""
         rows = [
             r
             for r in conn.execute(
@@ -360,8 +374,6 @@ class TributeQuarantineStage(BaseStage):
             ).fetchall()
             if not _is_in_archive(r["file_path"], cfg.alac_archive)
         ]
-        batch_date = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
-        reserved: set[Path] = set()
         actions: list[dict[str, str]] = []
         missing = 0
         # The stage's own rule, known artists included (#231).
@@ -382,23 +394,11 @@ class TributeQuarantineStage(BaseStage):
             if not source.exists():
                 missing += 1
                 continue
-            artist = row["artist"] or "Unknown Artist"
-            album = row["album"] or "Unsorted"
-            title = row["title"] or "Unknown Title"
-            candidate = (
-                cfg.tribute_review_dir
-                / batch_date
-                / sanitize_path_component(artist)
-                / sanitize_path_component(album)
-                / build_track_filename(artist, title, source.suffix)
-            )
-            target = unique_path(candidate, exists=lambda p: p.exists() or p in reserved)
-            reserved.add(target)
             actions.append(
                 {
-                    "action": "quarantine",
+                    "action": "delete",
                     "source": str(source),
-                    "destination": str(target),
+                    "destination": "",
                     "reason": reason,
                 }
             )
@@ -427,183 +427,18 @@ class TributeQuarantineStage(BaseStage):
         cleared, not an arrival (audit 2026-12-01, M12).
         """
         rows = ctx.conn.execute(
-            "SELECT id, file_path, artist, title, album FROM archive "
+            "SELECT id, file_path, artist, title, album, audio_hash FROM archive "
             "WHERE status='CATALOGUED' AND finalized_at IS NULL"
         ).fetchall()
         return [
             dict(r) for r in rows if not _is_in_archive(r["file_path"], ctx.config.alac_archive)
         ]
 
-    def _batch_date(self, ctx: RunContext) -> str:
-        """Same convention as FinalizeStage/DupeResolverStage's own
-        _batch_date -- overridable for tests, defaults to today's real
-        UTC date, computed once per run."""
-        override = ctx.get("finalize_batch_date")
-        if override:
-            return str(override)
-        return datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
-
-    def _target_path(self, ctx: RunContext, row: dict, source: Path) -> Path:
-        artist = row.get("artist") or "Unknown Artist"
-        album = row.get("album") or "Unsorted"
-        title = row.get("title") or "Unknown Title"
-
-        new_filename = build_track_filename(artist, title, source.suffix)
-        artist_safe = sanitize_path_component(artist)
-        album_safe = sanitize_path_component(album)
-
-        target_dir = (
-            ctx.config.tribute_review_dir / self._batch_date(ctx) / artist_safe / album_safe
-        )
-        return unique_path(target_dir / new_filename)
-
-    def _write_manifest_and_restore_script(
-        self, ctx: RunContext, batch_date: str, moved: list[dict]
-    ) -> tuple[Path, Path]:
-        review_dir = ctx.config.tribute_review_dir / batch_date
-        review_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
-        manifest_path = review_dir / f"tribute_manifest_{stamp}.csv"
-        with open(manifest_path, "w", newline="", encoding="utf-8") as fh:
-            # extrasaction="ignore": moved dicts now also carry artist/title
-            # for the wanted-list export below, and DictWriter otherwise
-            # raises on any key not in fieldnames -- the manifest's own
-            # three columns are the contract, unaffected by what else the
-            # dict carries.
-            writer = csv.DictWriter(
-                fh, fieldnames=["source", "destination", "reason"], extrasaction="ignore"
-            )
-            writer.writeheader()
-            writer.writerows(moved)
-
-        restore_path = review_dir / f"restore_{stamp}.sh"
-        lines = ["#!/usr/bin/env bash", "set -euo pipefail", ""]
-        for m in moved:
-            src, dst = m["source"], m["destination"]
-            src_dir = os.path.dirname(src)
-            # shlex.quote: a path is data, never shell. Raw double quotes let
-            # "If I Had $1,000,000" stop the script under set -u, and would
-            # have run a $(...) in a name (review of #86, finding 4).
-            lines.append(f"mkdir -p {shlex.quote(src_dir)}")
-            lines.append(f"mv -n {shlex.quote(dst)} {shlex.quote(src)}")
-        restore_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        restore_path.chmod(restore_path.stat().st_mode | stat.S_IEXEC)
-        write_python_restore_script(restore_path.with_suffix(".py"), moved)
-
-        return manifest_path, restore_path
-
-    def _write_wanted_list(
-        self, ctx: RunContext, batch_date: str, moved: list[dict]
-    ) -> Path | None:
-        """TuneMyMusic-ready "Artist - Title" lines for this batch's
-        quarantined tracks, wherever their own title credits the
-        original -- see musaeus/wanted_list.py for the extraction and
-        already-owned logic. Grey's own instruction, 2026-09-04: this
-        used to be a one-off manual export; now every quarantine run
-        produces its own.
-
-        Returns None (and writes nothing) when no line in this batch had
-        an extractable, not-already-owned credit -- an empty file that
-        looks like "nothing found" is worse than no file, since the
-        stage's notes already say how many were quarantined.
-        """
-        lines = wanted_lines(ctx.conn, moved)
-        if not lines:
-            return None
-        review_dir = ctx.config.tribute_review_dir / batch_date
-        review_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        wanted_path = review_dir / f"tunemymusic_{stamp}.csv"
-        wanted_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return wanted_path
-
-    def verify_effect(self, ctx: RunContext, result: StageResult) -> list[str]:
-        """Confirm the quarantine moved files, and left a way back.
-
-        This stage moves real music out of the library on a regex match,
-        and as of 2026-09-01 it does so automatically inside Act 1 rather
-        than only when a human runs it. Three of the four checks are the
-        ones OrganizeStage needs for the same reason -- it is the same
-        operation -- and the fourth is specific to what makes this stage
-        safe to automate at all.
-
-        The file is not at the new path. The move reported success and did
-        not happen, and the row now points at nothing.
-
-        The file is at BOTH paths. A "move" that copied looks perfect
-        per-row and silently doubles the library; nothing that counts
-        successes can see it.
-
-        The row is still CATALOGUED. Then the DB says a quarantined file
-        is still in the library, and the next run quarantines it again.
-
-        The restore script is missing. "Moved, never deleted" is this
-        stage's entire safety argument, and the restore script is the only
-        thing that makes it true. A quarantine with no way back is a
-        deletion with extra steps, and it would be invisible: the files
-        moved, the rows updated, the count was right.
-        """
-        rows = ctx.conn.execute(
-            """
-            SELECT old_value AS source, new_value AS target
-              FROM events
-             WHERE stage = ? AND event_type = 'TRIBUTE_QUARANTINED'
-               AND run_id = ?
-             ORDER BY id DESC LIMIT 12
-            """,
-            (self.NAME, ctx.run_id),
-        ).fetchall()
-        if not rows:
-            return [
-                f"stage reported {result.files_changed} quarantined file(s) but the "
-                f"event log has no TRIBUTE_QUARANTINED for this run"
-            ]
-
-        problems: list[str] = []
-        for r in rows:
-            source, target = Path(r["source"]), Path(r["target"])
-            if not target.exists():
-                problems.append(f"quarantined file is not at the new path: {target.name}")
-            elif source.exists():
-                problems.append(
-                    f"{source.name} is at BOTH paths — the move copied, and the "
-                    f"library still holds it"
-                )
-
-        still_catalogued = ctx.conn.execute(
-            """
-            SELECT COUNT(*) FROM archive
-             WHERE status = 'CATALOGUED'
-               AND file_path IN (
-                   SELECT new_value FROM events
-                    WHERE stage = ? AND event_type = 'TRIBUTE_QUARANTINED'
-                      AND run_id = ?
-               )
-            """,
-            (self.NAME, ctx.run_id),
-        ).fetchone()[0]
-        if still_catalogued:
-            problems.append(
-                f"{still_catalogued} quarantined row(s) are still CATALOGUED — the "
-                f"library still counts them, and the next run moves them again"
-            )
-
-        review_dir = ctx.config.tribute_review_dir / self._batch_date(ctx)
-        if not any(review_dir.glob("restore_*.sh")) and not any(review_dir.glob("restore_*.py")):
-            problems.append(
-                f"no restore script in {review_dir} — files were moved with no "
-                f"way back, which is the one thing this stage promises"
-            )
-
-        return problems
-
-    def run(self, ctx: RunContext) -> StageResult:
-        result = self._make_result(dry_run=False)
+    def _matches(self, ctx: RunContext) -> tuple[list[dict], list[tuple[dict, str]]]:
+        """The arrivals, and those among them that match a junk rule."""
         candidates = self._get_candidates(ctx)
         known = _library_artists(ctx.conn)
         kept = _kept_songs(ctx.config.meta_dir)
-
         matches: list[tuple[dict, str]] = []
         for row in candidates:
             if _song_key(row.get("artist") or "", row.get("title") or "") in kept:
@@ -616,6 +451,170 @@ class TributeQuarantineStage(BaseStage):
             )
             if matched:
                 matches.append((row, reason))
+        return candidates, matches
+
+    def _wanted_lines(self, ctx: RunContext, row: dict, reason: str) -> list[str]:
+        """The originals this knock-off names, as "Artist - Title" lines."""
+        return wanted_lines(
+            ctx.conn,
+            [
+                {
+                    "artist": row.get("artist") or "",
+                    "title": row.get("title") or "",
+                    "reason": reason,
+                }
+            ],
+        )
+
+    def _add_to_wanted_list(
+        self, ctx: RunContext, matches: list[tuple[dict, str]]
+    ) -> tuple[dict[int, list[str]], int, int]:
+        """Put each named original on the wanted list before its file goes.
+
+        Returns ({row id: [line, ...]} for the delete list, lines already on
+        the list, lines newly added). The delete list records what each
+        knock-off named even when the original was already wanted, so the
+        first number counts every line and the second only the new ones.
+        """
+        # Local import: canonicalize pulls in safety/recovery and duration,
+        # which this stage does not otherwise need.
+        from .canonicalize import want_track
+
+        by_row: dict[int, list[str]] = {}
+        named = 0
+        added = 0
+        for row, reason in matches:
+            lines = self._wanted_lines(ctx, row, reason)
+            if not lines:
+                continue
+            by_row[row["id"]] = lines
+            named += len(lines)
+            for line in lines:
+                artist, _, title = line.partition(" - ")
+                if not title:
+                    continue
+                if want_track(
+                    ctx.config.tunemymusic_csv_path,
+                    {
+                        "title": title,
+                        "artist": artist,
+                        "album": "",
+                        "file_path": row.get("file_path"),
+                    },
+                    f"junk: {reason}",
+                ):
+                    added += 1
+        return by_row, named, added
+
+    def _write_delete_list(
+        self,
+        ctx: RunContext,
+        matches: list[tuple[dict, str]],
+        wanted: dict[int, list[str]],
+    ) -> Path:
+        """Write the exact list before anything is deleted.
+
+        Grey's condition on deleting at once rather than holding for 30
+        days: the list comes first, so there is always a record of what
+        went even though the file itself cannot be restored.
+        """
+        log_dir = ctx.runs_root / "LOGS"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        path = log_dir / f"junk_deleted_{stamp}.csv"
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["source", "artist", "title", "album", "reason", "wanted"])
+            for row, reason in matches:
+                writer.writerow(
+                    [
+                        row.get("file_path") or "",
+                        row.get("artist") or "",
+                        row.get("title") or "",
+                        row.get("album") or "",
+                        reason,
+                        "; ".join(wanted.get(row["id"], ())),
+                    ]
+                )
+        return path
+
+    def _delete_list_for_run(self, ctx: RunContext) -> list[Path]:
+        """The delete list this run wrote, by the run's start time."""
+        log_dir = ctx.runs_root / "LOGS"
+        if not log_dir.is_dir():
+            return []
+        started = getattr(ctx, "started_at", None)
+        try:
+            since = datetime.fromisoformat(started) if started else None
+        except (TypeError, ValueError):
+            since = None
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        out: list[Path] = []
+        for p in log_dir.glob("junk_deleted_*.csv"):
+            if since is not None:
+                try:
+                    when = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc)
+                except OSError:
+                    continue
+                if when < since:
+                    continue
+            out.append(p)
+        return sorted(out)
+
+    def verify_effect(self, ctx: RunContext, result: StageResult) -> list[str]:
+        """Confirm each file went, each row went with it, and a list exists.
+
+        This stage now deletes real music on a regex match, inside Act 1.
+        Three things must be true afterwards:
+
+        The file is gone. A delete reported as a success that did not
+        happen leaves a CATALOGUED row pointing at junk, and the next run
+        tries again for ever.
+
+        The row no longer reads CATALOGUED. Otherwise the library still
+        counts a file that is not there.
+
+        The delete list exists for this run. Without it there is no record
+        of what went, which is the only safety this stage has now that the
+        file itself cannot be got back.
+        """
+        rows = ctx.conn.execute(
+            """
+            SELECT file_path FROM events
+             WHERE stage = ? AND event_type = 'FILE_DELETED' AND run_id = ?
+             ORDER BY id DESC LIMIT 12
+            """,
+            (self.NAME, ctx.run_id),
+        ).fetchall()
+        if result.files_changed and not rows:
+            return [
+                f"stage reported {result.files_changed} deleted file(s) but the "
+                f"event log has no FILE_DELETED for this run"
+            ]
+
+        problems: list[str] = []
+        for r in rows:
+            path = Path(r["file_path"])
+            if path.exists():
+                problems.append(f"file logged as deleted is still on disk: {path.name}")
+            still = ctx.conn.execute(
+                "SELECT COUNT(*) FROM archive WHERE status = 'CATALOGUED' AND file_path = ?",
+                (str(path),),
+            ).fetchone()[0]
+            if still:
+                problems.append(f"{path.name} is gone from disk but its row is still CATALOGUED")
+
+        if result.files_changed and not self._delete_list_for_run(ctx):
+            problems.append(
+                "no delete list in RUNS/LOGS for this run -- files went with no "
+                "record of what they were"
+            )
+        return problems
+
+    def run(self, ctx: RunContext) -> StageResult:
+        result = self._make_result(dry_run=False)
+        candidates, matches = self._matches(ctx)
 
         result.notes.append(f"scanned: {len(candidates)}")
         result.notes.append(f"matched: {len(matches)}")
@@ -624,88 +623,63 @@ class TributeQuarantineStage(BaseStage):
             ctx.record_stage(result)
             return result
 
-        batch_date = self._batch_date(ctx)
-        moved: list[dict] = []
-        for row, reason in matches:
-            result.files_processed += 1
-            source = Path(row["file_path"])
-            if not source.exists():
-                result.files_errored += 1
-                result.errors.append(f"{source}: file missing on disk")
-                continue
+        # Before the first unlink: the exact list, and the originals the
+        # knock-offs name. Both are the only record once the file is gone.
+        wanted, named, added = self._add_to_wanted_list(ctx, matches)
+        log_path = self._write_delete_list(ctx, matches, wanted)
+        result.notes.append(f"delete list: {log_path}")
+        if named:
+            result.notes.append(
+                f"wanted list: {named} original(s) named, {added} new "
+                f"line(s) in {ctx.config.tunemymusic_csv_path.name}"
+            )
 
-            target = self._target_path(ctx, row, source)
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(source), str(target))
-            except OSError as exc:
-                result.files_errored += 1
-                result.errors.append(f"{source.name}: {exc}")
-                continue
-
-            # archive.file_path is UNIQUE, so this UPDATE can raise
-            # IntegrityError when another row already holds the destination.
-            # IntegrityError is not an OSError, so the handler above never saw
-            # it: the exception escaped mid-loop with the file already moved,
-            # leaving disk and database disagreeing and -- because the
-            # manifest is written after the loop -- no restore script at all.
-            # Reported as P0-D on 2026-09-09. Revert the move so the two stay
-            # in step; if the revert also fails, say so loudly rather than
-            # continuing quietly.
-            try:
-                ctx.conn.execute(
-                    "UPDATE archive SET status = 'TRIBUTE_REVIEW', file_path = ? WHERE id = ?",
-                    (str(target), row["id"]),
-                )
-            except sqlite3.IntegrityError as exc:
+        ledger = open_hash_index(ctx.config.hash_index_path)
+        ensure_deny_list(ledger)
+        try:
+            for row, reason in matches:
+                result.files_processed += 1
+                source = Path(row["file_path"])
+                if not source.exists():
+                    result.files_errored += 1
+                    result.errors.append(f"{source}: file missing on disk")
+                    continue
                 try:
-                    shutil.move(str(target), str(source))
-                    note = "move reverted"
-                except OSError as revert_exc:
-                    note = (
-                        f"COULD NOT REVERT -- {source.name} is at {target} on "
-                        f"disk while its row still points at {source}; needs a "
-                        f"manual fix ({revert_exc})"
+                    ctx.log_event(
+                        "FILE_DELETED",
+                        file_path=str(source),
+                        old_value="CATALOGUED",
+                        new_value="DELETED",
+                        stage=self.NAME,
+                        note=f"{reason}; junk deleted, list {log_path.name}",
                     )
-                logger.error(
-                    "[%s] DB collision for %s -> %s (%s); %s", self.NAME, source, target, exc, note
-                )
-                result.files_errored += 1
-                result.errors.append(f"{source.name}: DB collision, {note}")
-                continue
-            ctx.log_event(
-                "TRIBUTE_QUARANTINED",
-                file_path=str(target),
-                old_value=str(source),
-                new_value=str(target),
-                stage=self.NAME,
-                note=reason,
-            )
-            moved.append(
-                {
-                    "source": str(source),
-                    "destination": str(target),
-                    "reason": reason,
-                    "artist": row.get("artist") or "",
-                    "title": row.get("title") or "",
-                }
-            )
-            result.files_changed += 1
-            logger.info("[tribute-quarantine] %s -> %s (%s)", source, target, reason)
-
-        ctx.conn.commit()
-
-        if moved:
-            manifest_path, restore_path = self._write_manifest_and_restore_script(
-                ctx, batch_date, moved
-            )
-            result.notes.append(f"quarantined {len(moved)} file(s)")
-            result.notes.append(f"manifest: {manifest_path}")
-            result.notes.append(f"restore script: {restore_path}")
-
-            wanted_path = self._write_wanted_list(ctx, batch_date, moved)
-            if wanted_path is not None:
-                result.notes.append(f"wanted list: {wanted_path}")
+                    ctx.conn.execute(
+                        "UPDATE archive SET status = 'DELETED' WHERE id = ?", (row["id"],)
+                    )
+                    if row.get("audio_hash"):
+                        deny_hash(
+                            ledger,
+                            row["audio_hash"],
+                            f"junk deleted ({reason})",
+                            str(source),
+                        )
+                    # Records, then the file, then one commit, as
+                    # HoldExpiryStage moves: a crash before the commit leaves
+                    # a row whose file is gone, which Ghost finds. The other
+                    # order can lose a file with nothing recorded as gone.
+                    source.unlink()
+                except (OSError, sqlite3.Error) as exc:
+                    ledger.rollback()
+                    ctx.conn.rollback()
+                    result.files_errored += 1
+                    result.errors.append(f"{source.name}: {exc}")
+                    continue
+                ledger.commit()
+                ctx.conn.commit()
+                result.files_changed += 1
+                logger.info("[tribute-quarantine] deleted %s (%s)", source, reason)
+        finally:
+            ledger.close()
 
         if result.files_errored:
             result.success = False
@@ -715,26 +689,11 @@ class TributeQuarantineStage(BaseStage):
 
     def dry_run(self, ctx: RunContext) -> StageResult:
         result = self._make_result(dry_run=True)
-        candidates = self._get_candidates(ctx)
-        known = _library_artists(ctx.conn)
-        kept = _kept_songs(ctx.config.meta_dir)
-
-        matches = []
-        for row in candidates:
-            if _song_key(row.get("artist") or "", row.get("title") or "") in kept:
-                continue
-            matched, reason = is_junk(
-                row.get("artist") or "",
-                row.get("title") or "",
-                row.get("album") or "",
-                known_artist=comparison_key(row.get("artist") or "") in known,
-            )
-            if matched:
-                matches.append((row, reason))
+        candidates, matches = self._matches(ctx)
 
         result.files_processed = len(matches)
-        result.notes.append(f"[DRY RUN] scanned {len(candidates)}, would quarantine {len(matches)}")
-        result.notes.append("  no files moved, no DB changes")
+        result.notes.append(f"[DRY RUN] scanned {len(candidates)}, would delete {len(matches)}")
+        result.notes.append("  no files deleted, no DB changes")
         for row, reason in matches[:20]:
             result.notes.append(f"  {row.get('artist')} — {row.get('title')}  ({reason})")
         if len(matches) > 20:

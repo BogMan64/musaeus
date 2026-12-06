@@ -9,9 +9,11 @@
    Separately, the album pattern \\brelax had no closing \\b, so "Relaxin'
    with the Miles Davis Quintet" matched.
 
-4. The restore scripts both stages write put raw paths inside double
-   quotes under `set -u`. "If I Had $1,000,000" stopped the script at that
-   line; a path holding $(...) or backticks would have run as a command.
+4. The restore scripts the quoting-sensitive stages wrote put raw paths
+   inside double quotes under `set -u`. "If I Had $1,000,000" stopped the
+   script at that line; a path holding $(...) or backticks would have run
+   as a command. Only DupeResolverStage writes one now: the tribute stage
+   deletes and records the file instead (REVIEW/ removed 2026-12-06).
 """
 
 from __future__ import annotations
@@ -159,20 +161,16 @@ _NAMES = [
 ]
 
 
-@pytest.mark.parametrize("stage", [TributeQuarantineStage, DupeResolverStage])
-def test_restore_script_puts_back_paths_with_shell_characters(ctx, tmp_path, stage):
+def test_restore_script_puts_back_paths_with_shell_characters(ctx, tmp_path):
     moves = []
     for n, name in enumerate(_NAMES):
         source = ctx.alac_library / "Artist" / f"Album {n}" / name
         destination = tmp_path / "REVIEW_HOLD" / f"{n}" / name
         destination.parent.mkdir(parents=True)
         destination.write_bytes(name.encode())
-        move = {"source": str(source), "destination": str(destination)}
-        if stage is TributeQuarantineStage:
-            move["reason"] = "test"  # the resolver's manifest has no such column
-        moves.append(move)
+        moves.append({"source": str(source), "destination": str(destination)})
 
-    _, script = stage()._write_manifest_and_restore_script(ctx, "2026-01-15", moves)
+    _, script = DupeResolverStage()._write_manifest_and_restore_script(ctx, "2026-01-15", moves)
     if os.name == "nt":
         command = [sys.executable, str(script.with_suffix(".py"))]
     else:
@@ -198,8 +196,7 @@ def test_restore_script_puts_back_paths_with_shell_characters(ctx, tmp_path, sta
             assert Path(m["source"]).read_bytes() == Path(m["source"]).name.encode()
 
 
-@pytest.mark.parametrize("stage", [TributeQuarantineStage, DupeResolverStage])
-def test_python_restore_script_never_overwrites_an_existing_source(ctx, tmp_path, stage):
+def test_python_restore_script_never_overwrites_an_existing_source(ctx, tmp_path):
     source = ctx.alac_library / "Artist" / "Album" / "original.m4a"
     destination = tmp_path / "REVIEW_HOLD" / "replacement.m4a"
     source.parent.mkdir(parents=True)
@@ -207,10 +204,8 @@ def test_python_restore_script_never_overwrites_an_existing_source(ctx, tmp_path
     source.write_bytes(b"original")
     destination.write_bytes(b"replacement")
     move = {"source": str(source), "destination": str(destination)}
-    if stage is TributeQuarantineStage:
-        move["reason"] = "test"
 
-    _, script = stage()._write_manifest_and_restore_script(ctx, "2026-01-15", [move])
+    _, script = DupeResolverStage()._write_manifest_and_restore_script(ctx, "2026-01-15", [move])
     run = subprocess.run(
         [sys.executable, str(script.with_suffix(".py"))], capture_output=True, text=True, check=True
     )

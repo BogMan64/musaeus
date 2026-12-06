@@ -1,9 +1,10 @@
 """A held duplicate is finalized and legitimately placed -- not misplaced.
 
 DUPE_REVIEW rows carry finalized_at, so audit's "must live under a final
-root" check applies to them. The review queue used to sit inside
-ALAC-Archival and passed for free; after it moved to vault_root/REVIEW on
-2026-09-20 every held row was reported misplaced (198 errors, audit FAILED).
+root" check applies to them. The hold moved out of Libraries/ to
+vault_root/REVIEW on 2026-09-20, and when REVIEW/ was removed on
+2026-12-06 it moved again to QUARANTINE/DUPES_MOVED. Each move reported
+every held row misplaced until the new root was added.
 """
 
 from pathlib import Path
@@ -14,8 +15,10 @@ def test_audit_counts_the_review_queues_among_its_final_roots():
         encoding="utf-8"
     )
     block = src.split("final_roots = [", 1)[1].split("]", 1)[0]
-    assert "dupes_review_dir" in block, "held dupes would be reported misplaced"
-    assert "tribute_review_dir" in block
+    assert "dupes_quarantine_dir" in block, "held dupes would be reported misplaced"
+    # The tribute hold is gone (REVIEW/ removed 2026-12-06): junk is deleted,
+    # so no root for it exists or should.
+    assert "tribute_review_dir" not in block
     assert "alac_archive" in block
     # Not ALAC_Library since 2026-09-27: it holds the Lossless edition, and a
     # row pointing there is a copy posing as a master (the retired bake's

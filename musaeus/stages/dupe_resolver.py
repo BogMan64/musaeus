@@ -17,7 +17,11 @@ loudness measurement is wasted on a file that's about to be set aside
 anyway.
 
 Destination shape:
-    ALAC-Library/DUPES_MOVED_FOR_REVIEW/<YYYY-MM-DD>/<Artist>/<Album>/<Track>.ext
+    QUARANTINE/DUPES_MOVED/<YYYY-MM-DD>/<Artist>/<Album>/<Track>.ext
+
+(Grey moved it there on 2026-12-06, when the top-level REVIEW/ folder was
+removed. The event name DUPE_MOVED_FOR_REVIEW is kept for history, and the
+file is still reversible until the 30-day hold expires.)
 
 Same dated-batch-folder convention as Finalize's own output, same
 Artist/Album/Track naming (via organize.py's build_track_filename/
@@ -1164,8 +1168,9 @@ class _MoveLog:
 class DupeResolverStage(BaseStage):
     """
     DupeResolver — physically relocate duplicate-group losers into
-    ALAC-Library/DUPES_MOVED_FOR_REVIEW/, mirroring ALAC-Library's own
-    Artist/Album/Track shape. Never deletes; always reversible.
+    QUARANTINE/DUPES_MOVED/, mirroring the library's own Artist/Album/Track
+    shape. It does not delete; the loser waits there until the 30-day hold
+    either returns it or expires it.
     """
 
     def verify_effect(self, ctx: RunContext, result: StageResult) -> list[str]:
@@ -1214,7 +1219,7 @@ class DupeResolverStage(BaseStage):
         moved: set[str] = set()
         reserved: set[Path] = set()
         batch_date = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
-        review_dir = cfg.dupes_review_dir
+        review_dir = cfg.dupes_quarantine_dir
         # A catalogue row at the destination stops the real move (unique
         # file_path): shown as blocked (Codex review of #230, round 3).
         owned = {r[0] for r in conn.execute("SELECT file_path FROM archive")}
@@ -1238,7 +1243,7 @@ class DupeResolverStage(BaseStage):
             moved.add(str(source))
             actions.append(
                 {
-                    "action": "blocked" if str(target) in owned else "move to REVIEW",
+                    "action": "blocked" if str(target) in owned else "move to QUARANTINE",
                     "source": str(source),
                     "destination": str(target),
                     "reason": f"duplicate {loser.get('duplicate_type') or 'unknown'}; "
@@ -1326,7 +1331,10 @@ class DupeResolverStage(BaseStage):
                 loser["duplicate_type"] = "EXACT"
                 if Path(members[0]["file_path"]).exists():
                     add(loser, members[0], f"exacthash_{index:06d}")
-        return actions, "current duplicate copies to move to REVIEW; later detections are unknown"
+        return (
+            actions,
+            "current duplicate copies to move to QUARANTINE; later detections are unknown",
+        )
 
     NAME = "dupe-resolver"
 
@@ -1350,7 +1358,7 @@ class DupeResolverStage(BaseStage):
         artist_safe = sanitize_path_component(artist)
         album_safe = sanitize_path_component(album)
 
-        target_dir = ctx.config.dupes_review_dir / batch_date / artist_safe / album_safe
+        target_dir = ctx.config.dupes_quarantine_dir / batch_date / artist_safe / album_safe
         candidate = target_dir / new_filename
         return unique_path(candidate)
 
@@ -1368,7 +1376,7 @@ class DupeResolverStage(BaseStage):
         workable across thousands of rows.
         Returns (manifest_path, restore_script_path).
         """
-        log = _MoveLog(ctx.config.dupes_review_dir / batch_date)
+        log = _MoveLog(ctx.config.dupes_quarantine_dir / batch_date)
         for m in moves:
             log.before_move(m["source"], m["destination"])
             log.after_move(m)
@@ -1420,7 +1428,7 @@ class DupeResolverStage(BaseStage):
         keeper = next(by_path[p] for p in kept if Path(p).exists())
         batch_date = _batch_date(ctx)
         moved: list[dict] = []
-        self._log = _MoveLog(ctx.config.dupes_review_dir / batch_date)
+        self._log = _MoveLog(ctx.config.dupes_quarantine_dir / batch_date)
         self._move_losers(
             ctx,
             result,
@@ -1642,7 +1650,7 @@ class DupeResolverStage(BaseStage):
             # turns into " (2)" -- a rename of a file nobody asked to move,
             # repeated on every run (2026-09-25, two Badfinger review copies).
             # Close the group so it is not retried.
-            if source.is_relative_to(ctx.config.dupes_review_dir):
+            if source.is_relative_to(ctx.config.dupes_quarantine_dir):
                 result.files_skipped += 1
                 result.notes.append(f"[{dtype}] left {source.name}: already in the review folder")
                 if update_duplicates_table and not dry_run:
@@ -1792,7 +1800,7 @@ class DupeResolverStage(BaseStage):
 
         batch_date = _batch_date(ctx)
         moved: list[dict] = []
-        self._log = None if dry_run else _MoveLog(ctx.config.dupes_review_dir / batch_date)
+        self._log = None if dry_run else _MoveLog(ctx.config.dupes_quarantine_dir / batch_date)
         # Source-path -> group_id, accumulated across every group processed
         # in this _resolve() call. See _move_losers' docstring: a single
         # physical file often gets staged into more than one group, and

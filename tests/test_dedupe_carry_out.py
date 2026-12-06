@@ -128,8 +128,8 @@ def test_a_finished_set_moves_its_archived_copies_at_once(ctx, monkeypatch):
     studio, live = _pair(ctx)
     _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")  # keep the live copy, archive the studio one
     assert live.exists() and not studio.exists(), "not carried out at once"
-    assert len(list(ctx.config.dupes_review_dir.rglob("*.m4a"))) == 1, "not in review"
-    assert list((ctx.config.dupes_review_dir).rglob("restore_*.sh")), "no restore script"
+    assert len(list(ctx.config.dupes_quarantine_dir.rglob("*.m4a"))) == 1, "not in review"
+    assert list((ctx.config.dupes_quarantine_dir).rglob("restore_*.sh")), "no restore script"
     assert _kept_mark(ctx, live)
     assert _statuses(ctx) == {"live.m4a@near_x": "keep", "studio.m4a@near_x": "archive"}
 
@@ -335,7 +335,7 @@ def test_two_carry_outs_keep_two_restore_scripts_and_finish_their_runs(ctx, monk
     _copy(ctx, "x.m4a", "near_y")
     _copy(ctx, "y.m4a", "near_y", album="Live at the Fillmore", codec="aac", rate=256_000)
     _console(ctx, monkeypatch, "2k\n1a\ny\n2k\n1a\ny\nq\n")
-    assert len(list(ctx.config.dupes_review_dir.rglob("restore_*.sh"))) == 2
+    assert len(list(ctx.config.dupes_quarantine_dir.rglob("restore_*.sh"))) == 2
     starts, ends = (
         ctx.conn.execute("SELECT COUNT(*) FROM events WHERE event_type = ?", (e,)).fetchone()[0]
         for e in ("RUN_START", "RUN_END")
