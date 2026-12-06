@@ -95,6 +95,22 @@ removes them in reviewed batches. Full detail in the sections below.
   file it could not file as a failed stage. The guard tests the resolved
   target, not the ideal path: a song already filed at its collision name is a
   no-op, and a third copy takes the next free ` (N)` (CodeRabbit on #366).
+- `scripts/musaeus_relink_recovered_dupes.py` derived its ledger and library
+  paths from a hardcoded `ALAC-Library/_history/hash_index.db`, a tree that
+  does not exist; the real ones are `Libraries/ALAC_Library` and
+  `_db_backups/hash_index.db`, and config is the only place they are built
+  (audit 2026-12-01, L7). With the right path the other three defects armed:
+  the dry run opened the catalogue with a plain `sqlite3.connect` and attached
+  the ledger by name, so a mis-set path left two empty databases behind; the
+  `SAVEPOINT` was created after the move, so one that could not be created
+  left the audio at the new path with its row still naming the old one; and a
+  move that failed counted as a skip, so the run exited 0 with the row still
+  in the hold. The savepoint is now created before the bytes leave the hold,
+  the dry run opens `mode=ro`, the ledger is read on its own read-only
+  connection and its hashes copied into a temp table, so nothing depends on
+  an ATTACH of a `file:` URI being honoured, that fill is committed before the
+  archive query so no stale WAL snapshot can block the first `UPDATE`, and a
+  failed move is a failed row and a non-zero exit.
 - `scripts/musaeus_relink_recovered_dupes.py` moved a held file and marked it
   `CATALOGUED` without re-hashing it, so a truncated copy, a different take or
   rot could be filed under a recording it is not (audit 2026-12-01, M18). It
