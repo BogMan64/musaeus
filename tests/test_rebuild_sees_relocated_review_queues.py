@@ -60,12 +60,55 @@ def test_without_cfg_the_old_in_library_layout_still_works(cfg):
     assert _status_for(p, cfg.alac_library) == "DUPE_REVIEW"
 
 
+def test_a_file_in_the_legacy_tribute_tree_is_still_tribute_review(cfg):
+    """TRIBUTE_REVIEW is no longer written, but an old tree may still hold
+    rows. Rebuild must agree with promote, which counts it as a rebuilt
+    status (CodeRabbit, #368)."""
+    p = cfg.tribute_review_dir / "2026-09-01" / "Karaoke Channel" / "t.m4a"
+    assert _status_for(p, cfg.alac_library, cfg) == "TRIBUTE_REVIEW"
+
+
 def test_scan_walks_the_review_queues_when_they_sit_outside_the_library():
     src = (Path(__file__).resolve().parent.parent / "musaeus" / "rebuild_from_disk.py").read_text(
         encoding="utf-8"
     )
     assert "scan_roots" in src, "scan no longer walks extra roots"
     assert "dupes_quarantine_dir" in src
-    # TRIBUTE_REVIEW is a historical status only: the folder was removed
-    # with REVIEW/ on 2026-12-06 and rebuild must not look for it.
-    assert "tribute_review_dir" not in src
+    # An old REVIEW/TRIBUTE_REMOVED tree still has to be scanned until it
+    # empties, or promote refuses the rows it holds.
+    assert "tribute_review_dir" in src
+
+
+def test_overlapping_hold_roots_scan_each_file_once(tmp_path):
+    """A quarantine override may point at the vault's REVIEW folder, making
+    both hold roots the same tree. A duplicate listing violates
+    UNIQUE(file_path) and doubles the hashing work (CodeRabbit, #368)."""
+    from musaeus.db import open_db
+    from musaeus.rebuild_from_disk import scan_and_rebuild
+
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=tmp_path / "REVIEW",
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=tmp_path / "Libraries" / "ALAC_Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    cfg.alac_library.mkdir(parents=True)
+    cfg.alac_archive.mkdir(parents=True)
+    held = cfg.dupes_quarantine_dir / "2026-12-06" / "Artist" / "Album" / "t.m4a"
+    held.parent.mkdir(parents=True)
+    held.write_bytes(b"FAKE AUDIO")
+
+    conn = open_db(cfg.db_path)
+    try:
+        summary = scan_and_rebuild(conn, cfg, compute_hashes=False)
+    finally:
+        conn.close()
+
+    assert summary["scanned"] == 1, "the same file was scanned twice"
+    # The fake bytes cannot be probed; what must not appear is the duplicate
+    # insert's UNIQUE(file_path) failure.
+    assert not [e for e in summary["errors"] if "UNIQUE" in e], summary["errors"]

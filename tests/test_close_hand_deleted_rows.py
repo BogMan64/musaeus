@@ -8,6 +8,7 @@ instead of stopping (Codex on #322).
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -37,9 +38,9 @@ def test_the_emptied_prefixes_are_the_2026_11_11_layout(tmp_path, monkeypatch):
     script that follows it closes none of the rows it was written for.
     """
     script = _script(tmp_path, monkeypatch)
-    review_prefix = str(tmp_path / "REVIEW" / "DUPES_MOVED") + "/"
+    review_prefix = str(tmp_path / "REVIEW" / "DUPES_MOVED") + os.sep
     assert review_prefix in script.EMPTIED
-    assert str(script.CFG.dupes_quarantine_dir) + "/" not in script.EMPTIED
+    assert str(script.CFG.dupes_quarantine_dir) + os.sep not in script.EMPTIED
 
 
 def test_a_missing_ledger_is_refused_not_created(tmp_path, monkeypatch):

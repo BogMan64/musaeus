@@ -16,9 +16,9 @@ def test_audit_counts_the_review_queues_among_its_final_roots():
     )
     block = src.split("final_roots = [", 1)[1].split("]", 1)[0]
     assert "dupes_quarantine_dir" in block, "held dupes would be reported misplaced"
-    # The tribute hold is gone (REVIEW/ removed 2026-12-06): junk is deleted,
-    # so no root for it exists or should.
-    assert "tribute_review_dir" not in block
+    # A legacy REVIEW/TRIBUTE_REMOVED tree may still hold finalized rows
+    # while it empties; they are legitimately placed until then.
+    assert "tribute_review_dir" in block
     # A hold left in REVIEW/DUPES_MOVED by an older version is still a
     # legitimate final home until that tree is emptied.
     assert "legacy_dupes_review_dir" in block

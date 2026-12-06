@@ -67,21 +67,26 @@ removes them in reviewed batches. Full detail in the sections below.
   `QUARANTINE/DUPES_MOVED/<date>/<Artist>/<Album>/` with status
   `DUPE_REVIEW`, and the existing 30-day `HoldExpiryStage` rule covers it.
   (`QUARANTINE/BITROT_DAMAGED` is the exception: damaged files set aside by
-  a repair are not expired, because their replacement is wanted.) A hold
-  left in `REVIEW/DUPES_MOVED` by an older version keeps expiring and keeps
-  counting as a final home until that tree is emptied. `dupes_review_dir`
-  is renamed
+  a repair are not expired, because their replacement is wanted.) Holds
+  left in `REVIEW/DUPES_MOVED` or `REVIEW/TRIBUTE_REMOVED` by an older
+  version keep expiring and keep counting as a final home until those trees
+  are emptied. `dupes_review_dir` is renamed
   `dupes_quarantine_dir`; `tribute_review_dir` survives only as a legacy
   read-only accessor for old restore scripts and is no longer created.
   Tribute/karaoke/meditation junk is deleted in the run, not moved: before
-  the first unlink the stage writes `RUNS/LOGS/junk_deleted_<stamp>.csv`
-  naming every file and its reason, and puts the original a knock-off names
-  on `MetaData/TuneMyMusic.csv` so the real recording can be found again.
-  Each deleted row keeps a `DELETED` tombstone and its audio hash goes on
-  the deny list, so the same junk cannot be re-ingested -- except a row
-  with no recorded audio hash, and except audio another file still holds:
-  denying that would refuse the survivor. Bitrot's damaged aside moved
-  from `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`.
+  the first unlink the stage writes
+  `RUNS/LOGS/junk_deleted_<stamp>_<run id>.csv` naming every file and its
+  reason, and puts the original a knock-off names on
+  `MetaData/TuneMyMusic.csv` so the real recording can be found again. A
+  file is only deleted when it still holds the audio the row records; a
+  row with no audio hash is kept until Sentinel records one, and a file
+  whose check cannot finish is kept for a later run. Each deleted row keeps
+  a `DELETED` tombstone and its audio hash goes on the deny list, so the
+  same junk cannot be re-ingested -- except audio another file still holds:
+  denying that would refuse the survivor. A `DELETED` row is history, not
+  a claim on its old path, so a new recording downloaded there is ingested
+  and judged on its own. Bitrot's damaged aside moved from
+  `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

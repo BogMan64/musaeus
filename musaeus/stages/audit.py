@@ -215,9 +215,10 @@ class AuditStage(BaseStage):
             for r in (
                 ctx.config.alac_archive,
                 ctx.config.dupes_quarantine_dir,
-                # A hold from before 2026-12-06 still on disk: its rows are
-                # legitimately placed until the tree is emptied.
+                # Holds from before 2026-12-06 still on disk: their rows are
+                # legitimately placed until those trees are emptied.
                 ctx.config.legacy_dupes_review_dir,
+                ctx.config.tribute_review_dir,
             )
             if r.exists()
         ]

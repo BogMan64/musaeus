@@ -11,7 +11,7 @@ import pytest
 
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
-from musaeus.db import get_archive_count, open_db
+from musaeus.db import get_archive_count, open_db, upsert_archive
 from musaeus.stages.base import StageError
 from musaeus.stages.ingest import IngestStage, _scan_inbox
 
@@ -148,6 +148,25 @@ class TestIngestRun:
         assert r2.files_changed == 0  # nothing new
         assert r2.files_skipped == 3  # all known
         assert get_archive_count(conn2) == 3
+
+    def test_a_deleted_rows_path_does_not_block_a_new_recording(self, ctx):
+        """A DELETED row is history, not a claim on its old path.
+
+        Junk is now unlinked in place and keeps its row. If a later download
+        lands at the same path, intake must judge it (the deny list refuses
+        the same audio) rather than skip it by path alone.
+        """
+        path = ctx.inbox / "track01.flac"
+        upsert_archive(ctx.conn, {"file_path": str(path), "status": "DELETED"})
+        ctx.conn.commit()
+
+        result = IngestStage().execute(ctx)
+
+        status = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()["status"]
+        assert status == "PENDING"
+        assert result.files_changed == 3
 
     def test_status_is_pending(self, ctx):
         IngestStage().execute(ctx)

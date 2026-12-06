@@ -309,9 +309,18 @@ def diagnose(cfg: MusicConfig) -> Report:
     #     getattr, not attribute access: diagnose() is called in tests with a
     #     stand-in config that carries only the keys a given test needs, the
     #     same reason _authority_disagreements reaches for meta_dir that way.
-    review_dirs = [
-        d for d in (getattr(cfg, "dupes_quarantine_dir", None),) if d is not None and d.exists()
-    ]
+    review_dirs = list(
+        dict.fromkeys(
+            d
+            for d in (
+                getattr(cfg, "dupes_quarantine_dir", None),
+                # A tree from before 2026-12-06 may still hold untracked
+                # files while it empties; the library scan never visits it.
+                getattr(cfg, "legacy_dupes_review_dir", None),
+            )
+            if d is not None and d.exists()
+        )
+    )
     stranded = [
         p
         for d in review_dirs

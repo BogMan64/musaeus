@@ -230,8 +230,9 @@ class HoldExpiryStage(BaseStage):
         corrupted = cfg.quarantine / "corrupted"
         roots = (
             cfg.dupes_quarantine_dir,
-            # A hold from before 2026-12-06 keeps expiring until it empties.
+            # Holds from before 2026-12-06 keep expiring until they empty.
             cfg.legacy_dupes_review_dir,
+            cfg.tribute_review_dir,
             cfg.quarantine / "denied",
             corrupted,
         )

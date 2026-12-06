@@ -219,6 +219,9 @@ def wanted_pairs(
     ("Earth, Wind & Fire" does not, but a credited project name can), and
     splitting at the first delimiter would then write the wrong artist.
     """
+    # Materialised once: a one-shot iterator would be consumed by the first
+    # ownership check, letting a knock-off vouch for itself (CodeRabbit, #368).
+    exclude_paths = tuple(exclude_paths)
     pairs: list[tuple[str, str]] = []
     for item in quarantined:
         title = item.get("title") or ""

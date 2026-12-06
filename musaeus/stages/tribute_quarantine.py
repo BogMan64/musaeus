@@ -367,6 +367,11 @@ class TributeQuarantineStage(BaseStage):
 
     NAME = "tribute-quarantine"
 
+    #: The list run() wrote for this run. verify_effect checks this exact
+    #: path, so another run's list in the same window cannot stand in for a
+    #: missing one (CodeRabbit, #368).
+    _delete_list_path: Path | None = None
+
     @classmethod
     def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
         """List the arrivals this run would delete, with the reason."""
@@ -533,8 +538,15 @@ class TributeQuarantineStage(BaseStage):
         is True only when a surviving copy was disproved.
         """
         if not row.get("audio_hash"):
-            # Nothing recorded to check against, and nothing to deny.
-            return "", False
+            # Tag matching alone cannot tell the row's recording from a
+            # stranger filed at the same path, and there is no hash to check
+            # or deny. Defer the delete until Sentinel has recorded one
+            # (CodeRabbit, #368).
+            return (
+                "no audio hash is recorded, so the file cannot be checked; "
+                "kept until its identity is known",
+                False,
+            )
         problem = identity_problem(row)
         if problem:
             return problem, False
@@ -593,27 +605,28 @@ class TributeQuarantineStage(BaseStage):
         return path
 
     def _delete_list_for_run(self, ctx: RunContext) -> list[Path]:
-        """The delete list this run wrote, by the run's start time."""
+        """The delete list this run wrote -- named for this run, not the clock.
+
+        Matching on modification time let another run's list satisfy the
+        check in the same window (CodeRabbit, #368). run() records the exact
+        path it created; a direct verification (a recovery, or a test) falls
+        back to a name that carries this run's id, including the `_<n>`
+        collision suffix.
+        """
+        recorded = self._delete_list_path
+        if recorded is not None:
+            return [recorded] if recorded.is_file() else []
         log_dir = ctx.runs_root / "LOGS"
         if not log_dir.is_dir():
             return []
-        started = getattr(ctx, "started_at", None)
-        try:
-            since = datetime.fromisoformat(started) if started else None
-        except (TypeError, ValueError):
-            since = None
-        if since is not None and since.tzinfo is None:
-            since = since.replace(tzinfo=timezone.utc)
+        suffix = f"_{ctx.run_id}"
         out: list[Path] = []
         for p in log_dir.glob("junk_deleted_*.csv"):
-            if since is not None:
-                try:
-                    when = datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc)
-                except OSError:
-                    continue
-                if when < since:
-                    continue
-            out.append(p)
+            stem = p.stem
+            if not (stem.endswith(suffix) or re.fullmatch(rf".*{re.escape(suffix)}_\d+", stem)):
+                continue
+            if p.is_file():
+                out.append(p)
         return sorted(out)
 
     def verify_effect(self, ctx: RunContext, result: StageResult) -> list[str]:
@@ -668,6 +681,7 @@ class TributeQuarantineStage(BaseStage):
 
     def run(self, ctx: RunContext) -> StageResult:
         result = self._make_result(dry_run=False)
+        self._delete_list_path = None
         candidates, matches = self._matches(ctx)
 
         result.notes.append(f"scanned: {len(candidates)}")
@@ -677,10 +691,35 @@ class TributeQuarantineStage(BaseStage):
             ctx.record_stage(result)
             return result
 
+        # Ask every question before the first unlink, so the list names only
+        # files that are really about to go.
+        to_delete: list[tuple[dict, str, bool]] = []
+        for row, reason in matches:
+            result.files_processed += 1
+            source = Path(row["file_path"])
+            if not source.exists():
+                result.files_errored += 1
+                result.errors.append(f"{source}: file missing on disk")
+                continue
+            problem, deny_safe = self._deletion_problem(ctx, row)
+            if problem:
+                result.files_skipped += 1
+                result.notes.append(f"kept: {source.name} -- {problem}")
+                continue
+            to_delete.append((row, reason, deny_safe))
+
+        if not to_delete:
+            result.notes.append("nothing to delete — every match was kept")
+            ctx.record_stage(result)
+            return result
+
         # Before the first unlink: the exact list, and the originals the
         # knock-offs name. Both are the only record once the file is gone.
         wanted, named, added = self._add_to_wanted_list(ctx, matches)
-        log_path = self._write_delete_list(ctx, matches, wanted)
+        log_path = self._write_delete_list(
+            ctx, [(row, reason) for row, reason, _ in to_delete], wanted
+        )
+        self._delete_list_path = log_path
         result.notes.append(f"delete list: {log_path}")
         if named:
             result.notes.append(
@@ -691,17 +730,12 @@ class TributeQuarantineStage(BaseStage):
         ledger = open_hash_index(ctx.config.hash_index_path)
         ensure_deny_list(ledger)
         try:
-            for row, reason in matches:
-                result.files_processed += 1
+            for row, reason, deny_safe in to_delete:
                 source = Path(row["file_path"])
                 if not source.exists():
+                    # Vanished between the checks and the unlink.
                     result.files_errored += 1
                     result.errors.append(f"{source}: file missing on disk")
-                    continue
-                problem, deny_safe = self._deletion_problem(ctx, row)
-                if problem:
-                    result.files_skipped += 1
-                    result.notes.append(f"kept: {source.name} -- {problem}")
                     continue
                 try:
                     ctx.log_event(

@@ -51,8 +51,15 @@ def _scan_inbox(inbox: Path) -> list[Path]:
 
 
 def _known_paths(conn) -> set[str]:  # type: ignore[type-arg]
-    """Return the set of file_path strings already in the archive."""
-    rows = conn.execute("SELECT file_path FROM archive").fetchall()
+    """Return the set of file_path strings already in the archive.
+
+    A DELETED row is history, not a claim on its old path. The tribute stage
+    now unlinks junk in place and keeps the row, so a later download at the
+    same path must be judged as new -- by the deny list, if it is the same
+    audio, or on its own merits if it is a different recording
+    (CodeRabbit, #368).
+    """
+    rows = conn.execute("SELECT file_path FROM archive WHERE status <> 'DELETED'").fetchall()
     return {row["file_path"] for row in rows}
 
 

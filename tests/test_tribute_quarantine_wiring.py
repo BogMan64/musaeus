@@ -115,7 +115,8 @@ def _scene(tmp_path: Path, *, gone=True, listed=True):
     if not gone:
         source.write_bytes(b"x")
     if listed:
-        (logs / "junk_deleted_20260901T000000Z.csv").write_text(
+        # The list is named for the run; another run's list must not count.
+        (logs / "junk_deleted_20260901T000000Z_run_test.csv").write_text(
             "source,artist,title,album,reason,wanted\n", encoding="utf-8"
         )
     return runs, source
@@ -151,20 +152,14 @@ def test_a_missing_delete_list_is_reported(conn, tmp_path: Path) -> None:
     assert any("no delete list" in p for p in problems)
 
 
-def test_a_list_from_an_earlier_run_does_not_count(conn, tmp_path: Path) -> None:
-    import os
-    import time
-
+def test_another_runs_list_in_the_same_window_does_not_count(conn, tmp_path: Path) -> None:
+    """A list from a different run, written at the same moment, is not this
+    run's record (CodeRabbit, #368)."""
     runs, source = _scene(tmp_path, listed=False)
-    logs = runs / "LOGS"
-    old = logs / "junk_deleted_20200101T000000Z.csv"
-    old.write_text("source,artist,title,album,reason,wanted\n", encoding="utf-8")
-    old_ts = time.mktime(time.strptime("2020-01-01", "%Y-%m-%d"))
-    os.utime(old, (old_ts, old_ts))
+    other = runs / "LOGS" / "junk_deleted_20260901T000000Z_other_run.csv"
+    other.write_text("source,artist,title,album,reason,wanted\n", encoding="utf-8")
     _deleted(conn, source)
-    problems = TributeQuarantineStage().verify_effect(
-        _Ctx(conn, runs, started_at="2026-09-01T00:00:00+00:00"), _Result()
-    )
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
     assert any("no delete list" in p for p in problems)
 
 

@@ -228,6 +228,10 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
             (cfg.dupes_quarantine_dir, "DUPE_REVIEW"),
             # A tree from before 2026-12-06 still on disk, until it empties.
             (cfg.legacy_dupes_review_dir, "DUPE_REVIEW"),
+            # TRIBUTE_REVIEW is no longer written, but an old tree may still
+            # hold rows until it empties. Rebuild must agree with promote:
+            # TRIBUTE_REVIEW is a rebuilt status, so its files are scanned.
+            (cfg.tribute_review_dir, "TRIBUTE_REVIEW"),
         ):
             try:
                 path.relative_to(review_dir)
@@ -312,18 +316,28 @@ def scan_and_rebuild(
     # QUARANTINE on 2026-12-06. Walk it explicitly, or a rebuild-from-disk
     # silently loses every file awaiting the hold's expiry.
     scan_roots = [lib]
-    for review_dir in (cfg.dupes_quarantine_dir, cfg.legacy_dupes_review_dir):
+    for review_dir in (
+        cfg.dupes_quarantine_dir,
+        cfg.legacy_dupes_review_dir,
+        cfg.tribute_review_dir,
+    ):
         try:
             review_dir.relative_to(lib)
         except ValueError:
             if review_dir.exists():
                 scan_roots.append(review_dir)
 
+    # A set, not a list: `MUSAEUS_QUARANTINE` pointing at the vault's REVIEW
+    # folder makes the two hold paths the same tree, and a file listed twice
+    # violates UNIQUE(file_path) and doubles the hashing work (CodeRabbit,
+    # #368).
     files = sorted(
-        p
-        for root in scan_roots
-        for p in root.rglob("*")
-        if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and "_history" not in p.parts
+        {
+            p
+            for root in scan_roots
+            for p in root.rglob("*")
+            if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and "_history" not in p.parts
+        }
     )
     if limit:
         files = files[:limit]

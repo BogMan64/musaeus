@@ -163,6 +163,19 @@ class TestWantedLines:
         items = [{"title": "Back in Black [In the Style of AC - DC]"}]
         assert wanted_pairs(conn, items) == [("AC - DC", "Back in Black")]
 
+    def test_a_one_shot_exclusion_iterator_survives_the_batch(self, conn):
+        """A generator would be consumed by the first check, letting a later
+        knock-off vouch for itself."""
+        items = [
+            {"title": "Midnight Cruiser [In the Style of Steely Dan]"},
+            {"title": "Midnight Cruiser [In the Style of Steely Dan]"},
+        ]
+        excluded = (p for p in ("/lib/fake1.m4a",))
+        assert wanted_pairs(conn, items, exclude_paths=excluded) == [
+            ("Steely Dan", "Midnight Cruiser"),
+            ("Steely Dan", "Midnight Cruiser"),
+        ]
+
     def test_a_batch_can_exclude_every_candidate_from_the_ownership_check(self, conn):
         """The knock-off's own row must not make its original look owned."""
         conn.execute(

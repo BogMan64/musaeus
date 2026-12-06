@@ -50,6 +50,13 @@ def ctx(tmp_path: Path) -> RunContext:
     return c
 
 
+@pytest.fixture(autouse=True)
+def _identity_is_checkable(monkeypatch):
+    from musaeus.stages import _guards
+
+    monkeypatch.setattr(_guards, "audio_hash", lambda path, **kwargs: f"hash-of-{path}")
+
+
 def _row(ctx: RunContext, path: Path, *, filed: bool) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"FAKE AUDIO")
@@ -61,6 +68,7 @@ def _row(ctx: RunContext, path: Path, *, filed: bool) -> Path:
             "artist": "Dean Martin",
             "title": "I've Grown Accustomed To Her Face",
             "album": "Sleep Warm",
+            "audio_hash": f"hash-of-{path}",
         },
     )
     if filed:

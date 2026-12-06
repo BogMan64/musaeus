@@ -42,6 +42,16 @@ def ctx(cfg: MusicConfig) -> RunContext:
     return c
 
 
+@pytest.fixture(autouse=True)
+def _identity_is_checkable(monkeypatch):
+    """The fixture files are not real audio, so the identity guard is told
+    each file's own hash. A test that wants a mismatch or a failure sets
+    `_guards.audio_hash` itself, which overrides this."""
+    from musaeus.stages import _guards
+
+    monkeypatch.setattr(_guards, "audio_hash", lambda path, **kwargs: f"hash-of-{path}")
+
+
 def _make_row(
     ctx: RunContext,
     relpath: str,
@@ -49,10 +59,13 @@ def _make_row(
     title: str = "Song",
     album: str = "Album",
     audio_hash: str | None = None,
+    hashed: bool = True,
 ) -> Path:
     path = ctx.alac_library / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"FAKE AUDIO")
+    if audio_hash is None and hashed:
+        audio_hash = f"hash-of-{path}"
     upsert_archive(
         ctx.conn,
         {
@@ -183,6 +196,22 @@ class TestTributeQuarantineRun:
             led.close()
         assert hit is not None
         assert "junk deleted" in hit[0]
+
+    def test_a_row_with_no_audio_hash_is_kept(self, ctx):
+        """Tag matching alone cannot tell the row's recording from a stranger
+        filed at the same path, so an unhashed row waits for Sentinel."""
+        path = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            hashed=False,
+        )
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists()
+        assert result.files_changed == 0
+        assert any("no audio hash" in n for n in result.notes), result.notes
 
     def test_a_file_that_is_now_another_recording_is_kept(self, ctx, monkeypatch):
         """A retry can find a stranger filed under the old row's path.
