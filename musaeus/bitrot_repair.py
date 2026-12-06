@@ -13,6 +13,9 @@ never "repaired" back.
 The good copy is the first backup copy (newest first) holding the same relative
 path whose audio matches the baseline -- a backup that rotted too is never used.
 The damaged file is set aside, not deleted, in QUARANTINE/BITROT_DAMAGED/<date>/.
+When the two are on different filesystems the aside is a copy; a master too
+damaged to read leaves nothing to set aside, and the good copy is restored
+anyway.
 The restored file gets the damaged file's tags when they can still be read (a
 backup can be older than this week's tags), and its byte hash becomes the new
 baseline.
@@ -147,11 +150,18 @@ def _copy_tags(src: Path, dst: Path) -> bool:
     return True
 
 
-def _keep_aside(path: Path, aside: Path) -> Path:
+def _keep_aside(path: Path, aside: Path) -> Path | None:
     """Keep the damaged file at *aside* without moving it off *path*.
 
     A hard link first: it reads none of the data, so a file too damaged to read
     can still be kept. A copy if the link is refused (another filesystem).
+
+    Returns None when neither works -- the master could not be read, so there
+    is nothing to set aside. That must not stop the good copy being restored:
+    the backup still holds the audio, and leaving the damaged file in place
+    for ever is worse than losing a copy of it (CodeRabbit, #368). A failed
+    copy cleans up its partial file so QUARANTINE/BITROT_DAMAGED cannot fill
+    with truncated ghosts.
     """
     aside.parent.mkdir(parents=True, exist_ok=True)
     n = 1
@@ -160,8 +170,14 @@ def _keep_aside(path: Path, aside: Path) -> Path:
         n += 1
     try:
         os.link(path, aside)
+        return aside
     except OSError:
+        pass
+    try:
         copy_to_new(path, aside)
+    except OSError:
+        aside.unlink(missing_ok=True)  # a copy that stopped part way
+        return None
     return aside
 
 
@@ -187,8 +203,11 @@ def repair(path: Path, archive_root: Path, baseline_audio: str, copies: list[Pat
             return Repair(
                 str(path), False, f"the copy from {source} did not verify; master left as it was"
             )
-        _keep_aside(path, aside_root / "BITROT_DAMAGED" / day / rel)
+        kept = _keep_aside(path, aside_root / "BITROT_DAMAGED" / day / rel)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)  # gone already after a successful rename
-    return Repair(str(path), True, f"{source}" + ("" if tags else " (its own, older tags)"))
+    detail = f"{source}" + ("" if tags else " (its own, older tags)")
+    if kept is None:
+        detail += "; the damaged file could not be set aside (unreadable on another filesystem)"
+    return Repair(str(path), True, detail)

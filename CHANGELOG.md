@@ -86,7 +86,10 @@ removes them in reviewed batches. Full detail in the sections below.
   denying that would refuse the survivor. A `DELETED` row is history, not
   a claim on its old path, so a new recording downloaded there is ingested
   and judged on its own. Bitrot's damaged aside moved from
-  `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`.
+  `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`. If that folder is
+  on another filesystem and the damaged master cannot be read, the good
+  backup is still restored and the failed aside is cleaned up, rather than
+  leaving the master damaged and retrying for ever.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

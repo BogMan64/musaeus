@@ -102,6 +102,43 @@ def test_a_master_musaeus_replaced_on_purpose_is_not_put_back(vault):
     assert audio_hash(master) == new_audio and sent == []
 
 
+def test_a_damaged_master_that_cannot_be_set_aside_is_still_restored(vault, monkeypatch):
+    """A cross-filesystem copy reads the master; an unreadable one cannot.
+
+    Failing to keep a copy of the damaged file must not block restoring the
+    good one -- the backup still holds the audio. The failed copy is cleaned
+    up, so no truncated file is left under QUARANTINE/BITROT_DAMAGED
+    (CodeRabbit, #368).
+    """
+    ctx, master, _, _ = vault
+    good = _rot(master)
+    real_copy = bitrot_repair.copy_to_new
+
+    def link_refused(src, dst):
+        raise OSError("cross-device link not permitted")
+
+    def copy_fails_for_the_aside(src, dst):
+        if "BITROT_DAMAGED" in str(dst):
+            Path(dst).write_bytes(b"partial")
+            raise OSError("Input/output error")
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(bitrot_repair.os, "link", link_refused)
+    monkeypatch.setattr(bitrot_repair, "copy_to_new", copy_fails_for_the_aside)
+
+    result = BitRotStage().execute(ctx)
+
+    assert audio_hash(master) == good, "the good copy was not restored"
+    assert result.success is True
+    assert not [p for p in (ctx.config.quarantine / "BITROT_DAMAGED").rglob("*") if p.is_file()], (
+        "partial file left"
+    )
+    repaired = ctx.conn.execute(
+        "SELECT new_value FROM events WHERE event_type = 'BITROT_REPAIRED'"
+    ).fetchone()
+    assert repaired and "could not be set aside" in repaired[0]
+
+
 def test_a_backup_that_rotted_too_is_never_used(vault):
     ctx, master, backups, sent = vault
     good = _rot(master)

@@ -314,9 +314,10 @@ def diagnose(cfg: MusicConfig) -> Report:
             d
             for d in (
                 getattr(cfg, "dupes_quarantine_dir", None),
-                # A tree from before 2026-12-06 may still hold untracked
-                # files while it empties; the library scan never visits it.
+                # Trees from before 2026-12-06 may still hold untracked
+                # files while they empty; the library scan never visits them.
                 getattr(cfg, "legacy_dupes_review_dir", None),
+                getattr(cfg, "tribute_review_dir", None),
             )
             if d is not None and d.exists()
         )

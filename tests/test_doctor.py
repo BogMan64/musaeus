@@ -831,6 +831,17 @@ class TestReviewFoldersWithNoRow:
         conn.close()
         assert _finding(diagnose(vault), "review folders with no row").level == "ok"
 
+    def test_a_stranded_file_in_the_legacy_tribute_tree_is_reported(self, vault, tmp_path):
+        """A tree from before 2026-12-06 may still hold untracked files while
+        it empties; the library scan never visits it."""
+        legacy = tmp_path / "REVIEW" / "TRIBUTE_REMOVED"
+        legacy.mkdir(parents=True)
+        vault.tribute_review_dir = legacy
+        (legacy / "Karaoke Channel - Song.m4a").write_bytes(b"x")
+
+        f = _finding(diagnose(vault), "review folders with no row")
+        assert f.level == "warn" and f.count == 1
+
     def test_a_non_audio_file_is_not_a_stranded_recording(self, vault, tmp_path):
         d = self._review_dirs(vault, tmp_path)
         (d / "notes.csv").write_bytes(b"x")

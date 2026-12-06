@@ -197,6 +197,80 @@ class TestTributeQuarantineRun:
         assert hit is not None
         assert "junk deleted" in hit[0]
 
+    def test_audio_is_denied_when_the_last_matched_copy_goes(self, ctx, cfg, monkeypatch):
+        """Two matched files shared the audio, so neither preflight check
+        could deny it. After the first unlink the second is the last copy and
+        its hash must be refused (CodeRabbit, #368)."""
+        import sqlite3
+
+        from musaeus.stages import _guards
+
+        a = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/a.m4a",
+            "Karaoke Channel, The",
+            audio_hash="shared-junk",
+        )
+        b = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/b.m4a",
+            "Karaoke Channel, The",
+            audio_hash="shared-junk",
+        )
+        monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "shared-junk")
+
+        TributeQuarantineStage().run(ctx)
+
+        assert not a.exists() and not b.exists()
+        led = sqlite3.connect(str(cfg.hash_index_path))
+        try:
+            hit = led.execute(
+                "SELECT 1 FROM denied_hashes WHERE audio_hash = 'shared-junk'"
+            ).fetchone()
+        finally:
+            led.close()
+        assert hit is not None, "the last copy went and its audio can return"
+
+    def test_wanted_lines_are_added_only_for_rows_deleted_this_run(self, ctx, cfg):
+        """A kept knock-off contributes nothing: the same row must give the
+        same wanted-list result whether or not another match is deleted
+        (CodeRabbit, #368)."""
+        _make_row(
+            ctx,
+            "Fake/deleted.m4a",
+            "Karaoke Channel, The",
+            "Midnight Cruiser [In the Style of Steely Dan]",
+        )
+        _make_row(
+            ctx,
+            "Fake/kept.m4a",
+            "Karaoke Channel, The",
+            "Your Song [In the Style of Elton John]",
+            hashed=False,
+        )
+
+        TributeQuarantineStage().run(ctx)
+
+        import csv
+
+        with open(cfg.tunemymusic_csv_path, newline="", encoding="utf-8") as fh:
+            titles = [row[0] for row in list(csv.reader(fh))[1:]]
+        assert "Midnight Cruiser" in titles
+        assert "Your Song" not in titles
+
+    def test_a_missing_matched_file_fails_the_stage(self, ctx):
+        path = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+        )
+        path.unlink()
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert result.files_errored == 1
+        assert result.success is False
+
     def test_a_row_with_no_audio_hash_is_kept(self, ctx):
         """Tag matching alone cannot tell the row's recording from a stranger
         filed at the same path, so an unhashed row waits for Sentinel."""

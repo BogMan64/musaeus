@@ -157,15 +157,27 @@ class TestIngestRun:
         the same audio) rather than skip it by path alone.
         """
         path = ctx.inbox / "track01.flac"
-        upsert_archive(ctx.conn, {"file_path": str(path), "status": "DELETED"})
+        upsert_archive(
+            ctx.conn,
+            {
+                "file_path": str(path),
+                "status": "DELETED",
+                "audio_hash": "old-recording",
+                "duration": 200.0,
+            },
+        )
         ctx.conn.commit()
 
         result = IngestStage().execute(ctx)
 
-        status = ctx.conn.execute(
-            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
-        ).fetchone()["status"]
-        assert status == "PENDING"
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash, duration FROM archive WHERE file_path = ?",
+            (str(path),),
+        ).fetchone()
+        assert row["status"] == "PENDING"
+        # The tombstone's identity must not describe the new recording.
+        assert row["audio_hash"] is None
+        assert row["duration"] is None
         assert result.files_changed == 3
 
     def test_status_is_pending(self, ctx):

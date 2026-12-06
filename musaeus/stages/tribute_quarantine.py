@@ -479,7 +479,10 @@ class TributeQuarantineStage(BaseStage):
         )
 
     def _add_to_wanted_list(
-        self, ctx: RunContext, matches: list[tuple[dict, str]]
+        self,
+        ctx: RunContext,
+        matches: list[tuple[dict, str]],
+        exclude_paths: set[str],
     ) -> tuple[dict[int, list[str]], int, int]:
         """Put each named original on the wanted list before its file goes.
 
@@ -491,11 +494,6 @@ class TributeQuarantineStage(BaseStage):
         # Local import: canonicalize pulls in safety/recovery and duration,
         # which this stage does not otherwise need.
         from .canonicalize import want_track
-
-        # Every row this run is about to delete is excluded from the ownership
-        # check: the knock-off's own tags match the original it names, and a
-        # second knock-off of the same song must not vouch for the first.
-        exclude_paths = {str(row.get("file_path")) for row, _ in matches if row.get("file_path")}
 
         by_row: dict[int, list[str]] = {}
         named = 0
@@ -520,8 +518,8 @@ class TributeQuarantineStage(BaseStage):
                     added += 1
         return by_row, named, added
 
-    def _deletion_problem(self, ctx: RunContext, row: dict) -> tuple[str, bool]:
-        """Why this file must not go yet, and whether its audio may be denied.
+    def _deletion_problem(self, ctx: RunContext, row: dict) -> str:
+        """Why this file must not go yet -- an empty string means delete.
 
         Two checks, the same pair HoldExpiryStage uses before it unlinks
         (stages/_guards.py):
@@ -534,8 +532,9 @@ class TributeQuarantineStage(BaseStage):
         A mislabelled arrival can carry the same audio as a filed master, and
         the master would then be refused on its next rebuild.
 
-        Returns (problem, deny_safe). An empty problem means delete; deny_safe
-        is True only when a surviving copy was disproved.
+        The survival question is asked AGAIN in the delete loop before the
+        audio is denied: an earlier unlink in the batch can remove the copy
+        that made this answer True (CodeRabbit, #368).
         """
         if not row.get("audio_hash"):
             # Tag matching alone cannot tell the row's recording from a
@@ -544,20 +543,17 @@ class TributeQuarantineStage(BaseStage):
             # (CodeRabbit, #368).
             return (
                 "no audio hash is recorded, so the file cannot be checked; "
-                "kept until its identity is known",
-                False,
+                "kept until its identity is known"
             )
         problem = identity_problem(row)
         if problem:
-            return problem, False
-        holds = another_row_holds_it(ctx.conn, row)
-        if holds is None:
+            return problem
+        if another_row_holds_it(ctx.conn, row) is None:
             return (
                 "another row records this audio but its file could not be "
-                "decoded, so nothing proves a copy survives",
-                False,
+                "decoded, so nothing proves a copy survives"
             )
-        return "", not holds
+        return ""
 
     def _write_delete_list(
         self,
@@ -693,7 +689,7 @@ class TributeQuarantineStage(BaseStage):
 
         # Ask every question before the first unlink, so the list names only
         # files that are really about to go.
-        to_delete: list[tuple[dict, str, bool]] = []
+        to_delete: list[tuple[dict, str]] = []
         for row, reason in matches:
             result.files_processed += 1
             source = Path(row["file_path"])
@@ -701,24 +697,33 @@ class TributeQuarantineStage(BaseStage):
                 result.files_errored += 1
                 result.errors.append(f"{source}: file missing on disk")
                 continue
-            problem, deny_safe = self._deletion_problem(ctx, row)
+            problem = self._deletion_problem(ctx, row)
             if problem:
                 result.files_skipped += 1
                 result.notes.append(f"kept: {source.name} -- {problem}")
                 continue
-            to_delete.append((row, reason, deny_safe))
+            to_delete.append((row, reason))
 
         if not to_delete:
             result.notes.append("nothing to delete — every match was kept")
+            if result.files_errored:
+                result.success = False
             ctx.record_stage(result)
             return result
 
         # Before the first unlink: the exact list, and the originals the
         # knock-offs name. Both are the only record once the file is gone.
-        wanted, named, added = self._add_to_wanted_list(ctx, matches)
-        log_path = self._write_delete_list(
-            ctx, [(row, reason) for row, reason, _ in to_delete], wanted
+        # Originals are added only for rows deleted in this run -- the same
+        # rule whether or not the batch deletes anything (CodeRabbit, #368).
+        every_match_path = [str(row["file_path"]) for row, _ in matches if row.get("file_path")]
+        wanted, named, added = self._add_to_wanted_list(
+            ctx,
+            to_delete,
+            # A kept knock-off is still junk: its tags must not make the
+            # original look owned for another row in this batch.
+            set(every_match_path),
         )
+        log_path = self._write_delete_list(ctx, to_delete, wanted)
         self._delete_list_path = log_path
         result.notes.append(f"delete list: {log_path}")
         if named:
@@ -730,7 +735,7 @@ class TributeQuarantineStage(BaseStage):
         ledger = open_hash_index(ctx.config.hash_index_path)
         ensure_deny_list(ledger)
         try:
-            for row, reason, deny_safe in to_delete:
+            for row, reason in to_delete:
                 source = Path(row["file_path"])
                 if not source.exists():
                     # Vanished between the checks and the unlink.
@@ -749,13 +754,22 @@ class TributeQuarantineStage(BaseStage):
                     ctx.conn.execute(
                         "UPDATE archive SET status = 'DELETED' WHERE id = ?", (row["id"],)
                     )
-                    if deny_safe:
+                    # Asked again: an earlier unlink in this batch may have
+                    # removed the copy that made the preflight answer True.
+                    # Deny only on a confirmed absence; "could not check" is
+                    # not proof (CodeRabbit, #368).
+                    if row.get("audio_hash") and another_row_holds_it(ctx.conn, row) is False:
                         deny_hash(
                             ledger,
                             row["audio_hash"],
                             f"junk deleted ({reason})",
                             str(source),
                         )
+                        # Durable before the file can go: a crash after the
+                        # unlink must not lose the refusal while the row
+                        # update rolls back. If the unlink then fails, the
+                        # denial stands and DenyList handles the file.
+                        ledger.commit()
                     # Records, then the file, then one commit, as
                     # HoldExpiryStage moves: a crash before the commit leaves
                     # a row whose file is gone, which Ghost finds. The other

@@ -193,6 +193,15 @@ class IngestStage(BaseStage):
 
             try:
                 stat = path.stat()
+                # A DELETED row is history, not a claim on the path. Drop it
+                # before re-ingesting: upsert_archive preserves omitted
+                # columns, so the tombstone's audio_hash, duration and tags
+                # would otherwise describe the NEW recording and Sentinel
+                # would preload the old identity (CodeRabbit, #368).
+                ctx.conn.execute(
+                    "DELETE FROM archive WHERE file_path = ? AND status = 'DELETED'",
+                    (path_str,),
+                )
                 row = {
                     "file_path": path_str,
                     "filename": path.name,

@@ -758,7 +758,7 @@ class BitRotStage(BaseStage):
                     (file_hash(Path(path_str)), key),
                 )
                 ctx.log_event("BITROT_REPAIRED", file_path=path_str, new_value=r.detail,
-                              stage=self.NAME, note="damaged file set aside in QUARANTINE/BITROT_DAMAGED")  # fmt: skip
+                              stage=self.NAME, note=r.detail)  # fmt: skip
             else:
                 unrepaired.append(r)
                 ctx.log_event(
