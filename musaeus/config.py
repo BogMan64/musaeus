@@ -253,8 +253,32 @@ class MusicConfig:
         hold in HoldExpiryStage is the one rule for everything held.
 
         Lives OUTSIDE Libraries/: a held master cannot be rebuilt from
-        Curated.RAW.Files, so a wipe of Libraries/ must not reach it."""
-        return self.quarantine / "DUPES_MOVED"
+        Curated.RAW.Files, so a wipe of Libraries/ must not reach it. The
+        path is derived from a configurable quarantine, so the invariant is
+        checked here rather than assumed (CodeRabbit, #368)."""
+        hold = self.quarantine / "DUPES_MOVED"
+        for disposable in (self.libraries, self.alac_archive, self.alac_library):
+            try:
+                hold.relative_to(disposable)
+            except ValueError:
+                continue
+            raise ValueError(
+                f"the duplicate hold resolves inside a disposable library tree: "
+                f"{hold} is under {disposable}. A held master cannot be rebuilt "
+                "from Curated.RAW.Files, so a Libraries/ wipe must not reach it. "
+                "Move MUSAEUS_QUARANTINE outside Libraries/."
+            )
+        return hold
+
+    @property
+    def legacy_dupes_review_dir(self) -> Path:
+        """LEGACY, read-only: where versions before 2026-12-06 held duplicates.
+
+        Apollo installs that still have `REVIEW/DUPES_MOVED` must keep those
+        files expiring and their rows counted as a final home until the tree
+        is emptied. Nothing writes here; the three readers include it only
+        while it exists (CodeRabbit, #368)."""
+        return self.vault_root / "REVIEW" / "DUPES_MOVED"
 
     @property
     def tribute_review_dir(self) -> Path:

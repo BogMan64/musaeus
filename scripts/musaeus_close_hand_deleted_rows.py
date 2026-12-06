@@ -61,8 +61,18 @@ HELD = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
 NOTE = "file removed by hand by Grey on 2026-11-11; row closed on Grey's instruction"
 # Only files under the three folders Grey emptied; a held file missing from
 # anywhere else is not this incident and stays (CodeRabbit).
+#
+# This is the 2026-11-11 layout, not today's: the duplicate hold sat in
+# REVIEW/DUPES_MOVED then. CFG.dupes_quarantine_dir now points at
+# QUARANTINE/DUPES_MOVED (2026-12-06), so using it here would match none of
+# the rows this incident is about (CodeRabbit, #368).
 EMPTIED = tuple(
-    str(d) + os.sep for d in (CFG.dupes_quarantine_dir, CFG.tribute_review_dir, CFG.quarantine)
+    str(d) + os.sep
+    for d in (
+        CFG.vault_root / "REVIEW" / "DUPES_MOVED",
+        CFG.tribute_review_dir,
+        CFG.quarantine,
+    )
 )
 
 

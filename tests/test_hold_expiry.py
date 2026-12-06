@@ -28,7 +28,7 @@ from musaeus.db import (
     upsert_archive,
 )
 from musaeus.hasher import HasherError, HasherTimeout, audio_hash
-from musaeus.stages import hold_expiry
+from musaeus.stages import _guards, hold_expiry
 from musaeus.stages.hold_expiry import HOLD_DAYS, HoldExpiryStage
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffmpeg")
@@ -569,7 +569,8 @@ def test_a_check_that_did_not_finish_is_not_a_decode_verdict(
     def failed(path, **kwargs):
         raise failure
 
-    monkeypatch.setattr(hold_expiry, "audio_hash", failed)
+    # The identity check lives in _guards now; both stages share it.
+    monkeypatch.setattr(_guards, "audio_hash", failed)
     result = HoldExpiryStage().run(ctx)
 
     assert song.exists() and _row(ctx, song), f"deleted on {why}"

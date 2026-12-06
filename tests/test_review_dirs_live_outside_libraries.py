@@ -47,6 +47,24 @@ def test_review_dir_is_inside_the_vault(cfg, attr):
     getattr(cfg, attr).relative_to(cfg.vault_root)
 
 
+def test_a_quarantine_override_inside_libraries_is_refused(tmp_path):
+    """The hold is derived from a configurable quarantine, so the survival
+    rule must be checked, not assumed: `MUSAEUS_QUARANTINE` pointing into
+    Libraries/ would put held masters where a wipe reaches them."""
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=tmp_path / "Libraries" / "Q",
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=tmp_path / "Libraries" / "ALAC_Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    with pytest.raises(ValueError, match="disposable library tree"):
+        _ = cfg.dupes_quarantine_dir
+
+
 def test_doctor_excludes_review_dirs_without_hardcoding_their_names():
     """The exclusion must follow the folders if they move again.
 

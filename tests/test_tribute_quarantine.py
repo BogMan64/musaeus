@@ -156,10 +156,12 @@ class TestTributeQuarantineRun:
         assert len(rows) == 1
         assert str(path) in rows[0]
 
-    def test_a_deleted_knockoffs_audio_is_denied_for_later_batches(self, ctx, cfg):
+    def test_a_deleted_knockoffs_audio_is_denied_for_later_batches(self, ctx, cfg, monkeypatch):
         """The file is gone, so only the persistent deny list stops the same
         junk being ingested on the next batch."""
         import sqlite3
+
+        from musaeus.stages import _guards
 
         _make_row(
             ctx,
@@ -167,6 +169,8 @@ class TestTributeQuarantineRun:
             "Karaoke Channel, The",
             audio_hash="junk-hash-1",
         )
+        # The bytes are fake, so the identity check is answered directly.
+        monkeypatch.setattr(_guards, "audio_hash", lambda path, **kw: "junk-hash-1")
 
         TributeQuarantineStage().run(ctx)
 
@@ -179,6 +183,91 @@ class TestTributeQuarantineRun:
             led.close()
         assert hit is not None
         assert "junk deleted" in hit[0]
+
+    def test_a_file_that_is_now_another_recording_is_kept(self, ctx, monkeypatch):
+        """A retry can find a stranger filed under the old row's path.
+
+        The row still says karaoke; the bytes say otherwise. Deleting on the
+        row's tags alone would delete a file the stage never judged.
+        """
+        from musaeus.stages import _guards
+
+        path = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            audio_hash="old-hash",
+        )
+        monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "different-hash")
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists()
+        assert result.files_changed == 0
+        assert any("now a different recording" in n for n in result.notes), result.notes
+
+    def test_a_file_that_cannot_be_checked_is_kept(self, ctx, monkeypatch):
+        """A decode failure says nothing about the file; keep it for a later
+        run rather than delete on a hash nobody could check."""
+        from musaeus.hasher import HasherError
+        from musaeus.stages import _guards
+
+        path = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            audio_hash="h",
+        )
+
+        def refuse(p, **kw):
+            raise HasherError("ffmpeg not found -- cannot compute audio hash")
+
+        monkeypatch.setattr(_guards, "audio_hash", refuse)
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists()
+        assert result.files_changed == 0
+        assert any(n.startswith("kept:") for n in result.notes), result.notes
+
+    def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):
+        """A mislabelled arrival can share audio with a filed master.
+
+        Deleting the arrival is right; denying the shared hash would refuse
+        the survivor on its next rebuild.
+        """
+        import sqlite3
+
+        from musaeus.stages import _guards
+
+        junk = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            audio_hash="shared-hash",
+        )
+        keeper = _make_row(
+            ctx,
+            "Rock/Steely Dan/Aja/midnight.m4a",
+            "Steely Dan",
+            "Midnight Cruiser",
+            "Aja",
+            audio_hash="shared-hash",
+        )
+        monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "shared-hash")
+
+        TributeQuarantineStage().run(ctx)
+
+        assert not junk.exists(), "the knock-off is still junk"
+        assert keeper.exists(), "the genuine copy must stay"
+        led = sqlite3.connect(str(cfg.hash_index_path))
+        try:
+            hit = led.execute(
+                "SELECT 1 FROM denied_hashes WHERE audio_hash = 'shared-hash'"
+            ).fetchone()
+        finally:
+            led.close()
+        assert hit is None
 
     def test_clean_file_untouched(self, ctx):
         path = _make_row(ctx, "Beatles/Help/yesterday.m4a", "The Beatles", "Yesterday", "Help!")
@@ -296,6 +385,42 @@ class TestWantedListExport:
         TributeQuarantineStage().run(ctx)
 
         assert all(title != "Midnight Cruiser" for title, _, _ in self._rows(cfg))
+
+    def test_a_knockoff_does_not_vouch_for_itself(self, ctx, cfg) -> None:
+        """The ownership check runs while the knock-off is still CATALOGUED.
+
+        Its artist ("Steely Dan Tribute Band") and title both LIKE-match the
+        original it names, so the check would call the original "owned" and
+        drop the wanted line -- the exact opposite of the point.
+        """
+        _make_row(
+            ctx,
+            "Fake/song.m4a",
+            artist="Steely Dan Tribute Band",
+            title="Midnight Cruiser [In the Style of Steely Dan]",
+        )
+
+        TributeQuarantineStage().run(ctx)
+
+        assert ("Midnight Cruiser", "Steely Dan", "") in self._rows(cfg)
+
+    def test_one_knockoff_does_not_vouch_for_another(self, ctx, cfg) -> None:
+        _make_row(
+            ctx,
+            "A/song.m4a",
+            artist="Steely Dan Tribute Band",
+            title="Midnight Cruiser [In the Style of Steely Dan]",
+        )
+        _make_row(
+            ctx,
+            "B/song.m4a",
+            artist="Steely Dan Cover Band",
+            title="Midnight Cruiser [In the Style of Steely Dan]",
+        )
+
+        TributeQuarantineStage().run(ctx)
+
+        assert ("Midnight Cruiser", "Steely Dan", "") in self._rows(cfg)
 
     def test_an_uncredited_knockoff_adds_nothing(self, ctx, cfg) -> None:
         _make_row(ctx, "Fake/song.m4a", artist="Karaoke Channel, The", title="What's Up")

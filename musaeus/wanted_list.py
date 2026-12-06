@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Iterable
 
 from .brackets import CLOSE, OPEN, strip_bracketed
 
@@ -153,6 +154,7 @@ def already_owned(
     artist: str,
     title: str,
     exclude_path: str | None = None,
+    exclude_paths: Iterable[str] = (),
 ) -> bool:
     """True when a CATALOGUED row OTHER THAN exclude_path carries this
     artist and title.
@@ -171,6 +173,12 @@ def already_owned(
     has gone bad -- exactly the case the wanted list exists for, and the one
     it silently dropped. Excluded by file_path rather than rowid because
     that is what the caller holds at that point.
+
+    `exclude_paths` is the same exclusion for a batch: TributeQuarantine asks
+    about the original a knock-off names while the knock-off itself is still
+    CATALOGUED. One deleted row can otherwise make its own wanted line
+    disappear -- and a second knock-off of the same song could vouch for the
+    first. Every row the caller is about to delete is excluded.
     """
     if not artist or not title:
         return False
@@ -181,16 +189,22 @@ def already_owned(
            AND lower(title) LIKE ?
     """
     params: list[str] = [f"%{artist.lower()[:14]}%", f"%{title.lower()[:14]}%"]
+    excluded = {str(path) for path in exclude_paths}
     if exclude_path:
-        sql += "   AND file_path <> ?\n"
-        params.append(str(exclude_path))
+        excluded.add(str(exclude_path))
+    if excluded:
+        sql += "   AND file_path NOT IN (" + ",".join("?" * len(excluded)) + ")\n"
+        params.extend(sorted(excluded))
     row = conn.execute(sql + " LIMIT 1", params).fetchone()
     return row is not None
 
 
-def wanted_lines(conn: sqlite3.Connection, quarantined: list[dict]) -> list[str]:
-    """ "Artist - Title" lines for TuneMyMusic, from a batch of quarantined
-    rows.
+def wanted_pairs(
+    conn: sqlite3.Connection,
+    quarantined: list[dict],
+    exclude_paths: Iterable[str] = (),
+) -> list[tuple[str, str]]:
+    """(credited artist, clean title) pairs for TuneMyMusic.
 
     *quarantined* items need "title" (and may have "artist", not used for
     the credit extraction itself -- the credited artist comes from the
@@ -199,16 +213,24 @@ def wanted_lines(conn: sqlite3.Connection, quarantined: list[dict]) -> list[str]
     not already owned appear in the result. A medley (reason "medley") lists
     each song it names under its own "artist" instead. Order follows
     *quarantined*'s own order.
+
+    Pairs rather than display lines so a caller never has to split
+    "Artist - Title" back apart: an artist can itself contain " - "
+    ("Earth, Wind & Fire" does not, but a credited project name can), and
+    splitting at the first delimiter would then write the wrong artist.
     """
-    lines: list[str] = []
+    pairs: list[tuple[str, str]] = []
     for item in quarantined:
         title = item.get("title") or ""
         artist = item.get("artist") or ""
         if item.get("reason") == "medley":
             # Each song a medley names, by the medley's own artist (Grey,
             # 2026-10-31: "place individual tracks onto tunemymusic").
-            lines += [f"{artist} - {s}" for s in medley_songs(title)
-                      if artist and not already_owned(conn, artist, s)]  # fmt: skip
+            pairs += [
+                (artist, s)
+                for s in medley_songs(title)
+                if artist and not already_owned(conn, artist, s, exclude_paths=exclude_paths)
+            ]
             continue
         credited = extract_credited_artist(title)
         if not credited:
@@ -216,7 +238,18 @@ def wanted_lines(conn: sqlite3.Connection, quarantined: list[dict]) -> list[str]
         song = clean_title(title)
         if not song:
             continue
-        if already_owned(conn, credited, song):
+        if already_owned(conn, credited, song, exclude_paths=exclude_paths):
             continue
-        lines.append(f"{credited} - {song}")
-    return lines
+        pairs.append((credited, song))
+    return pairs
+
+
+def wanted_lines(
+    conn: sqlite3.Connection,
+    quarantined: list[dict],
+    exclude_paths: Iterable[str] = (),
+) -> list[str]:
+    """ "Artist - Title" lines for TuneMyMusic -- see wanted_pairs."""
+    return [
+        f"{artist} - {title}" for artist, title in wanted_pairs(conn, quarantined, exclude_paths)
+    ]

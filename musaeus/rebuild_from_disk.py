@@ -224,7 +224,11 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
     CATALOGUED -- a wrong answer in the dangerous direction.
     """
     if cfg is not None:
-        for review_dir, status in ((cfg.dupes_quarantine_dir, "DUPE_REVIEW"),):
+        for review_dir, status in (
+            (cfg.dupes_quarantine_dir, "DUPE_REVIEW"),
+            # A tree from before 2026-12-06 still on disk, until it empties.
+            (cfg.legacy_dupes_review_dir, "DUPE_REVIEW"),
+        ):
             try:
                 path.relative_to(review_dir)
                 return status
@@ -308,7 +312,7 @@ def scan_and_rebuild(
     # QUARANTINE on 2026-12-06. Walk it explicitly, or a rebuild-from-disk
     # silently loses every file awaiting the hold's expiry.
     scan_roots = [lib]
-    for review_dir in (cfg.dupes_quarantine_dir,):
+    for review_dir in (cfg.dupes_quarantine_dir, cfg.legacy_dupes_review_dir):
         try:
             review_dir.relative_to(lib)
         except ValueError:

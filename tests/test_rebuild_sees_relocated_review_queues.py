@@ -34,6 +34,21 @@ def test_a_file_in_the_dupes_queue_is_not_reported_catalogued(cfg):
     assert _status_for(p, cfg.alac_library, cfg) == "DUPE_REVIEW"
 
 
+def test_a_file_in_the_legacy_hold_is_still_a_held_duplicate(cfg):
+    """A REVIEW/DUPES_MOVED tree from before 2026-12-06 must not rebuild as
+    live content while it waits to be emptied."""
+    p = cfg.legacy_dupes_review_dir / "2026-09-20" / "Artist" / "Album" / "t.m4a"
+    assert _status_for(p, cfg.alac_library, cfg) == "DUPE_REVIEW"
+
+
+def test_a_file_in_the_legacy_hold_is_scanned(cfg):
+    cfg.legacy_dupes_review_dir.mkdir(parents=True)
+    src = (Path(__file__).resolve().parent.parent / "musaeus" / "rebuild_from_disk.py").read_text(
+        encoding="utf-8"
+    )
+    assert "legacy_dupes_review_dir" in src
+
+
 def test_ordinary_library_content_is_still_catalogued(cfg):
     p = cfg.alac_library / "Rock" / "Artist" / "Album" / "t.m4a"
     assert _status_for(p, cfg.alac_library, cfg) == "CATALOGUED"

@@ -30,6 +30,18 @@ def _script(tmp_path, monkeypatch):
     return module
 
 
+def test_the_emptied_prefixes_are_the_2026_11_11_layout(tmp_path, monkeypatch):
+    """The incident is files deleted from REVIEW/DUPES_MOVED on 2026-11-11.
+
+    The live `dupes_quarantine_dir` moved to QUARANTINE on 2026-12-06, so a
+    script that follows it closes none of the rows it was written for.
+    """
+    script = _script(tmp_path, monkeypatch)
+    review_prefix = str(tmp_path / "REVIEW" / "DUPES_MOVED") + "/"
+    assert review_prefix in script.EMPTIED
+    assert str(script.CFG.dupes_quarantine_dir) + "/" not in script.EMPTIED
+
+
 def test_a_missing_ledger_is_refused_not_created(tmp_path, monkeypatch):
     script = _script(tmp_path, monkeypatch)
     open_db(script.DB).close()

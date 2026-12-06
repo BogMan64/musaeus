@@ -11,14 +11,16 @@ used to move junk into REVIEW/TRIBUTE_REMOVED and keep a manifest and a
 restore script. It now deletes the file, because the folder was a check
 Grey no longer needs. Two records replace the restore script:
 
-  - RUNS/LOGS/junk_deleted_<stamp>.csv names every file, its reason, and
-    the original it named, written before the first unlink.
+  - RUNS/LOGS/junk_deleted_<stamp>_<run id>.csv names every file, its
+    reason, and the original it named, written before the first unlink.
   - MetaData/TuneMyMusic.csv gains the original a knock-off imitates --
     the wanted list, so the real recording can be found again. Sleep and
     meditation noise names no original and adds nothing.
 
 The row keeps a DELETED tombstone and the audio hash goes on the deny
-list, so the same junk is refused if it is ingested again.
+list, so the same junk is refused if it is ingested again -- unless no
+hash was recorded, or another file still holds that audio (the mechanics
+live in stages/_guards.py, shared with HoldExpiryStage).
 
 Design notes kept from the original:
   - DB-row-driven (archive table, status='CATALOGUED'), not a directory
@@ -43,6 +45,7 @@ import logging
 import re
 import sqlite3
 import unicodedata
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,7 +53,8 @@ from ..artist_form import comparison_key
 from ..brackets import strip_bracketed
 from ..context import RunContext, StageResult, elision
 from ..db import deny_hash, ensure_deny_list, open_hash_index
-from ..wanted_list import strip_label_suffix, wanted_lines
+from ..wanted_list import strip_label_suffix, wanted_pairs
+from ._guards import another_row_holds_it, identity_problem
 from .base import BaseStage
 
 logger = logging.getLogger(__name__)
@@ -453,9 +457,11 @@ class TributeQuarantineStage(BaseStage):
                 matches.append((row, reason))
         return candidates, matches
 
-    def _wanted_lines(self, ctx: RunContext, row: dict, reason: str) -> list[str]:
-        """The originals this knock-off names, as "Artist - Title" lines."""
-        return wanted_lines(
+    def _wanted_pairs(
+        self, ctx: RunContext, row: dict, reason: str, exclude_paths: set[str]
+    ) -> list[tuple[str, str]]:
+        """The originals this knock-off names, as (artist, title) pairs."""
+        return wanted_pairs(
             ctx.conn,
             [
                 {
@@ -464,6 +470,7 @@ class TributeQuarantineStage(BaseStage):
                     "reason": reason,
                 }
             ],
+            exclude_paths=exclude_paths,
         )
 
     def _add_to_wanted_list(
@@ -480,19 +487,21 @@ class TributeQuarantineStage(BaseStage):
         # which this stage does not otherwise need.
         from .canonicalize import want_track
 
+        # Every row this run is about to delete is excluded from the ownership
+        # check: the knock-off's own tags match the original it names, and a
+        # second knock-off of the same song must not vouch for the first.
+        exclude_paths = {str(row.get("file_path")) for row, _ in matches if row.get("file_path")}
+
         by_row: dict[int, list[str]] = {}
         named = 0
         added = 0
         for row, reason in matches:
-            lines = self._wanted_lines(ctx, row, reason)
-            if not lines:
+            pairs = self._wanted_pairs(ctx, row, reason, exclude_paths)
+            if not pairs:
                 continue
-            by_row[row["id"]] = lines
-            named += len(lines)
-            for line in lines:
-                artist, _, title = line.partition(" - ")
-                if not title:
-                    continue
+            by_row[row["id"]] = [f"{artist} - {title}" for artist, title in pairs]
+            named += len(pairs)
+            for artist, title in pairs:
                 if want_track(
                     ctx.config.tunemymusic_csv_path,
                     {
@@ -505,6 +514,38 @@ class TributeQuarantineStage(BaseStage):
                 ):
                     added += 1
         return by_row, named, added
+
+    def _deletion_problem(self, ctx: RunContext, row: dict) -> tuple[str, bool]:
+        """Why this file must not go yet, and whether its audio may be denied.
+
+        Two checks, the same pair HoldExpiryStage uses before it unlinks
+        (stages/_guards.py):
+
+        The path must still hold the recording the row records. A retry can
+        find another file filed under an old row's path; deleting on the old
+        tags would delete a stranger.
+
+        The audio must not be denied while another row's FILE still holds it.
+        A mislabelled arrival can carry the same audio as a filed master, and
+        the master would then be refused on its next rebuild.
+
+        Returns (problem, deny_safe). An empty problem means delete; deny_safe
+        is True only when a surviving copy was disproved.
+        """
+        if not row.get("audio_hash"):
+            # Nothing recorded to check against, and nothing to deny.
+            return "", False
+        problem = identity_problem(row)
+        if problem:
+            return problem, False
+        holds = another_row_holds_it(ctx.conn, row)
+        if holds is None:
+            return (
+                "another row records this audio but its file could not be "
+                "decoded, so nothing proves a copy survives",
+                False,
+            )
+        return "", not holds
 
     def _write_delete_list(
         self,
@@ -521,8 +562,21 @@ class TributeQuarantineStage(BaseStage):
         log_dir = ctx.runs_root / "LOGS"
         log_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        path = log_dir / f"junk_deleted_{stamp}.csv"
-        with open(path, "w", newline="", encoding="utf-8") as fh:
+        # The run id makes two runs in the same second distinct; "x" refuses
+        # to replace a list that is already on disk. The list is the only
+        # record of what went, so a silent overwrite is the one thing it must
+        # never do. The numeric suffix covers a caller with no run id.
+        base = f"junk_deleted_{stamp}_{ctx.run_id}"
+        with ExitStack() as stack:
+            for n in range(1000):
+                path = log_dir / (f"{base}.csv" if n == 0 else f"{base}_{n}.csv")
+                try:
+                    fh = stack.enter_context(open(path, "x", newline="", encoding="utf-8"))
+                    break
+                except FileExistsError:
+                    continue
+            else:  # pragma: no cover -- 1000 runs in one second is not a real state
+                raise RuntimeError(f"could not write a unique delete list in {log_dir}")
             writer = csv.writer(fh)
             writer.writerow(["source", "artist", "title", "album", "reason", "wanted"])
             for row, reason in matches:
@@ -644,6 +698,11 @@ class TributeQuarantineStage(BaseStage):
                     result.files_errored += 1
                     result.errors.append(f"{source}: file missing on disk")
                     continue
+                problem, deny_safe = self._deletion_problem(ctx, row)
+                if problem:
+                    result.files_skipped += 1
+                    result.notes.append(f"kept: {source.name} -- {problem}")
+                    continue
                 try:
                     ctx.log_event(
                         "FILE_DELETED",
@@ -656,7 +715,7 @@ class TributeQuarantineStage(BaseStage):
                     ctx.conn.execute(
                         "UPDATE archive SET status = 'DELETED' WHERE id = ?", (row["id"],)
                     )
-                    if row.get("audio_hash"):
+                    if deny_safe:
                         deny_hash(
                             ledger,
                             row["audio_hash"],
