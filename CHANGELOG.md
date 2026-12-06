@@ -108,8 +108,9 @@ removes them in reviewed batches. Full detail in the sections below.
   in the hold. The savepoint is now created before the bytes leave the hold,
   the dry run opens `mode=ro`, the ledger is read on its own read-only
   connection and its hashes copied into a temp table, so nothing depends on
-  an ATTACH of a `file:` URI being honoured, and a failed move is a failed row
-  and a non-zero exit.
+  an ATTACH of a `file:` URI being honoured, that fill is committed before the
+  archive query so no stale WAL snapshot can block the first `UPDATE`, and a
+  failed move is a failed row and a non-zero exit.
 - `scripts/musaeus_relink_recovered_dupes.py` moved a held file and marked it
   `CATALOGUED` without re-hashing it, so a truncated copy, a different take or
   rot could be filed under a recording it is not (audit 2026-12-01, M18). It

@@ -609,3 +609,32 @@ def test_execute_mode_never_attaches_the_ledger_by_uri(script, monkeypatch, tmp_
     row = conn.execute("SELECT status FROM archive").fetchone()
     assert row["status"] == "CATALOGUED"
     conn.close()
+
+
+def test_temp_table_fill_does_not_pin_the_read_snapshot(script, monkeypatch, tmp_path):
+    """The temp-table fill opens an implicit transaction; the archive query
+    then pins that transaction's WAL snapshot. A catalogue write committed by
+    another tool (`scripts/decode_audit.py` writes metadata without the
+    masters lock) makes the relink's first UPDATE fail with
+    SQLITE_BUSY_SNAPSHOT, and the savepoint rollback keeps every later row on
+    the same stale snapshot (CodeRabbit on #367)."""
+    source = tmp_path / "hold" / "Orphan - Song.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"PLACEHOLDER")
+    _held_row(script, source, recorded="d" * 64)
+    monkeypatch.setenv("MUSAEUS_BUSY_TIMEOUT_MS", "50")
+
+    conn = script.open_db(script.cfg.db_path)
+    try:
+        rows = script._recovered_rows(conn)
+        assert [r["file_path"] for r in rows] == [str(source)]
+
+        other = sqlite3.connect(str(script.cfg.db_path))
+        other.execute("UPDATE archive SET artist = 'Someone Else'")
+        other.commit()
+        other.close()
+
+        conn.execute("UPDATE archive SET status = 'CATALOGUED'")
+        conn.commit()
+    finally:
+        conn.close()

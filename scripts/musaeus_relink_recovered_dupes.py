@@ -173,6 +173,13 @@ def _recovered_rows(conn: sqlite3.Connection) -> list[dict]:
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS ledger_hashes (audio_hash TEXT PRIMARY KEY)")
     conn.execute("DELETE FROM ledger_hashes")
     conn.executemany("INSERT OR IGNORE INTO ledger_hashes VALUES (?)", [(h,) for h in hashes])
+    # Close the transaction the temp-table writes opened. Left open, the
+    # archive query below pins its WAL snapshot, and any catalogue write
+    # another tool commits in between makes the next UPDATE fail with
+    # SQLITE_BUSY_SNAPSHOT ("database is locked"); the savepoint rollback
+    # then leaves every later row on the same stale snapshot (CodeRabbit
+    # on #367).
+    conn.commit()
     rows = conn.execute(
         """
         SELECT a.file_path, a.audio_hash, a.artist, a.album, a.title, a.ext
