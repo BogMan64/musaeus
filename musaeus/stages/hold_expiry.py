@@ -228,13 +228,22 @@ class HoldExpiryStage(BaseStage):
         result = self._make_result(dry_run=dry_run)
         cfg = ctx.config
         corrupted = cfg.quarantine / "corrupted"
-        roots = (
-            cfg.dupes_quarantine_dir,
-            # Holds from before 2026-12-06 keep expiring until they empty.
-            cfg.legacy_dupes_review_dir,
-            cfg.tribute_review_dir,
-            cfg.quarantine / "denied",
-            corrupted,
+        # dict.fromkeys: MUSAEUS_QUARANTINE may point at REVIEW, which makes
+        # today's duplicate hold and the legacy one the same folder. Scanning
+        # it twice listed one file twice in a preview, and a real run reported
+        # the file it had just deleted as "kept past the hold" (CodeRabbit,
+        # #368). Both roots stay when they differ.
+        roots = tuple(
+            dict.fromkeys(
+                (
+                    cfg.dupes_quarantine_dir,
+                    # Holds from before 2026-12-06 keep expiring until they empty.
+                    cfg.legacy_dupes_review_dir,
+                    cfg.tribute_review_dir,
+                    cfg.quarantine / "denied",
+                    corrupted,
+                )
+            )
         )
         cutoff = time.time() - HOLD_DAYS * 86400
         expired = [(p, root) for root in roots if root.is_dir() for p in _expired(root, cutoff)]

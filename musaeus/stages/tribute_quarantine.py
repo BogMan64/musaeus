@@ -367,14 +367,27 @@ class TributeQuarantineStage(BaseStage):
 
     NAME = "tribute-quarantine"
 
+    #: plan_actions checks each matched file's identity by hashing it: only
+    #: `musaeus plan --deep` asks for that. The cheap count is plan_candidates.
+    PLAN_ACTIONS_DEEP = True
+
     #: The list run() wrote for this run. verify_effect checks this exact
     #: path, so another run's list in the same window cannot stand in for a
     #: missing one (CodeRabbit, #368).
     _delete_list_path: Path | None = None
 
     @classmethod
-    def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
-        """List the arrivals this run would delete, with the reason."""
+    def _plan_matches(cls, conn, cfg) -> tuple[list[tuple], int, int]:
+        """(row, source, reason) for arrivals the stage would remove.
+
+        The stage's own rules, including the known-artist test (#231). Also
+        returns the counts it skips for reasons the caller reports: a matched
+        file that is missing on disk, and a matched row with no audio hash
+        (the run keeps those until Sentinel records an identity).
+
+        Identity -- does the file still hold the recording the row records --
+        is a separate question, because it reads the file.
+        """
         rows = [
             r
             for r in conn.execute(
@@ -383,10 +396,9 @@ class TributeQuarantineStage(BaseStage):
             ).fetchall()
             if not _is_in_archive(r["file_path"], cfg.alac_archive)
         ]
-        actions: list[dict[str, str]] = []
+        matches: list[tuple] = []
         missing = 0
         unhashed = 0
-        # The stage's own rule, known artists included (#231).
         known = _library_artists(conn)
         kept = _kept_songs(cfg.meta_dir)
         for row in rows:
@@ -409,6 +421,25 @@ class TributeQuarantineStage(BaseStage):
                 # a preview must not promise a deletion the run refuses.
                 unhashed += 1
                 continue
+            matches.append((row, source, reason))
+        return matches, missing, unhashed
+
+    @classmethod
+    def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
+        """List the arrivals this run would delete, with the reason.
+
+        The same identity check as the run: a matched row whose path now
+        holds another recording is kept, so the preview must not call it a
+        deletion (CodeRabbit, #368). It reads every matched file, hence
+        `PLAN_ACTIONS_DEEP`.
+        """
+        matches, missing, unhashed = cls._plan_matches(conn, cfg)
+        actions: list[dict[str, str]] = []
+        different = 0
+        for row, source, reason in matches:
+            if identity_problem(row):
+                different += 1
+                continue
             actions.append(
                 {
                     "action": "delete",
@@ -422,7 +453,28 @@ class TributeQuarantineStage(BaseStage):
             desc += f"; {missing} matching file(s) missing on disk"
         if unhashed:
             desc += f"; {unhashed} matching file(s) have no audio hash yet"
+        if different:
+            desc += f"; {different} matching file(s) no longer hold the recording their row records"
         return actions, desc
+
+    @classmethod
+    def plan_candidates(cls, conn, cfg) -> tuple[int, str]:
+        """Count the arrivals without reading one; `plan --deep` checks them.
+
+        Whether a file still holds its row's recording needs a hash per
+        matched file, which is why that check is behind the deep gate. This
+        cheaper count must not claim those files would be deleted.
+        """
+        matches, missing, unhashed = cls._plan_matches(conn, cfg)
+        desc = (
+            f"{len(matches)} current arrival(s) matching tribute/junk rules; "
+            "identity not checked (plan --deep checks it)"
+        )
+        if missing:
+            desc += f"; {missing} matching file(s) missing on disk"
+        if unhashed:
+            desc += f"; {unhashed} matching file(s) have no audio hash yet"
+        return len(matches), desc
 
     def validate(self, ctx: RunContext) -> None:
         """No external dependency to check -- pure Python regex matching
@@ -856,6 +908,12 @@ class TributeQuarantineStage(BaseStage):
                 except (OSError, sqlite3.Error) as exc:
                     ledger.rollback()
                     ctx.conn.rollback()
+                    # The file is still here and its denial may already be
+                    # committed. Leaving the row CATALOGUED let Finalize file
+                    # it without ever checking the deny list, and the next
+                    # tribute scan then skipped the filed row for ever. HASHED
+                    # is what DenyListStage processes (CodeRabbit, #368).
+                    self._defer(ctx, row, f"could not delete: {exc}")
                     result.files_errored += 1
                     result.errors.append(f"{source.name}: {exc}")
                     continue

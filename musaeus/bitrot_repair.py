@@ -216,5 +216,8 @@ def repair(path: Path, archive_root: Path, baseline_audio: str, copies: list[Pat
         tmp.unlink(missing_ok=True)  # gone already after a successful rename
     detail = f"{source}" + ("" if tags else " (its own, older tags)")
     if kept is None:
-        detail += "; the damaged file could not be set aside (unreadable on another filesystem)"
+        # No diagnosis: an unreadable master and a quarantine folder that
+        # could not be created are different causes, and this code cannot
+        # tell which happened (CodeRabbit, #368).
+        detail += "; the damaged file could not be set aside"
     return Repair(str(path), True, detail)

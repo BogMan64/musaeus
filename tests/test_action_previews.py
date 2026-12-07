@@ -113,14 +113,18 @@ def test_artist_consolidate_lists_canon_rename(vault) -> None:
     assert conn.execute("SELECT artist FROM archive").fetchone()[0] == "Old Name"
 
 
-def test_tribute_preview_names_the_delete_and_reason(vault) -> None:
+def test_tribute_preview_names_the_delete_and_reason(vault, monkeypatch) -> None:
+    from musaeus.stages import _guards
+
     cfg, conn = vault
     source = cfg.inbox / "karaoke.m4a"
     # The stage keeps an unhashed match until Sentinel records an identity,
     # so the preview only plans a delete for a row that has one.
     add_track(conn, source, artist="Hit Tunes Karaoke", audio_hash="h")
+    # The deep preview hashes each match; this fixture's bytes are not audio.
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "h")
 
-    stage = build_plan(cfg, [TributeQuarantineStage]).stages[0]
+    stage = build_plan(cfg, [TributeQuarantineStage], deep=True).stages[0]
 
     assert stage.candidates == 1
     assert stage.actions[0]["action"] == "delete"
@@ -131,6 +135,40 @@ def test_tribute_preview_names_the_delete_and_reason(vault) -> None:
     assert stage.actions[0]["reason"]
     # A preview never touches the file.
     assert source.exists()
+
+
+def test_tribute_preview_without_deep_counts_but_names_no_delete(vault) -> None:
+    """The identity check hashes every matched file, so only --deep runs it.
+
+    The cheap preview must not call the matches deletions: one may hold a
+    different recording by now (CodeRabbit, #368).
+    """
+    cfg, conn = vault
+    source = cfg.inbox / "karaoke.m4a"
+    add_track(conn, source, artist="Hit Tunes Karaoke", audio_hash="h")
+
+    stage = build_plan(cfg, [TributeQuarantineStage]).stages[0]
+
+    assert stage.candidates == 1
+    assert stage.actions == ()
+    assert "identity not checked" in stage.description
+
+
+def test_tribute_deep_preview_keeps_a_replaced_recording_off_the_list(vault, monkeypatch):
+    """A matched row whose path now holds another recording is kept by the
+    run, so the deep preview must not name it as a deletion (CodeRabbit,
+    #368)."""
+    from musaeus.stages import _guards
+
+    cfg, conn = vault
+    source = cfg.inbox / "karaoke.m4a"
+    add_track(conn, source, artist="Hit Tunes Karaoke", audio_hash="h")
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "different")
+
+    stage = build_plan(cfg, [TributeQuarantineStage], deep=True).stages[0]
+
+    assert stage.actions == ()
+    assert "no longer hold" in stage.description
 
 
 def test_deny_preview_names_quarantine_and_reason(vault) -> None:
@@ -233,7 +271,7 @@ def test_tribute_preview_follows_the_known_artist_rule(vault) -> None:
     add_track(conn, cfg.inbox / "street.m4a", artist="Randy Crawford", title="Street Life (Edit)",
               album="Relaxing Soul Classics")  # fmt: skip
 
-    stage = build_plan(cfg, [TributeQuarantineStage]).stages[0]
+    stage = build_plan(cfg, [TributeQuarantineStage], deep=True).stages[0]
 
     assert stage.actions == ()
 

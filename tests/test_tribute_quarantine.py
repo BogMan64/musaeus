@@ -479,6 +479,10 @@ class TestTributeQuarantineRun:
             "SELECT status FROM archive WHERE file_path = ?", (str(kept),)
         ).fetchone()["status"]
         assert status == "HASHED", "the failed delete's rollback undid the deferral"
+        failed = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(goes),)
+        ).fetchone()["status"]
+        assert failed == "HASHED", "a file whose delete failed must go back through DenyList"
         assert result.files_errored == 1
 
     def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):

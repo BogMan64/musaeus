@@ -441,6 +441,36 @@ def test_no_keep_is_recorded_when_nothing_could_be_moved(ctx, monkeypatch):
     assert set(_statuses(ctx).values()) == {"pending"}
 
 
+def test_a_cross_device_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
+    """shutil.move copies first on another filesystem, then unlinks the source.
+
+    If the unlink fails, the copy is already in the hold. Left there, it is a
+    file no row accounts for, while the source and its row are intact
+    (CodeRabbit, #368).
+    """
+    import shutil as _shutil
+
+    studio, live = _pair(ctx)
+    real_copy = _shutil.copy2
+
+    def copy_then_fail(src, dst, *a, **k):
+        real_copy(src, dst)
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("musaeus.stages.dupe_resolver.shutil.move", copy_then_fail)
+
+    _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")
+
+    assert studio.exists(), "the source must still be there after a failed move"
+    assert not list(ctx.config.dupes_quarantine_dir.rglob("*.m4a")), (
+        "an untracked copy was left in the hold"
+    )
+    row = ctx.conn.execute(
+        "SELECT status, file_path FROM archive WHERE file_path = ?", (str(studio),)
+    ).fetchone()
+    assert row and row["status"] == "CATALOGUED" and row["file_path"] == str(studio)
+
+
 def test_a_reused_path_holding_another_song_joins_nothing(ctx):
     """Pre-merge review of #184: two groups recorded different songs at one
     path, now gone from the catalogue; joined by path alone, one song was

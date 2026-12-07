@@ -323,6 +323,26 @@ def test_a_file_no_held_row_vouches_for_stays(ctx, past_the_hold):
     assert result.files_skipped == 2
 
 
+def test_the_same_hold_under_two_names_is_counted_once(ctx, past_the_hold, monkeypatch):
+    """MUSAEUS_QUARANTINE may point at REVIEW.
+
+    Then today's duplicate hold and the legacy one are the same folder, and
+    scanning both listed one file twice in a preview and reported the file it
+    had just deleted as kept past the hold (CodeRabbit, #368).
+    """
+    monkeypatch.setattr(ctx.config, "quarantine", ctx.config.vault_root / "REVIEW")
+    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
+    _keeper(ctx, "h1", "k1")
+
+    preview = HoldExpiryStage().dry_run(ctx)
+    assert preview.files_processed == 1 and preview.files_changed == 1
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert not song.exists()
+    assert result.files_changed == 1 and result.files_skipped == 0
+
+
 def test_a_preview_deletes_nothing(ctx, past_the_hold):
     song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
 

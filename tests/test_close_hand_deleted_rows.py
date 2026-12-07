@@ -82,6 +82,7 @@ def test_coincident_current_and_historical_hold_roots_are_refused(tmp_path, monk
     script = _script(tmp_path, monkeypatch)
     note = script.coincident_hold_note()
     assert note and "REVIEW" in note
+    assert "does not rewrite the paths" in note, "changing the setting alone cannot fix the rows"
 
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row

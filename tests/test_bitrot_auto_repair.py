@@ -137,6 +137,7 @@ def test_a_damaged_master_that_cannot_be_set_aside_is_still_restored(vault, monk
         "SELECT new_value FROM events WHERE event_type = 'BITROT_REPAIRED'"
     ).fetchone()
     assert repaired and "could not be set aside" in repaired[0]
+    assert "unreadable" not in repaired[0], "a cause the code cannot know"
 
 
 def test_a_read_only_aside_folder_does_not_block_the_restore(vault, monkeypatch):

@@ -95,11 +95,13 @@ def coincident_hold_note() -> str:
         return ""
     return (
         f"MUSAEUS_QUARANTINE puts today's duplicate hold at {CFG.dupes_quarantine_dir}, "
-        "the folder Grey emptied on 2026-11-11. An incident row and a current "
-        "hold row have the same path prefix, so this script cannot tell them "
-        "apart and nothing was written. Point MUSAEUS_QUARANTINE outside REVIEW "
-        "(QUARANTINE is the default) and rerun, or close the rows by hand after "
-        "listing them."
+        "the same folder Grey emptied on 2026-11-11. An incident row and a "
+        "current hold row then have the same path prefix, and changing the "
+        "setting does not rewrite the paths already recorded: the rows stay "
+        "under the historical prefix and would be closed with the incident's "
+        "note. Nothing was written. Identify or move the current hold's rows "
+        "out of that folder first, or close the incident's rows by hand after "
+        "listing them; then rerun."
     )
 
 

@@ -1716,6 +1716,26 @@ class DupeResolverStage(BaseStage):
                 # not swallowed per-item.
                 ctx.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                 ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                # shutil.move on another filesystem COPIES first, then
+                # unlinks the source. If the unlink fails, the copy is
+                # already at the target: left there, QUARANTINE holds a file
+                # no row accounts for while the source and its row are
+                # intact (CodeRabbit, #368). Only when the source is still
+                # present -- that is what proves the move did not finish. The
+                # restore line written before the move is conditional on the
+                # target, so it agrees with the copy going.
+                if source.exists() and target.exists():
+                    try:
+                        target.unlink()
+                    except OSError as cleanup_exc:
+                        result.errors.append(
+                            f"{target}: could not remove the unfinished move's copy: {cleanup_exc}"
+                        )
+                        logger.warning(
+                            "[dupe-resolver] could not remove %s after a failed move: %s",
+                            target,
+                            cleanup_exc,
+                        )
                 result.files_errored += 1
                 result.errors.append(f"{source}: {exc}")
                 logger.warning("[dupe-resolver] move failed %s: %s", source, exc)
