@@ -171,13 +171,17 @@ class TestStageHooksAreCorrectlyBound:
                 f"{stage.__name__}.verify_effect takes self and is called on an instance"
             )
 
-    def test_every_plan_candidates_is_callable_with_conn_and_cfg(self):
+    def test_every_plan_candidates_is_callable_with_conn_and_cfg(self, tmp_path):
         """Arity check: the exact failure that slipped through once.
 
         Signature widened 2026-08-23 from (conn) to (conn, cfg) because
         Ingest's real work is "files waiting in INBOX", a filesystem
         question a DB handle cannot answer. This test caught the change
         immediately, which is what it is for.
+
+        The stub schema and cfg carry what a preview reads: a stage whose
+        preview needs a column or a setting this stub lacks would fail here
+        for the stub's reason, not the stage's (CodeRabbit, #368).
         """
         import sqlite3
 
@@ -186,12 +190,19 @@ class TestStageHooksAreCorrectlyBound:
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
         conn.execute(
-            "CREATE TABLE archive (file_path TEXT, artist TEXT, genre TEXT, status TEXT, "
-            "bpm REAL, rg_tagged_at TEXT, finalized_at TEXT)"
+            "CREATE TABLE archive (file_path TEXT, artist TEXT, title TEXT, album TEXT, "
+            "audio_hash TEXT, genre TEXT, status TEXT, bpm REAL, rg_tagged_at TEXT, "
+            "finalized_at TEXT)"
         )
         conn.execute("CREATE TABLE duplicates (group_id TEXT, status TEXT)")
         conn.commit()
-        cfg = SimpleNamespace(inbox=None, vault_root=None, alac_library=None)
+        cfg = SimpleNamespace(
+            inbox=None,
+            vault_root=tmp_path,
+            meta_dir=None,
+            alac_library=tmp_path / "lib",
+            alac_archive=tmp_path / "ALAC_Archive",
+        )
         for stage in DEFAULT_PIPELINE:
             if "plan_candidates" not in stage.__dict__:
                 continue
@@ -217,14 +228,16 @@ class TestStageHooksAreCorrectlyBound:
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
         conn.execute(
-            "CREATE TABLE archive (file_path TEXT, artist TEXT, genre TEXT, status TEXT, "
-            "bpm REAL, rg_tagged_at TEXT, finalized_at TEXT)"
+            "CREATE TABLE archive (file_path TEXT, artist TEXT, title TEXT, album TEXT, "
+            "audio_hash TEXT, genre TEXT, status TEXT, bpm REAL, rg_tagged_at TEXT, "
+            "finalized_at TEXT)"
         )
         conn.execute("CREATE TABLE duplicates (group_id TEXT, status TEXT)")
         conn.commit()
         cfg = SimpleNamespace(
             inbox=None,
             vault_root=tmp_path,
+            meta_dir=None,
             alac_library=tmp_path / "lib",
             alac_archive=tmp_path / "ALAC_Archive",
         )
