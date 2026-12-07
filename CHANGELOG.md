@@ -89,7 +89,19 @@ removes them in reviewed batches. Full detail in the sections below.
   `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`. If that folder is
   on another filesystem and the damaged master cannot be read, the good
   backup is still restored and the failed aside is cleaned up, rather than
-  leaving the master damaged and retrying for ever.
+  leaving the master damaged and retrying for ever. A matched arrival whose
+  identity cannot be checked is sent back to `HASHED`, not left
+  `CATALOGUED`: Canonicalize and Finalize only file catalogued rows, so
+  leaving it there would file the file and the next tribute scan would never
+  look at it again. `HASHED` is what Scholar turns back into `CATALOGUED`,
+  so the next run asks the same questions; the file is not touched. The
+  preview applies the same no-hash rule, so it never lists a delete the run
+  refuses. `musaeus doctor` reports an invalid `MUSAEUS_QUARANTINE` -- one
+  that puts the hold inside a library tree -- as a finding instead of
+  crashing. Intake builds the replacement row before dropping a `DELETED`
+  tombstone, so a file that vanishes mid-intake cannot leave the path
+  unrecorded. The 2026-11-11 close script no longer selects rows in the
+  current `QUARANTINE/DUPES_MOVED` hold.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

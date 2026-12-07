@@ -86,14 +86,25 @@ def backup(src: Path, name: str) -> Path:
 
 
 def still_gone(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Held rows whose file is missing, read fresh from the live database."""
+    """Held rows whose file is missing, read fresh from the live database.
+
+    The CURRENT duplicate hold is also under QUARANTINE, which EMPTIED covers
+    for the 2026-11-11 folders. Its rows are not part of that hand deletion:
+    a missing file there is a real loss or an unfinished move, not something
+    this script may close with the incident's note (CodeRabbit, #368).
+    """
+    current_hold = str(CFG.dupes_quarantine_dir) + os.sep
     rows = conn.execute(
         "SELECT id, status, file_path, audio_hash, artist, title FROM archive "
         "WHERE status IN (?,?,?) ORDER BY id",
         HELD,
     ).fetchall()
     return [
-        r for r in rows if r["file_path"].startswith(EMPTIED) and not os.path.exists(r["file_path"])
+        r
+        for r in rows
+        if r["file_path"].startswith(EMPTIED)
+        and not r["file_path"].startswith(current_hold)
+        and not os.path.exists(r["file_path"])
     ]
 
 

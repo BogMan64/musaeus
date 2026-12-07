@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -41,6 +42,32 @@ def test_the_emptied_prefixes_are_the_2026_11_11_layout(tmp_path, monkeypatch):
     review_prefix = str(tmp_path / "REVIEW" / "DUPES_MOVED") + os.sep
     assert review_prefix in script.EMPTIED
     assert str(script.CFG.dupes_quarantine_dir) + os.sep not in script.EMPTIED
+
+
+def test_still_gone_ignores_the_current_duplicate_hold(tmp_path, monkeypatch):
+    """The 2026-11-11 script must close only that incident's rows.
+
+    QUARANTINE/ is in EMPTIED, and today's duplicate hold is inside it, so a
+    missing file there would otherwise be closed with the hand-deletion note
+    and its audio denied (CodeRabbit, #368).
+    """
+    script = _script(tmp_path, monkeypatch)
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, status TEXT, file_path TEXT, "
+        "audio_hash TEXT, artist TEXT, title TEXT)"
+    )
+    historical = str(tmp_path / "REVIEW" / "DUPES_MOVED" / "old" / "a.m4a")
+    current = str(tmp_path / "QUARANTINE" / "DUPES_MOVED" / "2026-12-06" / "b.m4a")
+    conn.executemany(
+        "INSERT INTO archive (status, file_path) VALUES ('DUPE_REVIEW', ?)",
+        [(historical,), (current,)],
+    )
+
+    found = [r["file_path"] for r in script.still_gone(conn)]
+
+    assert found == [historical]
 
 
 def test_a_missing_ledger_is_refused_not_created(tmp_path, monkeypatch):

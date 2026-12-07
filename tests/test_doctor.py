@@ -796,6 +796,26 @@ class TestAuthoritiesAgree:
         assert _finding(diagnose(vault), "authorities agree").level == "ok"
 
 
+def test_an_unsafe_hold_setting_is_reported_not_a_crash(vault):
+    """`dupes_quarantine_dir` raises when MUSAEUS_QUARANTINE is inside a
+    library tree. Doctor must still print its report (CodeRabbit, #368)."""
+    from musaeus.config import MusicConfig
+
+    cfg = MusicConfig(
+        vault_root=vault.vault_root,
+        inbox=vault.vault_root / "INBOX",
+        staging=vault.vault_root / "STAGING",
+        quarantine=vault.vault_root / "Libraries" / "Q",
+        runs_root=vault.vault_root / "RUNS",
+        meta_dir=vault.vault_root / "MetaData",
+        alac_library=vault.alac_library,
+        db_path=vault.db_path,
+    )
+    f = _finding(diagnose(cfg), "duplicate hold setting")
+    assert f.level == "fail"
+    assert "outside Libraries/" in f.detail
+
+
 class TestReviewFoldersWithNoRow:
     """The 19 GB that "library files with no row: 0" could not see.
 

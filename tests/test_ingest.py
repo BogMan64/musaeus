@@ -180,6 +180,38 @@ class TestIngestRun:
         assert row["duration"] is None
         assert result.files_changed == 3
 
+    def test_a_failure_before_the_row_is_built_keeps_the_tombstone(self, ctx, monkeypatch):
+        """The replacement row is built before the tombstone is dropped.
+
+        _utc_mtime() reads the file a second time; a file that vanished in
+        between must not leave the DELETED row deleted with nothing put back
+        (CodeRabbit, #368).
+        """
+        path = ctx.inbox / "track01.flac"
+        upsert_archive(
+            ctx.conn,
+            {
+                "file_path": str(path),
+                "status": "DELETED",
+                "audio_hash": "old-recording",
+            },
+        )
+        ctx.conn.commit()
+
+        def gone(p):
+            raise OSError("file vanished")
+
+        monkeypatch.setattr("musaeus.stages.ingest._utc_mtime", gone)
+
+        result = IngestStage().execute(ctx)
+
+        assert result.files_errored >= 1
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()
+        assert row["status"] == "DELETED"
+        assert row["audio_hash"] == "old-recording"
+
     def test_status_is_pending(self, ctx):
         IngestStage().execute(ctx)
         rows = ctx.conn.execute("SELECT status FROM archive").fetchall()

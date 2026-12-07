@@ -333,6 +333,83 @@ class TestTributeQuarantineRun:
         assert result.files_changed == 0
         assert any(n.startswith("kept:") for n in result.notes), result.notes
 
+    def test_a_deferred_row_is_not_filed_downstream(self, ctx, monkeypatch):
+        """A timeout must not turn matched junk into a protected master.
+
+        Canonicalize and Finalize select CATALOGUED, so leaving the row there
+        filed the file and the next tribute scan never looked at it again
+        (CodeRabbit, #368).
+        """
+        from musaeus.hasher import HasherTimeout
+        from musaeus.stages import _guards
+
+        path = _make_row(
+            ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The", audio_hash="h"
+        )
+
+        def slow(p, **kw):
+            raise HasherTimeout("timed out")
+
+        monkeypatch.setattr(_guards, "audio_hash", slow)
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists()
+        assert result.files_changed == 0
+        status = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()["status"]
+        assert status == "HASHED", "a deferred row must not stay CATALOGUED"
+
+    def test_an_inconclusive_survivor_check_keeps_the_file(self, ctx, monkeypatch):
+        """Preflight said a copy survives; the repeated check timed out.
+
+        The confirmed copy must not go while the other one is unverified
+        (CodeRabbit, #368).
+        """
+        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+        calls = {"n": 0}
+
+        def answer(conn, row):
+            calls["n"] += 1
+            return True if calls["n"] == 1 else None
+
+        monkeypatch.setattr("musaeus.stages.tribute_quarantine.another_row_holds_it", answer)
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists()
+        assert result.files_changed == 0
+        assert any("could not be decoded" in n for n in result.notes), result.notes
+        status = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()["status"]
+        assert status == "HASHED"
+
+    def test_a_file_replaced_after_preflight_is_not_deleted(self, ctx, monkeypatch):
+        """A path is not an identity: the file checked in preflight can be
+        replaced before the loop reaches it (CodeRabbit, #368)."""
+        path = _make_row(
+            ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The", audio_hash="h"
+        )
+        calls = {"n": 0}
+
+        def second_is_a_stranger(row):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return ""
+            return "the file at that path is now a different recording"
+
+        monkeypatch.setattr(
+            "musaeus.stages.tribute_quarantine.identity_problem", second_is_a_stranger
+        )
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists()
+        assert result.files_changed == 0
+        assert any("now a different recording" in n for n in result.notes), result.notes
+
     def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):
         """A mislabelled arrival can share audio with a filed master.
 
@@ -422,6 +499,25 @@ class TestTributeQuarantineRun:
 
         assert first.files_changed == 1
         assert second.files_processed == 0
+
+    def test_the_preview_does_not_promise_a_delete_the_run_refuses(self, ctx):
+        """The run keeps an unhashed match until Sentinel records an identity;
+        the preview must not list it as a deletion (CodeRabbit, #368)."""
+        path = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            hashed=False,
+        )
+
+        actions, desc = TributeQuarantineStage.plan_actions(ctx.conn, ctx.config)
+        assert all(a["source"] != str(path) for a in actions)
+        assert "no audio hash" in desc
+
+        result = TributeQuarantineStage().dry_run(ctx)
+        assert "would delete 0" in result.notes[0], result.notes
+        assert any("no audio hash" in n for n in result.notes), result.notes
+        assert path.exists()
 
     def test_dry_run_makes_no_changes(self, ctx):
         path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")

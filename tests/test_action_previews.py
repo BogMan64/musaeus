@@ -116,7 +116,9 @@ def test_artist_consolidate_lists_canon_rename(vault) -> None:
 def test_tribute_preview_names_the_delete_and_reason(vault) -> None:
     cfg, conn = vault
     source = cfg.inbox / "karaoke.m4a"
-    add_track(conn, source, artist="Hit Tunes Karaoke")
+    # The stage keeps an unhashed match until Sentinel records an identity,
+    # so the preview only plans a delete for a row that has one.
+    add_track(conn, source, artist="Hit Tunes Karaoke", audio_hash="h")
 
     stage = build_plan(cfg, [TributeQuarantineStage]).stages[0]
 

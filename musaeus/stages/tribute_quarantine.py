@@ -378,13 +378,14 @@ class TributeQuarantineStage(BaseStage):
         rows = [
             r
             for r in conn.execute(
-                "SELECT file_path, artist, title, album FROM archive "
+                "SELECT file_path, artist, title, album, audio_hash FROM archive "
                 "WHERE status='CATALOGUED' AND finalized_at IS NULL"
             ).fetchall()
             if not _is_in_archive(r["file_path"], cfg.alac_archive)
         ]
         actions: list[dict[str, str]] = []
         missing = 0
+        unhashed = 0
         # The stage's own rule, known artists included (#231).
         known = _library_artists(conn)
         kept = _kept_songs(cfg.meta_dir)
@@ -403,6 +404,11 @@ class TributeQuarantineStage(BaseStage):
             if not source.exists():
                 missing += 1
                 continue
+            if not row["audio_hash"]:
+                # The run keeps this one until Sentinel records an identity;
+                # a preview must not promise a deletion the run refuses.
+                unhashed += 1
+                continue
             actions.append(
                 {
                     "action": "delete",
@@ -414,6 +420,8 @@ class TributeQuarantineStage(BaseStage):
         desc = f"{len(actions)} current arrival(s) matching tribute/junk rules"
         if missing:
             desc += f"; {missing} matching file(s) missing on disk"
+        if unhashed:
+            desc += f"; {unhashed} matching file(s) have no audio hash yet"
         return actions, desc
 
     def validate(self, ctx: RunContext) -> None:
@@ -518,6 +526,34 @@ class TributeQuarantineStage(BaseStage):
                     added += 1
         return by_row, named, added
 
+    def _defer(self, ctx: RunContext, row: dict, why: str) -> None:
+        """Keep a matched file and send its row back through intake.
+
+        Leaving the row CATALOGUED let Canonicalize and Finalize file a file
+        this stage could not check, and the next tribute scan then skipped it
+        for ever because it was no longer an arrival (CodeRabbit, #368).
+        HASHED is the status Scholar turns back into CATALOGUED: nothing
+        downstream files it, and the next run asks the same questions. The
+        file itself is not touched.
+        """
+        source = Path(row.get("file_path") or "")
+        if not source.is_file():
+            # It went between the checks; the next run reports it missing.
+            return
+        ctx.conn.execute(
+            "UPDATE archive SET status = 'HASHED', canonicalized_at = NULL, "
+            "finalized_at = NULL WHERE id = ?",
+            (row["id"],),
+        )
+        ctx.log_event(
+            "TRIBUTE_DEFERRED",
+            file_path=str(source),
+            old_value="CATALOGUED",
+            new_value="HASHED",
+            stage=self.NAME,
+            note=why,
+        )
+
     def _deletion_problem(self, ctx: RunContext, row: dict) -> str:
         """Why this file must not go yet -- an empty string means delete.
 
@@ -564,8 +600,10 @@ class TributeQuarantineStage(BaseStage):
         """Write the exact list before anything is deleted.
 
         Grey's condition on deleting at once rather than holding for 30
-        days: the list comes first, so there is always a record of what
-        went even though the file itself cannot be restored.
+        days: the list comes first, so there is always a record of what the
+        run set out to delete even though the file itself cannot be
+        restored. The delete loop asks the identity question again and keeps
+        a file that changed under it; the event log names what actually went.
         """
         log_dir = ctx.runs_root / "LOGS"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -687,8 +725,8 @@ class TributeQuarantineStage(BaseStage):
             ctx.record_stage(result)
             return result
 
-        # Ask every question before the first unlink, so the list names only
-        # files that are really about to go.
+        # Ask every question before the first unlink, so the list is not
+        # written for files this pass already refuses.
         to_delete: list[tuple[dict, str]] = []
         for row, reason in matches:
             result.files_processed += 1
@@ -701,6 +739,7 @@ class TributeQuarantineStage(BaseStage):
             if problem:
                 result.files_skipped += 1
                 result.notes.append(f"kept: {source.name} -- {problem}")
+                self._defer(ctx, row, problem)
                 continue
             to_delete.append((row, reason))
 
@@ -711,7 +750,7 @@ class TributeQuarantineStage(BaseStage):
             ctx.record_stage(result)
             return result
 
-        # Before the first unlink: the exact list, and the originals the
+        # Before the first unlink: the planned list, and the originals the
         # knock-offs name. Both are the only record once the file is gone.
         # Originals are added only for rows deleted in this run -- the same
         # rule whether or not the batch deletes anything (CodeRabbit, #368).
@@ -743,6 +782,29 @@ class TributeQuarantineStage(BaseStage):
                     result.errors.append(f"{source}: file missing on disk")
                     continue
                 try:
+                    # The path was checked in preflight, but a path is not an
+                    # identity: a new recording can be filed there between
+                    # then and now. Ask again immediately before the event,
+                    # the denial and the unlink (CodeRabbit, #368).
+                    problem = identity_problem(row)
+                    holds: bool | None = False
+                    if not problem:
+                        # Asked again: an earlier unlink in this batch may
+                        # have removed the copy that made the preflight
+                        # answer True. Deny only on a confirmed absence;
+                        # "could not check" is not proof (CodeRabbit, #368).
+                        holds = another_row_holds_it(ctx.conn, row)
+                        if holds is None:
+                            problem = (
+                                "another row records this audio but its file "
+                                "could not be decoded, so nothing proves a copy "
+                                "survives"
+                            )
+                    if problem:
+                        result.files_skipped += 1
+                        result.notes.append(f"kept: {source.name} -- {problem}")
+                        self._defer(ctx, row, problem)
+                        continue
                     ctx.log_event(
                         "FILE_DELETED",
                         file_path=str(source),
@@ -754,11 +816,7 @@ class TributeQuarantineStage(BaseStage):
                     ctx.conn.execute(
                         "UPDATE archive SET status = 'DELETED' WHERE id = ?", (row["id"],)
                     )
-                    # Asked again: an earlier unlink in this batch may have
-                    # removed the copy that made the preflight answer True.
-                    # Deny only on a confirmed absence; "could not check" is
-                    # not proof (CodeRabbit, #368).
-                    if row.get("audio_hash") and another_row_holds_it(ctx.conn, row) is False:
+                    if holds is False:
                         deny_hash(
                             ledger,
                             row["audio_hash"],
@@ -797,14 +855,25 @@ class TributeQuarantineStage(BaseStage):
     def dry_run(self, ctx: RunContext) -> StageResult:
         result = self._make_result(dry_run=True)
         candidates, matches = self._matches(ctx)
+        # The run keeps a match with no audio hash until Sentinel records an
+        # identity; the preview must not list it as a deletion (CodeRabbit,
+        # #368).
+        would_delete = [(row, reason) for row, reason in matches if row.get("audio_hash")]
+        unhashed = len(matches) - len(would_delete)
 
         result.files_processed = len(matches)
-        result.notes.append(f"[DRY RUN] scanned {len(candidates)}, would delete {len(matches)}")
+        result.notes.append(
+            f"[DRY RUN] scanned {len(candidates)}, would delete {len(would_delete)}"
+        )
+        if unhashed:
+            result.notes.append(
+                f"  kept: {unhashed} match(es) with no audio hash, until Sentinel records one"
+            )
         result.notes.append("  no files deleted, no DB changes")
-        for row, reason in matches[:20]:
+        for row, reason in would_delete[:20]:
             result.notes.append(f"  {row.get('artist')} — {row.get('title')}  ({reason})")
-        if len(matches) > 20:
-            result.notes.append(f"  {elision(len(matches) - 20)}")
+        if len(would_delete) > 20:
+            result.notes.append(f"  {elision(len(would_delete) - 20)}")
 
         ctx.record_stage(result)
         return result

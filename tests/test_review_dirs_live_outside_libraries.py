@@ -80,6 +80,8 @@ def test_doctor_excludes_review_dirs_without_hardcoding_their_names():
     assert "DUPES_MOVED_FOR_REVIEW" not in body, "name-based exclusion reintroduced"
     assert "_under_any" in body, "orphan scan no longer routes through the helper"
 
-    helper = src.split("def _under_any(", 1)[1].split("\ndef ", 1)[0]
+    helper = src.split("def _dupes_hold(", 1)[1].split("\ndef ", 1)[0]
     assert "DUPES_MOVED_FOR_REVIEW" not in helper, "helper hardcodes the old name"
     assert "dupes_quarantine_dir" in helper
+    under = src.split("def _under_any(", 1)[1].split("\ndef ", 1)[0]
+    assert "_dupes_hold" in under, "_under_any no longer follows the config lookup"

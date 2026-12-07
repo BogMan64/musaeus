@@ -53,25 +53,40 @@ _NOISE_RE = re.compile(r"[^a-z0-9]")
 _AUDIO_SUFFIXES = frozenset({".m4a", ".flac", ".mp3", ".wav", ".aac", ".ogg"})
 
 
-def _under_any(path: Path, cfg) -> bool:
-    """Is `path` inside the duplicate hold?
+def _dupes_hold(cfg) -> tuple[Path | None, str]:
+    """The duplicate hold and any problem with the setting: (path, why).
+
+    ``why`` is "" when the setting is usable OR when the stand-in config has
+    no such key at all (tests pass SimpleNamespace objects).
 
     Derived from config, not a literal folder name -- the hold moved out of
     Libraries/ once already (2026-09-20), then under QUARANTINE (2026-12-06),
     and a name-based exclusion silently stops matching when that happens.
 
+    `dupes_quarantine_dir` validates itself and raises ValueError when
+    MUSAEUS_QUARANTINE points inside a disposable library tree. Doctor is
+    read-only: it reports the bad setting and carries on rather than ending
+    in a traceback (CodeRabbit, #368).
+
     Reached via getattr for the same reason the stranded-review check below
     does: tests pass a stand-in config carrying only the keys they need.
     """
-    for parent in (getattr(cfg, "dupes_quarantine_dir", None),):
-        if parent is None:
-            continue
-        try:
-            path.relative_to(parent)
-            return True
-        except ValueError:
-            continue
-    return False
+    try:
+        return getattr(cfg, "dupes_quarantine_dir", None), ""
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def _under_any(path: Path, cfg) -> bool:
+    """Is `path` inside the duplicate hold?"""
+    parent, _ = _dupes_hold(cfg)
+    if parent is None:
+        return False
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
 
 
 def song_key(artist: str | None, title: str | None) -> tuple[str, str]:
@@ -309,11 +324,19 @@ def diagnose(cfg: MusicConfig) -> Report:
     #     getattr, not attribute access: diagnose() is called in tests with a
     #     stand-in config that carries only the keys a given test needs, the
     #     same reason _authority_disagreements reaches for meta_dir that way.
+    hold, hold_problem = _dupes_hold(cfg)
+    if hold_problem:
+        rep.add(
+            "fail",
+            "duplicate hold setting",
+            "MUSAEUS_QUARANTINE resolves inside a library tree; a held master "
+            "cannot be rebuilt, so move it outside Libraries/",
+        )
     review_dirs = list(
         dict.fromkeys(
             d
             for d in (
-                getattr(cfg, "dupes_quarantine_dir", None),
+                hold,
                 # Trees from before 2026-12-06 may still hold untracked
                 # files while they empty; the library scan never visits them.
                 getattr(cfg, "legacy_dupes_review_dir", None),

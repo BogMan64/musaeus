@@ -193,6 +193,18 @@ class IngestStage(BaseStage):
 
             try:
                 stat = path.stat()
+                # Build the complete replacement row BEFORE touching the
+                # tombstone: _utc_mtime() reads the file again, and a file
+                # that vanished in between would otherwise leave the DELETED
+                # row deleted with nothing put back (CodeRabbit, #368).
+                row = {
+                    "file_path": path_str,
+                    "filename": path.name,
+                    "ext": path.suffix.lower(),
+                    "size_bytes": stat.st_size,
+                    "last_modified": _utc_mtime(path),
+                    "status": "PENDING",
+                }
                 # A DELETED row is history, not a claim on the path. Drop it
                 # before re-ingesting: upsert_archive preserves omitted
                 # columns, so the tombstone's audio_hash, duration and tags
@@ -202,14 +214,6 @@ class IngestStage(BaseStage):
                     "DELETE FROM archive WHERE file_path = ? AND status = 'DELETED'",
                     (path_str,),
                 )
-                row = {
-                    "file_path": path_str,
-                    "filename": path.name,
-                    "ext": path.suffix.lower(),
-                    "size_bytes": stat.st_size,
-                    "last_modified": _utc_mtime(path),
-                    "status": "PENDING",
-                }
                 upsert_archive(ctx.conn, row)
                 ctx.log_event(
                     "INGEST",
