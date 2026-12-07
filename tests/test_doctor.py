@@ -851,6 +851,23 @@ class TestReviewFoldersWithNoRow:
         conn.close()
         assert _finding(diagnose(vault), "review folders with no row").level == "ok"
 
+    def test_nested_hold_roots_count_a_stranded_file_once(self, vault, tmp_path):
+        """MUSAEUS_QUARANTINE may point inside the legacy hold.
+
+        rglob of the legacy root then reaches the nested hold too, so the
+        same file was counted twice and its size added twice
+        (CodeRabbit, #368).
+        """
+        legacy = tmp_path / "REVIEW" / "DUPES_MOVED"
+        nested = legacy / "nested"
+        nested.mkdir(parents=True)
+        vault.legacy_dupes_review_dir = legacy
+        vault.dupes_quarantine_dir = nested
+        (nested / "Unknown Artist - Unknown Title (312).m4a").write_bytes(b"x")
+
+        f = _finding(diagnose(vault), "review folders with no row")
+        assert f.level == "warn" and f.count == 1
+
     def test_a_stranded_file_in_the_legacy_tribute_tree_is_reported(self, vault, tmp_path):
         """A tree from before 2026-12-06 may still hold untracked files while
         it empties; the library scan never visits it."""

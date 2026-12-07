@@ -105,22 +105,32 @@ removes them in reviewed batches. Full detail in the sections below.
   preview applies the same no-hash rule and, with `plan --deep`, the same
   identity and surviving-copy checks, so it does not list a delete those
   checks refuse; a cheap preview names no deletions at all. The stage's own
-  dry run asks those same checks. If the delete list cannot be written,
-  nothing is unlinked and every pending match is deferred to `HASHED` for
-  retry. `musaeus doctor`
+  dry run asks those same checks. If the delete list cannot be written, or
+  the deny list cannot be opened, nothing is unlinked and every pending
+  match is deferred to `HASHED` for retry. The identity is checked again
+  immediately before the unlink against the file's device, inode, size and
+  modification time, so a `cp` that replaces the arrival during the check
+  leaves the replacement in place and defers the row; its hash is cleared
+  because the checked recording is no longer the one at that path.
+  `musaeus doctor`
   reports an invalid `MUSAEUS_QUARANTINE` -- one
   that puts the hold inside a library tree -- as a finding instead of
   crashing. Intake builds the replacement row before dropping a `DELETED`
   tombstone, so a file that vanishes mid-intake cannot leave the path
   unrecorded; a row whose `status` is NULL still claims its path, because
-  only `DELETED` is history. The 2026-11-11 close script no longer selects
+  only `DELETED` is history. Because intake now re-admits a path whose row
+  was `DELETED`, `DenyListStage` runs right after Sentinel in the legacy
+  `--full` and `--archive` pipelines too, so returning deleted audio is
+  held in every pipeline, not only the default one. The 2026-11-11 close
+  script no longer selects
   rows in the current `QUARANTINE/DUPES_MOVED` hold, and refuses to run if
   `MUSAEUS_QUARANTINE` makes that hold the same folder the incident
   emptied, where it could not tell the two sets apart. Holds that resolve
   to the same folder, or nest inside one another, are scanned once per
   path and damaged files keep the damaged rules, so a preview does not
-  count one file twice and a run does not report a file it just deleted as
-  kept. A cross-filesystem duplicate
+  count one file twice, a run does not report a file it just deleted as
+  kept, and `doctor` does not count the same stranded file twice. A
+  cross-filesystem duplicate
   move that fails after copying removes its unfinished copy, so QUARANTINE
   cannot hold a file no row accounts for.
 - Albums take the house title case again -- "Back in Black", "Highway to

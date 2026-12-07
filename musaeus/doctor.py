@@ -345,12 +345,18 @@ def diagnose(cfg: MusicConfig) -> Report:
             if d is not None and d.exists()
         )
     )
-    stranded = [
-        p
-        for d in review_dirs
-        for p in d.rglob("*")
-        if p.is_file() and p.suffix.lower() in _AUDIO_SUFFIXES and str(p) not in known
-    ]
+    # A set: MUSAEUS_QUARANTINE may put the current hold inside the legacy
+    # one, and rglob of the legacy root then reaches every file in it. Both
+    # roots stay (files outside the nested hold must remain visible), but a
+    # path is counted once (CodeRabbit, #368).
+    stranded = sorted(
+        {
+            p
+            for d in review_dirs
+            for p in d.rglob("*")
+            if p.is_file() and p.suffix.lower() in _AUDIO_SUFFIXES and str(p) not in known
+        }
+    )
     if stranded:
         size_gb = sum(p.stat().st_size for p in stranded) / 1024**3
         rep.add(

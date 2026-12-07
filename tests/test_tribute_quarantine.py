@@ -527,6 +527,63 @@ class TestTributeQuarantineRun:
         assert "would delete 0" in result.notes[0], result.notes
         assert any("could not be confirmed" in n for n in result.notes), result.notes
 
+    def test_a_failed_ledger_open_leaves_every_match_retryable(self, ctx, monkeypatch):
+        """A temporary ledger failure must not let Finalize file the junk.
+
+        The row stayed CATALOGUED, the pipeline continued, and a later
+        tribute scan skips a finalized row for ever (CodeRabbit, #368).
+        """
+        one = _make_row(ctx, "Karaoke Channel/Unsorted/one.m4a", "Karaoke Channel, The")
+        two = _make_row(ctx, "Karaoke Channel/Unsorted/two.m4a", "Karaoke Channel, The")
+
+        def no_ledger(path):
+            raise OSError("ledger is unavailable")
+
+        monkeypatch.setattr("musaeus.stages.tribute_quarantine.open_hash_index", no_ledger)
+
+        with pytest.raises(OSError):
+            TributeQuarantineStage().run(ctx)
+
+        assert one.exists() and two.exists()
+        statuses = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path IN (?, ?)", (str(one), str(two))
+        ).fetchall()
+        assert [r["status"] for r in statuses] == ["HASHED", "HASHED"]
+
+    def test_a_file_replaced_after_its_check_is_not_unlinked(self, ctx, monkeypatch):
+        """The checks can take seconds; the documented intake does not lock.
+
+        A `cp` can replace the arrival between the identity check and the
+        unlink. The unlink must remove the file that was checked, so a path
+        that now holds another file is kept and deferred (CodeRabbit, #368).
+        """
+        import musaeus.stages.tribute_quarantine as tq
+
+        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+        calls = {"n": 0}
+
+        def replace_on_the_second_check(row):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                # A new file at the same name: new inode, new bytes.
+                path.unlink()
+                path.write_bytes(b"A DIFFERENT RECORDING")
+            return ""
+
+        monkeypatch.setattr(tq, "identity_problem", replace_on_the_second_check)
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists(), "a file that replaced the checked one was deleted"
+        assert path.read_bytes() == b"A DIFFERENT RECORDING"
+        assert result.files_skipped == 1
+        assert any("changed while its identity" in n for n in result.notes), result.notes
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()
+        assert row["status"] == "HASHED"
+        assert row["audio_hash"] is None, "a stale identity would be reused"
+
     def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):
         """A mislabelled arrival can share audio with a filed master.
 

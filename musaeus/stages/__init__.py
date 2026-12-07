@@ -473,6 +473,10 @@ FULL_PIPELINE: list[type] = [
     PreflightStage,
     IngestStage,
     SentinelStage,
+    # Ingest now treats a DELETED row as history and re-admits a file at that
+    # path, so every pipeline that ingests must ask the deny list, not only
+    # the default one (CodeRabbit, #368).
+    DenyListStage,
     ScholarStage,
     NormalizeStage,
     SanitizeStage,
@@ -485,6 +489,9 @@ ARCHIVE_PIPELINE: list[type] = [
     PreflightStage,
     IngestStage,
     SentinelStage,
+    # Same reason as FULL_PIPELINE: intake can re-admit a path whose row was
+    # DELETED, so the deny list must see the new hash (CodeRabbit, #368).
+    DenyListStage,
     ScholarStage,
     NormalizeStage,
     SanitizeStage,

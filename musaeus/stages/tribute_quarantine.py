@@ -341,7 +341,18 @@ def _is_in_archive(path: str | None, root: Path) -> bool:
     return True
 
 
-# ── Tribute Quarantine Stage ─────────────────────────────────────────────────
+def _stat_key(path: Path) -> tuple[int, int, int, int] | None:
+    """The identity of the file at *path* right now, or None if it is gone.
+
+    Device and inode catch a replacement (a `cp` writes a new file); size and
+    modification time catch an in-place rewrite. A delete must only remove
+    the file these were read from (CodeRabbit, #368).
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 class TributeQuarantineStage(BaseStage):
@@ -591,7 +602,7 @@ class TributeQuarantineStage(BaseStage):
                     added += 1
         return by_row, named, added
 
-    def _defer(self, ctx: RunContext, row: dict, why: str) -> None:
+    def _defer(self, ctx: RunContext, row: dict, why: str, *, clear_hash: bool = False) -> None:
         """Keep a matched file and send its row back through intake.
 
         Leaving the row CATALOGUED let Canonicalize and Finalize file a file
@@ -606,7 +617,9 @@ class TributeQuarantineStage(BaseStage):
         Sentinel rehashes the replacement and Scholar recatalogues the row with
         its own identity; kept, the next run would compare the same stale hash
         and defer the row for ever, and other stages could see a CATALOGUED row
-        whose hash is wrong (CodeRabbit, #368).
+        whose hash is wrong (CodeRabbit, #368). *clear_hash* says the same
+        when the call site knows the file changed but not which recording it
+        holds now.
 
         The deferral is committed here, not left for the caller. The deletion
         loop rolls back on a failed unlink; an uncommitted deferral would be
@@ -617,7 +630,7 @@ class TributeQuarantineStage(BaseStage):
         if not source.is_file():
             # It went between the checks; the next run reports it missing.
             return
-        if why == DIFFERENT_RECORDING:
+        if why == DIFFERENT_RECORDING or clear_hash:
             ctx.conn.execute(
                 "UPDATE archive SET status = 'HASHED', audio_hash = NULL, "
                 "canonicalized_at = NULL, finalized_at = NULL WHERE id = ?",
@@ -866,8 +879,18 @@ class TributeQuarantineStage(BaseStage):
                 f"line(s) in {ctx.config.tunemymusic_csv_path.name}"
             )
 
-        ledger = open_hash_index(ctx.config.hash_index_path)
-        ensure_deny_list(ledger)
+        try:
+            ledger = open_hash_index(ctx.config.hash_index_path)
+            ensure_deny_list(ledger)
+        except (OSError, sqlite3.Error) as exc:
+            # A temporary ledger failure must not leave the matches
+            # CATALOGUED: the pipeline continues, Canonicalize and Finalize
+            # could file them, and a later tribute scan skips a filed row for
+            # ever. Nothing has been unlinked, so every pending match goes
+            # back through intake (CodeRabbit, #368).
+            for row, _reason in to_delete:
+                self._defer(ctx, row, f"could not open the deny list: {exc}")
+            raise
         try:
             for row, reason in to_delete:
                 source = Path(row["file_path"])
@@ -876,6 +899,11 @@ class TributeQuarantineStage(BaseStage):
                     result.files_errored += 1
                     result.errors.append(f"{source}: file missing on disk")
                     continue
+                # The identity the checks below verify. A replacement at the
+                # path keeps one of these different; the unlink must remove
+                # the file that was checked, not whatever is there now
+                # (CodeRabbit, #368).
+                before = _stat_key(source)
                 try:
                     # The path was checked in preflight, but a path is not an
                     # identity: a new recording can be filed there between
@@ -927,6 +955,25 @@ class TributeQuarantineStage(BaseStage):
                     # HoldExpiryStage moves: a crash before the commit leaves
                     # a row whose file is gone, which Ghost finds. The other
                     # order can lose a file with nothing recorded as gone.
+                    #
+                    # The checks above can take a while (hashing another
+                    # row's file, committing the denial), and the documented
+                    # `cp` intake does not take masters_lock. Only unlink the
+                    # file those checks were run against; if the path now
+                    # holds another recording, keep it and defer (CodeRabbit,
+                    # #368).
+                    if before is None or _stat_key(source) != before:
+                        ledger.rollback()
+                        ctx.conn.rollback()
+                        why = (
+                            "the file changed while its identity was being "
+                            "checked, so the recording verified is not the "
+                            "one now at that path"
+                        )
+                        result.files_skipped += 1
+                        result.notes.append(f"kept: {source.name} -- {why}")
+                        self._defer(ctx, row, why, clear_hash=True)
+                        continue
                     source.unlink()
                 except (OSError, sqlite3.Error) as exc:
                     ledger.rollback()

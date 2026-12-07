@@ -160,6 +160,21 @@ class TestStageHooksAreCorrectlyBound:
                 "the planner calls it on the class and never instantiates a stage"
             )
 
+    def test_every_ingesting_pipeline_runs_the_deny_list(self):
+        """Intake re-admits a path whose row was DELETED.
+
+        Only then does its audio reach Sentinel's hash, so every pipeline
+        that ingests must run DenyListStage right after Sentinel. The legacy
+        --full and --archive pipelines did not, so deleted junk could be
+        catalogued again (CodeRabbit, #368).
+        """
+        from musaeus.stages import ARCHIVE_PIPELINE, DEFAULT_PIPELINE, FULL_PIPELINE
+
+        for pipeline in (DEFAULT_PIPELINE, FULL_PIPELINE, ARCHIVE_PIPELINE):
+            names = [stage.__name__ for stage in pipeline]
+            assert "IngestStage" in names
+            assert names.index("DenyListStage") == names.index("SentinelStage") + 1, names
+
     def test_verify_effect_is_an_instance_method_everywhere_it_exists(self):
         from musaeus.stages import DEFAULT_PIPELINE, FULL_PIPELINE
 
