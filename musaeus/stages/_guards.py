@@ -39,6 +39,14 @@ UNCHECKED = (
 DIFFERENT_RECORDING = "the file at that path is now a different recording"
 
 
+def _physical(path: Path) -> Path:
+    """The resolved path, or the spelling given when it cannot be resolved."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
 def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
     """Does another row's FILE still decode to this audio?
 
@@ -59,12 +67,19 @@ def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
     if not held:
         return False
     uncertain = False
+    source = _physical(Path(row["file_path"]))
     for other in conn.execute(
         "SELECT file_path FROM archive WHERE audio_hash = ? AND id != ?",
         (held, row["id"]),
     ).fetchall():
         path = Path(other["file_path"])
         if not path.is_file():
+            continue
+        # A symlink to the file being removed is not a surviving copy: once
+        # the source goes, the link dangles and the same audio can arrive
+        # again. Hard links keep their own path, so they still count
+        # (CodeRabbit, #368).
+        if _physical(path) == source:
             continue
         try:
             if audio_hash(path, strict=True) == held:

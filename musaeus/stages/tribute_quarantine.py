@@ -797,12 +797,16 @@ class TributeQuarantineStage(BaseStage):
             path = Path(r["file_path"])
             if path.exists():
                 problems.append(f"file logged as deleted is still on disk: {path.name}")
-            still = ctx.conn.execute(
-                "SELECT COUNT(*) FROM archive WHERE status = 'CATALOGUED' AND file_path = ?",
+            # A DELETED tombstone, not merely "no longer CATALOGUED": a ghost
+            # row or no row at all loses the record of what was deleted, and
+            # a file can be gone with its row still live somewhere else
+            # (CodeRabbit, #368).
+            row_status = ctx.conn.execute(
+                "SELECT status FROM archive WHERE file_path = ? ORDER BY rowid DESC LIMIT 1",
                 (str(path),),
-            ).fetchone()[0]
-            if still:
-                problems.append(f"{path.name} is gone from disk but its row is still CATALOGUED")
+            ).fetchone()
+            if row_status is None or row_status[0] != "DELETED":
+                problems.append(f"{path.name} is gone from disk but has no DELETED row")
 
         if result.files_changed and not self._delete_list_for_run(ctx):
             problems.append(
@@ -826,20 +830,33 @@ class TributeQuarantineStage(BaseStage):
         # Ask every question before the first unlink, so the list is not
         # written for files this pass already refuses.
         to_delete: list[tuple[dict, str]] = []
-        for row, reason in matches:
-            result.files_processed += 1
-            source = Path(row["file_path"])
-            if not source.exists():
-                result.files_errored += 1
-                result.errors.append(f"{source}: file missing on disk")
-                continue
-            problem = self._deletion_problem(ctx, row)
-            if problem:
-                result.files_skipped += 1
-                result.notes.append(f"kept: {source.name} -- {problem}")
-                self._defer(ctx, row, problem)
-                continue
-            to_delete.append((row, reason))
+        deferred: set[int] = set()
+        try:
+            for row, reason in matches:
+                result.files_processed += 1
+                source = Path(row["file_path"])
+                if not source.exists():
+                    result.files_errored += 1
+                    result.errors.append(f"{source}: file missing on disk")
+                    continue
+                problem = self._deletion_problem(ctx, row)
+                if problem:
+                    result.files_skipped += 1
+                    result.notes.append(f"kept: {source.name} -- {problem}")
+                    self._defer(ctx, row, problem)
+                    deferred.add(row["id"])
+                    continue
+                to_delete.append((row, reason))
+        except sqlite3.Error as exc:
+            # The check itself can fail on a transient database error, before
+            # the delete-list and ledger handlers exist. Nothing has been
+            # unlinked; defer every match not already deferred, or the
+            # pipeline could file them and a later scan would skip them
+            # (CodeRabbit, #368).
+            for row, _reason in matches:
+                if row["id"] not in deferred:
+                    self._defer(ctx, row, f"the preflight check failed: {exc}")
+            raise
 
         if not to_delete:
             result.notes.append("nothing to delete — every match was kept")
@@ -862,6 +879,18 @@ class TributeQuarantineStage(BaseStage):
                 set(every_match_path),
             )
             log_path = self._write_delete_list(ctx, to_delete, wanted)
+        except UnicodeDecodeError as exc:
+            # TuneMyMusic.csv is not valid UTF-8. Leave it untouched: it is
+            # Grey's list, and a partial rewrite would lose lines. Defer so
+            # the junk cannot be filed while the list is unreadable
+            # (CodeRabbit, #368).
+            for row, _reason in to_delete:
+                self._defer(
+                    ctx,
+                    row,
+                    f"could not read {ctx.config.tunemymusic_csv_path.name}: {exc}",
+                )
+            raise
         except (OSError, sqlite3.Error) as exc:
             # Nothing has been unlinked. The pipeline continues after a failed
             # stage, so leaving these rows CATALOGUED let Canonicalize and

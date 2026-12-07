@@ -140,7 +140,27 @@ def test_a_row_left_catalogued_is_reported(conn, tmp_path: Path) -> None:
     runs, source = _scene(tmp_path)
     _deleted(conn, source, status="CATALOGUED")
     problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
-    assert any("still CATALOGUED" in p for p in problems)
+    assert any("no DELETED row" in p for p in problems)
+
+
+def test_a_deleted_file_with_no_row_is_reported(conn, tmp_path: Path) -> None:
+    """A GHOST row -- or no row at all -- loses the record of what went."""
+    runs, source = _scene(tmp_path)
+    conn.execute(
+        "INSERT INTO events (run_id, stage, event_type, file_path, old_value, new_value) "
+        "VALUES (?,?,?,?,?,?)",
+        ("run_test", "tribute-quarantine", "FILE_DELETED", str(source), "CATALOGUED", "DELETED"),
+    )
+    conn.commit()
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("no DELETED row" in p for p in problems)
+
+
+def test_a_deleted_file_with_a_ghost_row_is_reported(conn, tmp_path: Path) -> None:
+    runs, source = _scene(tmp_path)
+    _deleted(conn, source, status="GHOST")
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("no DELETED row" in p for p in problems)
 
 
 def test_a_missing_delete_list_is_reported(conn, tmp_path: Path) -> None:

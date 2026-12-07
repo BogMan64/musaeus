@@ -114,6 +114,7 @@ def test_overlapping_hold_roots_scan_each_file_once(tmp_path):
     assert not [e for e in summary["errors"] if "UNIQUE" in e], summary["errors"]
 
 
+@pytest.mark.needs_symlinks
 def test_a_symlinked_hold_is_scanned_once_under_the_stored_spelling(tmp_path):
     """REVIEW may be a symlink while MUSAEUS_QUARANTINE resolves.
 
@@ -160,3 +161,34 @@ def test_a_symlinked_hold_is_scanned_once_under_the_stored_spelling(tmp_path):
     assert summary["scanned"] == 1, "one physical file was scanned twice"
     assert rebuilt == [str(legacy)], "the catalogue's spelling was not kept"
     assert missing == [], "the live row was reported as dropped"
+
+
+@pytest.mark.needs_symlinks
+def test_a_stored_spelling_through_a_symlink_is_still_held(tmp_path):
+    """A stored path may reach the hold under another spelling.
+
+    MUSAEUS_QUARANTINE can point at a symlink while the stored path names
+    the real tree (or another link to it). Classifying it lexically matches
+    none of the configured roots, so the rebuild called a held file
+    CATALOGUED and promote() replaced its DUPE_REVIEW row: the file left
+    the 30-day hold (CodeRabbit, #368).
+    """
+    real = tmp_path / "REAL_Q"
+    real.mkdir()
+    (tmp_path / "REVIEW").symlink_to(real)
+    (tmp_path / "old").symlink_to(real)
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=tmp_path / "REVIEW",
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=tmp_path / "Libraries" / "ALAC_Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    stored = tmp_path / "old" / "DUPES_MOVED" / "2026-12-06" / "Artist" / "Album" / "t.m4a"
+    stored.parent.mkdir(parents=True)
+    stored.write_bytes(b"FAKE AUDIO")
+
+    assert _status_for(stored, cfg.alac_library, cfg) == "DUPE_REVIEW"

@@ -165,7 +165,16 @@ class TestWantedLines:
 
     def test_a_one_shot_exclusion_iterator_survives_the_batch(self, conn):
         """A generator would be consumed by the first check, letting a later
-        knock-off vouch for itself."""
+        knock-off vouch for itself.
+
+        A real owner at the excluded path makes the bug visible: consume the
+        iterator on the first check and the second check finds the row and
+        drops its pair.
+        """
+        conn.execute(
+            "INSERT INTO archive (artist, title, status, file_path) VALUES (?,?,?,?)",
+            ("Steely Dan", "Midnight Cruiser", "CATALOGUED", "/lib/fake1.m4a"),
+        )
         items = [
             {"title": "Midnight Cruiser [In the Style of Steely Dan]"},
             {"title": "Midnight Cruiser [In the Style of Steely Dan]"},

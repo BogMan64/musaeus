@@ -278,10 +278,25 @@ def test_artist_consolidate_lists_album_spellings_too(vault) -> None:
     assert "1 album spelling(s)" in stage.description
 
 
-def test_tribute_preview_follows_the_known_artist_rule(vault) -> None:
+def test_tribute_preview_follows_the_known_artist_rule(vault, monkeypatch) -> None:
     """The stage leaves a library artist's compilation track alone (#231);
-    the preview must say the same."""
+    the preview must say the same.
+
+    The arrival carries a hash and decodes to it, so the only reason it is
+    not listed is the known-artist rule. Without that rule the same tags are
+    junk -- the control row proves it, and its delete action is the one the
+    assertion expects (CodeRabbit, #368).
+    """
+    from musaeus.stages import _guards
+
     cfg, conn = vault
+    # The deep preview hashes each match; this fixture's bytes are not audio.
+    monkeypatch.setattr(
+        _guards,
+        "audio_hash",
+        lambda p, **kw: {"street.m4a": "h", "other.m4a": "c"}.get(Path(p).name, "x"),
+    )
+
     filed = cfg.alac_library / "Soul/Randy Crawford/Now We May Begin/One Day.m4a"
     add_track(conn, filed, artist="Randy Crawford")
     conn.execute(
@@ -289,11 +304,15 @@ def test_tribute_preview_follows_the_known_artist_rule(vault) -> None:
     )
     conn.commit()
     add_track(conn, cfg.inbox / "street.m4a", artist="Randy Crawford", title="Street Life (Edit)",
-              album="Relaxing Soul Classics")  # fmt: skip
+              album="Relaxing Soul Classics", audio_hash="h")  # fmt: skip
+    # Control: the same junk tags under an artist the library does not hold.
+    control = cfg.inbox / "other.m4a"
+    add_track(conn, control, artist="Some Other Band", title="Street Life (Edit)",
+              album="Relaxing Soul Classics", audio_hash="c")  # fmt: skip
 
     stage = build_plan(cfg, [TributeQuarantineStage], deep=True).stages[0]
 
-    assert stage.actions == ()
+    assert [a["source"] for a in stage.actions] == [str(control)], stage.actions
 
 
 def test_organize_a_move_into_a_path_an_earlier_move_frees_is_not_blocked(vault) -> None:

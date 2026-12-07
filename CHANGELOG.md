@@ -131,8 +131,16 @@ removes them in reviewed batches. Full detail in the sections below.
   count one file twice, a run does not report a file it just deleted as
   kept, and `doctor` does not count the same stranded file twice. A
   symlinked `REVIEW` gives one file two spellings, so `doctor` compares
-  resolved identities and a rebuild keys by them while keeping the
-  spelling the catalogue already stores, and a partial aside that cannot
+  resolved identities, a rebuild keys by them while keeping the spelling
+  the catalogue already stores, and a held file is classified by where it
+  physically sits, so one reached through another link is not called live.
+  A symlink to the file being deleted is not a surviving copy -- its
+  target goes with the unlink -- while a hard link still is, and
+  verification requires a `DELETED` row, not merely the absence of
+  `CATALOGUED`. A database error during the preflight checks, or a
+  wanted list that is not valid UTF-8, unlinks nothing and defers every
+  match to `HASHED`; the list itself is left byte-for-byte as Grey wrote
+  it. A partial aside that cannot
   be removed is best effort: it is logged and never blocks the verified
   backup replacing the damaged master. A cross-filesystem duplicate
   move that fails after copying removes its unfinished copy, so QUARANTINE

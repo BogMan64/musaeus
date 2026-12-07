@@ -209,6 +209,15 @@ def _read_all_tags(path: Path, known_duration: float | str | None = None) -> dic
     return out
 
 
+def _physical(path: Path) -> Path:
+    """The resolved path, or the spelling given when it cannot be resolved."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        # A symlink loop: keep the spelling rather than drop the file.
+        return path
+
+
 def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) -> str:
     """Infer status from where the file actually sits.
 
@@ -222,7 +231,12 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
     against the configured hold FIRST. Without that, a held file falls
     through `relative_to(alac_library)` -> ValueError and would be reported
     CATALOGUED -- a wrong answer in the dangerous direction.
+
+    Location is compared by resolved identity: a stored spelling may go
+    through a symlinked REVIEW, and a lexical compare then matches none of
+    the configured roots and calls a held file live (CodeRabbit, #368).
     """
+    location = _physical(path)
     if cfg is not None:
         for review_dir, status in (
             (cfg.dupes_quarantine_dir, "DUPE_REVIEW"),
@@ -234,12 +248,12 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
             (cfg.tribute_review_dir, "TRIBUTE_REVIEW"),
         ):
             try:
-                path.relative_to(review_dir)
+                location.relative_to(_physical(review_dir))
                 return status
             except ValueError:
                 pass
     try:
-        parts = path.relative_to(alac_library).parts
+        parts = location.relative_to(_physical(alac_library)).parts
     except ValueError:
         return "CATALOGUED"
     for part in parts:
@@ -337,20 +351,13 @@ def scan_and_rebuild(
     stored_spelling: dict[Path, str] = {}
     with contextlib.suppress(sqlite3.Error):
         for (stored,) in conn.execute("SELECT file_path FROM archive"):
-            try:
-                stored_spelling.setdefault(Path(stored).resolve(), stored)
-            except (OSError, RuntimeError):
-                continue
+            stored_spelling.setdefault(_physical(Path(stored)), stored)
     found: dict[Path, Path] = {}
     for root in scan_roots:
         for p in root.rglob("*"):
             if not p.is_file() or p.suffix.lower() not in AUDIO_EXTENSIONS or "_history" in p.parts:
                 continue
-            try:
-                ident = p.resolve()
-            except (OSError, RuntimeError):
-                # A link loop: keep the spelling rather than drop the file.
-                ident = p
+            ident = _physical(p)
             if ident not in found:
                 found[ident] = Path(stored_spelling[ident]) if ident in stored_spelling else p
     files = sorted(found.values())

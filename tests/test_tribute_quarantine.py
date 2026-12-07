@@ -508,6 +508,64 @@ class TestTributeQuarantineRun:
         ).fetchall()
         assert [r["status"] for r in statuses] == ["HASHED", "HASHED"]
 
+    def test_a_database_error_in_preflight_leaves_every_match_retryable(self, ctx, monkeypatch):
+        """A transient SQLite error during a check must not leave rows live.
+
+        It escapes before the delete-list and ledger handlers exist, so the
+        matches would stay CATALOGUED and the pipeline could file them
+        (CodeRabbit, #368).
+        """
+        import sqlite3
+
+        one = _make_row(ctx, "Karaoke Channel/Unsorted/one.m4a", "Karaoke Channel, The")
+        two = _make_row(ctx, "Karaoke Channel/Unsorted/two.m4a", "Karaoke Channel, The")
+        real = TributeQuarantineStage._deletion_problem
+        calls = {"n": 0}
+
+        def flaky(self, ctx_, row):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise sqlite3.OperationalError("database is locked")
+            return real(self, ctx_, row)
+
+        monkeypatch.setattr(TributeQuarantineStage, "_deletion_problem", flaky)
+
+        with pytest.raises(sqlite3.OperationalError):
+            TributeQuarantineStage().run(ctx)
+
+        assert one.exists() and two.exists(), "a preflight failure must unlink nothing"
+        statuses = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path IN (?, ?)", (str(one), str(two))
+        ).fetchall()
+        assert [r["status"] for r in statuses] == ["HASHED", "HASHED"]
+
+    def test_an_undecodable_wanted_list_leaves_every_match_retryable(self, ctx, cfg, monkeypatch):
+        """TuneMyMusic.csv is Grey's list; invalid bytes must stop the run.
+
+        A partial rewrite would lose lines, and leaving the rows CATALOGUED
+        lets the pipeline file junk this stage never sees again
+        (CodeRabbit, #368).
+        """
+        path = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            title="Midnight Cruiser [In the Style of Steely Dan]",
+        )
+        cfg.tunemymusic_csv_path.parent.mkdir(parents=True, exist_ok=True)
+        broken = b"\xff\xfeTitle,Artist\n"
+        cfg.tunemymusic_csv_path.write_bytes(broken)
+
+        with pytest.raises(UnicodeDecodeError):
+            TributeQuarantineStage().run(ctx)
+
+        assert path.exists(), "the file must not be deleted when the list is unreadable"
+        assert cfg.tunemymusic_csv_path.read_bytes() == broken, "the list was rewritten"
+        status = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()["status"]
+        assert status == "HASHED"
+
     def test_the_preview_keeps_a_replaced_recording_off_the_would_delete_list(
         self, ctx, monkeypatch
     ):
@@ -1081,3 +1139,54 @@ def test_a_made_popular_by_or_backing_version_title_is_set_aside(title):
     real release is titled this way."""
     assert is_junk("Some Session Singers", title, "")[0] is True
     assert is_junk("Smokey Robinson", title, "", known_artist=True)[0] is True
+
+
+def _survivor_conn(paths: list[Path]):
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, audio_hash TEXT)")
+    for path in paths:
+        conn.execute("INSERT INTO archive (file_path, audio_hash) VALUES (?, ?)", (str(path), "h"))
+    row = conn.execute("SELECT * FROM archive ORDER BY id LIMIT 1").fetchone()
+    return conn, row
+
+
+@pytest.mark.needs_symlinks
+def test_a_symlink_to_the_deleted_file_is_not_a_surviving_copy(tmp_path, monkeypatch):
+    """A symlink dies with its target, so it cannot vouch for the audio.
+
+    Ingest can register an alias path that points at the file being
+    removed; hashing it follows the link and returns the same audio, so the
+    stage skipped denial and unlinked the only copy (CodeRabbit, #368).
+    """
+    from musaeus.stages import _guards
+    from musaeus.stages._guards import another_row_holds_it
+
+    real = tmp_path / "karaoke.m4a"
+    real.write_bytes(b"FAKE AUDIO")
+    alias = tmp_path / "alias.m4a"
+    alias.symlink_to(real)
+
+    conn, row = _survivor_conn([real, alias])
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "h")
+
+    assert another_row_holds_it(conn, row) is False
+
+
+@pytest.mark.needs_symlinks
+def test_a_hard_link_is_still_a_surviving_copy(tmp_path, monkeypatch):
+    """Removing one hard link leaves the other, so it is a real copy."""
+    from musaeus.stages import _guards
+    from musaeus.stages._guards import another_row_holds_it
+
+    real = tmp_path / "karaoke.m4a"
+    real.write_bytes(b"FAKE AUDIO")
+    hard = tmp_path / "hard.m4a"
+    hard.hardlink_to(real)
+
+    conn, row = _survivor_conn([real, hard])
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "h")
+
+    assert another_row_holds_it(conn, row) is True
