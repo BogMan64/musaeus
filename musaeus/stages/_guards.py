@@ -32,6 +32,11 @@ UNCHECKED = (
     "the file check did not finish (a timeout or a machine failure), so "
     "nothing proves it is the held recording"
 )
+#: The path now holds a recording the row does not describe. The row's stored
+#: hash belongs to the file that left, so a caller that defers the row must
+#: also clear it -- otherwise the row is recatalogued with an identity its file
+#: no longer has (CodeRabbit, #368).
+DIFFERENT_RECORDING = "the file at that path is now a different recording"
 
 
 def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
@@ -96,5 +101,5 @@ def identity_problem(row) -> str:
             return UNCHECKED
         return UNDECODABLE
     if current != row["audio_hash"]:
-        return "the file at that path is now a different recording"
+        return DIFFERENT_RECORDING
     return ""

@@ -161,9 +161,16 @@ def _keep_aside(path: Path, aside: Path) -> Path | None:
     the backup still holds the audio, and leaving the damaged file in place
     for ever is worse than losing a copy of it (CodeRabbit, #368). A failed
     copy cleans up its partial file so QUARANTINE/BITROT_DAMAGED cannot fill
-    with truncated ghosts.
+    with truncated ghosts. An aside folder that cannot even be created (a
+    read-only or separately mounted QUARANTINE) is the same answer: no aside,
+    and the verified backup is still restored -- the aside used to live in the
+    writable vault's REVIEW tree, so that failure must not block a repair now
+    that it does not (CodeRabbit, #368).
     """
-    aside.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        aside.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
     n = 1
     while os.path.lexists(aside):  # a second repair the same day (a dangling link counts)
         aside = aside.with_name(f"{aside.stem}.{n}{aside.suffix}")

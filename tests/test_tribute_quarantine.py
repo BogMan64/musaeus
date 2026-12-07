@@ -410,6 +410,77 @@ class TestTributeQuarantineRun:
         assert result.files_changed == 0
         assert any("now a different recording" in n for n in result.notes), result.notes
 
+    def test_a_replaced_file_gets_a_fresh_identity_not_the_stale_one(self, ctx, monkeypatch):
+        """The row's hash describes the file that left.
+
+        Deferring while keeping it let Scholar recatalogue the old identity,
+        and the next run compared the replacement with that stale hash and
+        deferred it again: a cycle in which the file never gets its own
+        identity (CodeRabbit, #368).
+        """
+        from musaeus.stages import _guards
+
+        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+        monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "different-hash")
+
+        TributeQuarantineStage().run(ctx)
+
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()
+        assert row["status"] == "HASHED"
+        assert row["audio_hash"] is None, "Sentinel must rehash the replacement"
+
+    def test_an_inconclusive_survivor_check_keeps_the_verified_hash(self, ctx, monkeypatch):
+        """Only a mismatch invalidates the identity.
+
+        A deferral because the survival check did not finish must not also
+        clear a hash the stage just checked against the bytes on disk
+        (CodeRabbit, #368).
+        """
+        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+
+        monkeypatch.setattr(
+            "musaeus.stages.tribute_quarantine.another_row_holds_it", lambda conn, row: None
+        )
+
+        TributeQuarantineStage().run(ctx)
+
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()
+        assert row["status"] == "HASHED"
+        assert row["audio_hash"] == f"hash-of-{path}"
+
+    def test_a_failed_delete_does_not_undo_an_earlier_deferral(self, ctx, monkeypatch):
+        """A rollback after one failed unlink must not recatalogue a kept row.
+
+        The preflight deferral used to be uncommitted, so the deletion loop's
+        rollback undid it and a later stage could file a file this stage kept
+        (CodeRabbit, #368).
+        """
+        kept = _make_row(
+            ctx, "Karaoke Channel/Unsorted/empty.m4a", "Karaoke Channel, The", hashed=False
+        )
+        goes = _make_row(ctx, "Karaoke Channel/Unsorted/junk.m4a", "Karaoke Channel, The")
+        real_unlink = Path.unlink
+
+        def refuse_one(self):
+            if self == goes:
+                raise PermissionError("read-only")
+            real_unlink(self)
+
+        monkeypatch.setattr(Path, "unlink", refuse_one)
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert kept.exists() and goes.exists()
+        status = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(kept),)
+        ).fetchone()["status"]
+        assert status == "HASHED", "the failed delete's rollback undid the deferral"
+        assert result.files_errored == 1
+
     def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):
         """A mislabelled arrival can share audio with a filed master.
 

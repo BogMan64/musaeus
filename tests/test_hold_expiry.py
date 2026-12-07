@@ -184,10 +184,12 @@ def test_a_file_past_the_hold_goes_with_its_row_and_its_records_stay(ctx, past_t
     ("place", "status"),
     [
         (lambda c: c.dupes_quarantine_dir, "DUPE_REVIEW"),
+        # A legacy tribute hold keeps expiring until it is empty (2026-12-06).
+        (lambda c: c.tribute_review_dir, "TRIBUTE_REVIEW"),
         (lambda c: c.quarantine / "denied", "QUARANTINED"),
         (lambda c: c.quarantine / "corrupted", "QUARANTINED"),
     ],
-    ids=["dupes", "denied", "corrupted"],
+    ids=["dupes", "tribute", "denied", "corrupted"],
 )
 def test_every_held_folder_is_covered_and_nothing_goes_early(ctx, monkeypatch, place, status):
     song = _held(ctx, place(ctx.config), "song.flac", status, "h1")
@@ -259,6 +261,25 @@ def test_audio_another_row_carries_is_not_denied(ctx, past_the_hold):
 
     assert not song.exists()
     assert not _denied(ctx, "shared")
+
+
+def test_a_song_on_the_keep_list_stays(ctx, past_the_hold):
+    (ctx.config.meta_dir / "tribute_keep.tsv").write_text(
+        "Randy Crawford\tStreet Life\n", encoding="utf-8"
+    )
+    song = _held(
+        ctx,
+        ctx.config.tribute_review_dir,
+        "Street Life.flac",
+        "TRIBUTE_REVIEW",
+        "h1",
+        artist="Randy Crawford",
+        title="Street Life (Edit)",
+    )
+
+    HoldExpiryStage().run(ctx)
+
+    assert song.exists()
 
 
 def test_a_file_grey_said_stays_stays(ctx, past_the_hold):

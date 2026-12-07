@@ -89,19 +89,29 @@ removes them in reviewed batches. Full detail in the sections below.
   `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`. If that folder is
   on another filesystem and the damaged master cannot be read, the good
   backup is still restored and the failed aside is cleaned up, rather than
-  leaving the master damaged and retrying for ever. A matched arrival whose
+  leaving the master damaged and retrying for ever; an aside folder that
+  cannot be created at all (a read-only quarantine) is the same answer.
+  A matched arrival whose
   identity cannot be checked is sent back to `HASHED`, not left
   `CATALOGUED`: Canonicalize and Finalize only file catalogued rows, so
   leaving it there would file the file and the next tribute scan would never
   look at it again. `HASHED` is what Scholar turns back into `CATALOGUED`,
-  so the next run asks the same questions; the file is not touched. The
+  so the next run asks the same questions; the file is not touched. When
+  the path holds a different recording, the row's hash is cleared too --
+  it describes the file that left, and keeping it would recatalogue the old
+  identity and defer the same row for ever. Those deferrals are committed
+  at once, so a rollback after a failed unlink cannot recatalogue a file
+  the stage kept. The
   preview applies the same no-hash rule, so it never lists a delete the run
   refuses. `musaeus doctor` reports an invalid `MUSAEUS_QUARANTINE` -- one
   that puts the hold inside a library tree -- as a finding instead of
   crashing. Intake builds the replacement row before dropping a `DELETED`
   tombstone, so a file that vanishes mid-intake cannot leave the path
-  unrecorded. The 2026-11-11 close script no longer selects rows in the
-  current `QUARANTINE/DUPES_MOVED` hold.
+  unrecorded; a row whose `status` is NULL still claims its path, because
+  only `DELETED` is history. The 2026-11-11 close script no longer selects
+  rows in the current `QUARANTINE/DUPES_MOVED` hold, and refuses to run if
+  `MUSAEUS_QUARANTINE` makes that hold the same folder the incident
+  emptied, where it could not tell the two sets apart.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

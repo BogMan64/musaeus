@@ -54,7 +54,7 @@ from ..brackets import strip_bracketed
 from ..context import RunContext, StageResult, elision
 from ..db import deny_hash, ensure_deny_list, open_hash_index
 from ..wanted_list import strip_label_suffix, wanted_pairs
-from ._guards import another_row_holds_it, identity_problem
+from ._guards import DIFFERENT_RECORDING, another_row_holds_it, identity_problem
 from .base import BaseStage
 
 logger = logging.getLogger(__name__)
@@ -535,16 +535,35 @@ class TributeQuarantineStage(BaseStage):
         HASHED is the status Scholar turns back into CATALOGUED: nothing
         downstream files it, and the next run asks the same questions. The
         file itself is not touched.
+
+        When *why* is a different recording at the path, the stored hash
+        describes the file that left, not the one there now. It is cleared so
+        Sentinel rehashes the replacement and Scholar recatalogues the row with
+        its own identity; kept, the next run would compare the same stale hash
+        and defer the row for ever, and other stages could see a CATALOGUED row
+        whose hash is wrong (CodeRabbit, #368).
+
+        The deferral is committed here, not left for the caller. The deletion
+        loop rolls back on a failed unlink; an uncommitted deferral would be
+        undone with it and a later stage could file a file this one kept
+        (CodeRabbit, #368).
         """
         source = Path(row.get("file_path") or "")
         if not source.is_file():
             # It went between the checks; the next run reports it missing.
             return
-        ctx.conn.execute(
-            "UPDATE archive SET status = 'HASHED', canonicalized_at = NULL, "
-            "finalized_at = NULL WHERE id = ?",
-            (row["id"],),
-        )
+        if why == DIFFERENT_RECORDING:
+            ctx.conn.execute(
+                "UPDATE archive SET status = 'HASHED', audio_hash = NULL, "
+                "canonicalized_at = NULL, finalized_at = NULL WHERE id = ?",
+                (row["id"],),
+            )
+        else:
+            ctx.conn.execute(
+                "UPDATE archive SET status = 'HASHED', canonicalized_at = NULL, "
+                "finalized_at = NULL WHERE id = ?",
+                (row["id"],),
+            )
         ctx.log_event(
             "TRIBUTE_DEFERRED",
             file_path=str(source),
@@ -553,6 +572,7 @@ class TributeQuarantineStage(BaseStage):
             stage=self.NAME,
             note=why,
         )
+        ctx.conn.commit()
 
     def _deletion_problem(self, ctx: RunContext, row: dict) -> str:
         """Why this file must not go yet -- an empty string means delete.

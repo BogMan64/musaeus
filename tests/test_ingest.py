@@ -212,6 +212,26 @@ class TestIngestRun:
         assert row["status"] == "DELETED"
         assert row["audio_hash"] == "old-recording"
 
+    def test_a_row_with_a_null_status_still_claims_its_path(self, ctx):
+        """`status` is nullable and an upsert that omits it writes NULL.
+
+        A NULL row is not DELETED, so the path is taken; spelling only
+        `status <> 'DELETED'` dropped it and intake judged a second file at the
+        same path as new (CodeRabbit, #368).
+        """
+        path = ctx.inbox / "track01.flac"
+        ctx.conn.execute("INSERT INTO archive (file_path, status) VALUES (?, NULL)", (str(path),))
+        ctx.conn.commit()
+
+        result = IngestStage().execute(ctx)
+
+        rows = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchall()
+        assert len(rows) == 1, "the NULL row was replaced by a second row"
+        assert rows[0]["status"] is None
+        assert result.files_changed == 2
+
     def test_status_is_pending(self, ctx):
         IngestStage().execute(ctx)
         rows = ctx.conn.execute("SELECT status FROM archive").fetchall()

@@ -58,8 +58,15 @@ def _known_paths(conn) -> set[str]:  # type: ignore[type-arg]
     same path must be judged as new -- by the deny list, if it is the same
     audio, or on its own merits if it is a different recording
     (CodeRabbit, #368).
+
+    `status` is nullable: the column has a DEFAULT, not NOT NULL, and an upsert
+    that omits it writes NULL. A NULL row is not DELETED, so its path is still
+    taken; spelling only `status <> 'DELETED'` drops it and intake would treat
+    a second file at the same path as new (CodeRabbit, #368).
     """
-    rows = conn.execute("SELECT file_path FROM archive WHERE status <> 'DELETED'").fetchall()
+    rows = conn.execute(
+        "SELECT file_path FROM archive WHERE status IS NULL OR status <> 'DELETED'"
+    ).fetchall()
     return {row["file_path"] for row in rows}
 
 

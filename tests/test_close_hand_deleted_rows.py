@@ -70,6 +70,34 @@ def test_still_gone_ignores_the_current_duplicate_hold(tmp_path, monkeypatch):
     assert found == [historical]
 
 
+def test_coincident_current_and_historical_hold_roots_are_refused(tmp_path, monkeypatch):
+    """Pointing MUSAEUS_QUARANTINE at REVIEW makes today's hold the incident's.
+
+    Both then have the same prefix. Dropping the exclusion would close today's
+    hold with the incident's note; keeping it would close none of the rows this
+    script exists for. Neither guess is written: the run refuses and says what
+    to change (CodeRabbit, #368).
+    """
+    monkeypatch.setenv("MUSAEUS_QUARANTINE", str(tmp_path / "REVIEW"))
+    script = _script(tmp_path, monkeypatch)
+    note = script.coincident_hold_note()
+    assert note and "REVIEW" in note
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, status TEXT, file_path TEXT, "
+        "audio_hash TEXT, artist TEXT, title TEXT)"
+    )
+    with pytest.raises(script.AmbiguousHold):
+        script.still_gone(conn)
+
+    monkeypatch.setattr(sys, "argv", ["musaeus_close_hand_deleted_rows.py", "--execute"])
+    with pytest.raises(SystemExit) as stopped:
+        script.main()
+    assert "REVIEW" in str(stopped.value)
+
+
 def test_a_missing_ledger_is_refused_not_created(tmp_path, monkeypatch):
     script = _script(tmp_path, monkeypatch)
     open_db(script.DB).close()

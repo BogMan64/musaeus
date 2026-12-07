@@ -76,6 +76,33 @@ EMPTIED = tuple(
 )
 
 
+class AmbiguousHold(Exception):
+    """The current duplicate hold is the folder the 2026-11-11 incident emptied."""
+
+
+def coincident_hold_note() -> str:
+    """Why this run cannot tell the incident's rows from today's, or "".
+
+    `MUSAEUS_QUARANTINE` may point at REVIEW. Then `dupes_quarantine_dir` is
+    `REVIEW/DUPES_MOVED` -- exactly the historical prefix -- and the exclusion
+    in `still_gone` would remove every row this script exists to close, while
+    dropping the exclusion would close today's hold with the incident's note.
+    There is no record that separates them, so refuse and say what to change
+    instead of guessing (CodeRabbit, #368).
+    """
+    current_hold = str(CFG.dupes_quarantine_dir) + os.sep
+    if current_hold != EMPTIED[0]:
+        return ""
+    return (
+        f"MUSAEUS_QUARANTINE puts today's duplicate hold at {CFG.dupes_quarantine_dir}, "
+        "the folder Grey emptied on 2026-11-11. An incident row and a current "
+        "hold row have the same path prefix, so this script cannot tell them "
+        "apart and nothing was written. Point MUSAEUS_QUARANTINE outside REVIEW "
+        "(QUARANTINE is the default) and rerun, or close the rows by hand after "
+        "listing them."
+    )
+
+
 def backup(src: Path, name: str) -> Path:
     dst = BACKUPS / f"{name}_pre_{TAG}.db"
     if dst.exists():
@@ -92,7 +119,13 @@ def still_gone(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     for the 2026-11-11 folders. Its rows are not part of that hand deletion:
     a missing file there is a real loss or an unfinished move, not something
     this script may close with the incident's note (CodeRabbit, #368).
+
+    When the two roots coincide there is no way to tell the rows apart, so
+    this refuses rather than silently closing either set.
     """
+    note = coincident_hold_note()
+    if note:
+        raise AmbiguousHold(note)
     current_hold = str(CFG.dupes_quarantine_dir) + os.sep
     rows = conn.execute(
         "SELECT id, status, file_path, audio_hash, artist, title FROM archive "
@@ -144,6 +177,12 @@ def main() -> int:
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
 
+    # The ambiguity is in the settings, not the database: refuse before any
+    # connection can create a file.
+    note = coincident_hold_note()
+    if note:
+        sys.exit(note)
+
     # sqlite3.connect() makes an empty database where none is: a missing ledger
     # would be created blank and the denies written into it (Codex on #322).
     for db in (DB, HASH_INDEX):
@@ -181,7 +220,7 @@ def main() -> int:
             )
             conn.execute("DELETE FROM archive_tier_hashes WHERE path = ?", (r["file_path"],))
             conn.execute("DELETE FROM archive WHERE id = ?", (r["id"],))
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, AmbiguousHold):
         ledger.rollback()
         conn.rollback()
         raise

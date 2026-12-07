@@ -139,6 +139,36 @@ def test_a_damaged_master_that_cannot_be_set_aside_is_still_restored(vault, monk
     assert repaired and "could not be set aside" in repaired[0]
 
 
+def test_a_read_only_aside_folder_does_not_block_the_restore(vault, monkeypatch):
+    """The aside used to live in the writable vault's REVIEW tree, so a
+    read-only or separately mounted QUARANTINE could never block a repair.
+
+    It can now: `_keep_aside` creates the day's folder under QUARANTINE. If
+    that fails, the aside is simply unsuccessful and the verified backup is
+    still put in place -- the master must not stay damaged over it
+    (CodeRabbit, #368).
+    """
+    ctx, master, _, _ = vault
+    good = _rot(master)
+    real_mkdir = Path.mkdir
+
+    def refuse_the_aside_folder(self, *args, **kwargs):
+        if "BITROT_DAMAGED" in str(self):
+            raise PermissionError("read-only quarantine")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", refuse_the_aside_folder)
+
+    result = BitRotStage().execute(ctx)
+
+    assert audio_hash(master) == good, "the good copy was not restored"
+    assert result.success is True
+    repaired = ctx.conn.execute(
+        "SELECT new_value FROM events WHERE event_type = 'BITROT_REPAIRED'"
+    ).fetchone()
+    assert repaired and "could not be set aside" in repaired[0]
+
+
 def test_a_backup_that_rotted_too_is_never_used(vault):
     ctx, master, backups, sent = vault
     good = _rot(master)
