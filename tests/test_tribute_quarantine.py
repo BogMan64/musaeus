@@ -485,6 +485,48 @@ class TestTributeQuarantineRun:
         assert failed == "HASHED", "a file whose delete failed must go back through DenyList"
         assert result.files_errored == 1
 
+    def test_a_failed_delete_list_leaves_every_match_retryable(self, ctx, monkeypatch):
+        """RUNS/LOGS unwritable: nothing unlinks, and the pipeline continues.
+
+        Leaving the rows CATALOGUED let Canonicalize and Finalize file the
+        junk, after which this stage never saw it again (CodeRabbit, #368).
+        """
+        one = _make_row(ctx, "Karaoke Channel/Unsorted/one.m4a", "Karaoke Channel, The")
+        two = _make_row(ctx, "Karaoke Channel/Unsorted/two.m4a", "Karaoke Channel, The")
+
+        def no_log(self, ctx, matches, wanted):
+            raise OSError("RUNS/LOGS is read-only")
+
+        monkeypatch.setattr(TributeQuarantineStage, "_write_delete_list", no_log)
+
+        with pytest.raises(OSError):
+            TributeQuarantineStage().run(ctx)
+
+        assert one.exists() and two.exists()
+        statuses = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path IN (?, ?)", (str(one), str(two))
+        ).fetchall()
+        assert [r["status"] for r in statuses] == ["HASHED", "HASHED"]
+
+    def test_the_preview_keeps_a_replaced_recording_off_the_would_delete_list(
+        self, ctx, monkeypatch
+    ):
+        """The stage dry run must ask the same identity question as the run.
+
+        A matched row whose path now holds another recording went out as a
+        deletion in the preview and was kept by the run (CodeRabbit, #368).
+        """
+        from musaeus.stages import _guards
+
+        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+        monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "different")
+
+        result = TributeQuarantineStage().dry_run(ctx)
+
+        assert path.exists()
+        assert "would delete 0" in result.notes[0], result.notes
+        assert any("could not be confirmed" in n for n in result.notes), result.notes
+
     def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):
         """A mislabelled arrival can share audio with a filed master.
 

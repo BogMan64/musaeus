@@ -343,6 +343,31 @@ def test_the_same_hold_under_two_names_is_counted_once(ctx, past_the_hold, monke
     assert result.files_changed == 1 and result.files_skipped == 0
 
 
+def test_a_quarantine_nested_in_the_legacy_hold_is_scanned_once(ctx, past_the_hold, monkeypatch):
+    """MUSAEUS_QUARANTINE may point inside REVIEW.
+
+    The legacy scan then reaches every file under the nested quarantine too.
+    Each path must be handled once, and a damaged file under the nested
+    `corrupted/` must keep the damaged rules -- a duplicate loser's audio is
+    denied, a damaged file's is not (CodeRabbit, #368).
+    """
+    nested = ctx.config.vault_root / "REVIEW" / "DUPES_MOVED" / "Q"
+    monkeypatch.setattr(ctx.config, "quarantine", nested)
+    dupe = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
+    damaged = _held(ctx, nested / "corrupted", "bad.flac", "QUARANTINED", "h2")
+    _keeper(ctx, "h1", "k1")
+
+    preview = HoldExpiryStage().dry_run(ctx)
+    assert preview.files_processed == 2 and preview.files_changed == 2
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert not dupe.exists() and not damaged.exists()
+    assert result.files_changed == 2 and result.files_skipped == 0
+    assert _denied(ctx, "h1")
+    assert not _denied(ctx, "h2"), "a damaged file must not be denied"
+
+
 def test_a_preview_deletes_nothing(ctx, past_the_hold):
     song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
 

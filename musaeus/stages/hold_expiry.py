@@ -233,20 +233,36 @@ class HoldExpiryStage(BaseStage):
         # it twice listed one file twice in a preview, and a real run reported
         # the file it had just deleted as "kept past the hold" (CodeRabbit,
         # #368). Both roots stay when they differ.
+        #
+        # corrupted first: it can sit inside another root (a quarantine under
+        # REVIEW), and a damaged file must keep the damaged rules -- not be
+        # treated as a duplicate loser whose audio is denied.
         roots = tuple(
             dict.fromkeys(
                 (
+                    corrupted,
                     cfg.dupes_quarantine_dir,
                     # Holds from before 2026-12-06 keep expiring until they empty.
                     cfg.legacy_dupes_review_dir,
                     cfg.tribute_review_dir,
                     cfg.quarantine / "denied",
-                    corrupted,
                 )
             )
         )
         cutoff = time.time() - HOLD_DAYS * 86400
-        expired = [(p, root) for root in roots if root.is_dir() for p in _expired(root, cutoff)]
+        # Roots can also NEST, not just coincide: deduplicating the roots is
+        # not enough when a quarantine lives inside the legacy hold. Each path
+        # is collected once, under the first root that finds it, so the deeper
+        # root's rules win where they overlap (CodeRabbit, #368).
+        expired: list[tuple[Path, Path]] = []
+        taken: set[Path] = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for p in _expired(root, cutoff):
+                if p not in taken:
+                    taken.add(p)
+                    expired.append((p, root))
         if not expired:
             result.notes.append(f"nothing held past {HOLD_DAYS} days")
             ctx.record_stage(result)

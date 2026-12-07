@@ -103,8 +103,11 @@ removes them in reviewed batches. Full detail in the sections below.
   at once, so a rollback after a failed unlink cannot recatalogue a file
   the stage kept. The
   preview applies the same no-hash rule and, with `plan --deep`, the same
-  identity check, so it does not list a delete those checks refuse; the
-  run's survival check can still keep a file afterwards. `musaeus doctor`
+  identity and surviving-copy checks, so it does not list a delete those
+  checks refuse; a cheap preview names no deletions at all. The stage's own
+  dry run asks those same checks. If the delete list cannot be written,
+  nothing is unlinked and every pending match is deferred to `HASHED` for
+  retry. `musaeus doctor`
   reports an invalid `MUSAEUS_QUARANTINE` -- one
   that puts the hold inside a library tree -- as a finding instead of
   crashing. Intake builds the replacement row before dropping a `DELETED`
@@ -113,9 +116,11 @@ removes them in reviewed batches. Full detail in the sections below.
   only `DELETED` is history. The 2026-11-11 close script no longer selects
   rows in the current `QUARANTINE/DUPES_MOVED` hold, and refuses to run if
   `MUSAEUS_QUARANTINE` makes that hold the same folder the incident
-  emptied, where it could not tell the two sets apart. A duplicate hold
-  that resolves to the same folder as the legacy one is scanned once, so a
-  preview does not count one file twice. A cross-filesystem duplicate
+  emptied, where it could not tell the two sets apart. Holds that resolve
+  to the same folder, or nest inside one another, are scanned once per
+  path and damaged files keep the damaged rules, so a preview does not
+  count one file twice and a run does not report a file it just deleted as
+  kept. A cross-filesystem duplicate
   move that fails after copying removes its unfinished copy, so QUARANTINE
   cannot hold a file no row accounts for.
 - Albums take the house title case again -- "Back in Black", "Highway to

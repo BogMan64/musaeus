@@ -391,7 +391,7 @@ class TributeQuarantineStage(BaseStage):
         rows = [
             r
             for r in conn.execute(
-                "SELECT file_path, artist, title, album, audio_hash FROM archive "
+                "SELECT id, file_path, artist, title, album, audio_hash FROM archive "
                 "WHERE status='CATALOGUED' AND finalized_at IS NULL"
             ).fetchall()
             if not _is_in_archive(r["file_path"], cfg.alac_archive)
@@ -436,9 +436,17 @@ class TributeQuarantineStage(BaseStage):
         matches, missing, unhashed = cls._plan_matches(conn, cfg)
         actions: list[dict[str, str]] = []
         different = 0
+        unproven = 0
         for row, source, reason in matches:
             if identity_problem(row):
                 different += 1
+                continue
+            # The run also keeps a match when another row records its audio
+            # but that row's file could not be decoded: nothing proves a copy
+            # survives, so denying the hash could refuse the survivor
+            # (CodeRabbit, #368).
+            if another_row_holds_it(conn, row) is None:
+                unproven += 1
                 continue
             actions.append(
                 {
@@ -455,6 +463,11 @@ class TributeQuarantineStage(BaseStage):
             desc += f"; {unhashed} matching file(s) have no audio hash yet"
         if different:
             desc += f"; {different} matching file(s) no longer hold the recording their row records"
+        if unproven:
+            desc += (
+                f"; {unproven} matching file(s) kept because another row records "
+                "their audio but could not be decoded"
+            )
         return actions, desc
 
     @classmethod
@@ -827,14 +840,24 @@ class TributeQuarantineStage(BaseStage):
         # Originals are added only for rows deleted in this run -- the same
         # rule whether or not the batch deletes anything (CodeRabbit, #368).
         every_match_path = [str(row["file_path"]) for row, _ in matches if row.get("file_path")]
-        wanted, named, added = self._add_to_wanted_list(
-            ctx,
-            to_delete,
-            # A kept knock-off is still junk: its tags must not make the
-            # original look owned for another row in this batch.
-            set(every_match_path),
-        )
-        log_path = self._write_delete_list(ctx, to_delete, wanted)
+        try:
+            wanted, named, added = self._add_to_wanted_list(
+                ctx,
+                to_delete,
+                # A kept knock-off is still junk: its tags must not make the
+                # original look owned for another row in this batch.
+                set(every_match_path),
+            )
+            log_path = self._write_delete_list(ctx, to_delete, wanted)
+        except (OSError, sqlite3.Error) as exc:
+            # Nothing has been unlinked. The pipeline continues after a failed
+            # stage, so leaving these rows CATALOGUED let Canonicalize and
+            # Finalize file the junk, after which this stage never sees it
+            # again. Send every pending match back through intake instead
+            # (CodeRabbit, #368).
+            for row, _reason in to_delete:
+                self._defer(ctx, row, f"could not prepare the delete list: {exc}")
+            raise
         self._delete_list_path = log_path
         result.notes.append(f"delete list: {log_path}")
         if named:
@@ -936,8 +959,19 @@ class TributeQuarantineStage(BaseStage):
         # The run keeps a match with no audio hash until Sentinel records an
         # identity; the preview must not list it as a deletion (CodeRabbit,
         # #368).
-        would_delete = [(row, reason) for row, reason in matches if row.get("audio_hash")]
-        unhashed = len(matches) - len(would_delete)
+        hashed = [(row, reason) for row, reason in matches if row.get("audio_hash")]
+        unhashed = len(matches) - len(hashed)
+        # The same two gates the run asks: a path holding another recording,
+        # and audio another row records but whose file cannot be decoded.
+        # A preview that skipped them listed files the run keeps
+        # (CodeRabbit, #368).
+        would_delete = []
+        kept = 0
+        for row, reason in hashed:
+            if self._deletion_problem(ctx, row):
+                kept += 1
+                continue
+            would_delete.append((row, reason))
 
         result.files_processed = len(matches)
         result.notes.append(
@@ -946,6 +980,10 @@ class TributeQuarantineStage(BaseStage):
         if unhashed:
             result.notes.append(
                 f"  kept: {unhashed} match(es) with no audio hash, until Sentinel records one"
+            )
+        if kept:
+            result.notes.append(
+                f"  kept: {kept} match(es) whose identity or surviving copy could not be confirmed"
             )
         result.notes.append("  no files deleted, no DB changes")
         for row, reason in would_delete[:20]:

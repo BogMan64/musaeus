@@ -171,6 +171,26 @@ def test_tribute_deep_preview_keeps_a_replaced_recording_off_the_list(vault, mon
     assert "no longer hold" in stage.description
 
 
+def test_tribute_deep_preview_keeps_an_unproven_survivor_off_the_list(vault, monkeypatch):
+    """The run keeps a match when another row records its audio but that
+    row's file cannot be decoded. The deep preview must say the same
+    (CodeRabbit, #368)."""
+    from musaeus.stages import _guards
+
+    cfg, conn = vault
+    source = cfg.inbox / "karaoke.m4a"
+    add_track(conn, source, artist="Hit Tunes Karaoke", audio_hash="h")
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "h")
+    monkeypatch.setattr(
+        "musaeus.stages.tribute_quarantine.another_row_holds_it", lambda conn, row: None
+    )
+
+    stage = build_plan(cfg, [TributeQuarantineStage], deep=True).stages[0]
+
+    assert stage.actions == ()
+    assert "could not be decoded" in stage.description
+
+
 def test_deny_preview_names_quarantine_and_reason(vault) -> None:
     cfg, conn = vault
     source = cfg.inbox / "returning.m4a"
