@@ -130,7 +130,11 @@ removes them in reviewed batches. Full detail in the sections below.
   path and damaged files keep the damaged rules, so a preview does not
   count one file twice, a run does not report a file it just deleted as
   kept, and `doctor` does not count the same stranded file twice. A
-  cross-filesystem duplicate
+  symlinked `REVIEW` gives one file two spellings, so `doctor` compares
+  resolved identities and a rebuild keys by them while keeping the
+  spelling the catalogue already stores, and a partial aside that cannot
+  be removed is best effort: it is logged and never blocks the verified
+  backup replacing the damaged master. A cross-filesystem duplicate
   move that fails after copying removes its unfinished copy, so QUARANTINE
   cannot hold a file no row accounts for.
 - Albums take the house title case again -- "Back in Black", "Highway to

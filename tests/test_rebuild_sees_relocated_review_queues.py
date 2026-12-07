@@ -112,3 +112,51 @@ def test_overlapping_hold_roots_scan_each_file_once(tmp_path):
     # The fake bytes cannot be probed; what must not appear is the duplicate
     # insert's UNIQUE(file_path) failure.
     assert not [e for e in summary["errors"] if "UNIQUE" in e], summary["errors"]
+
+
+def test_a_symlinked_hold_is_scanned_once_under_the_stored_spelling(tmp_path):
+    """REVIEW may be a symlink while MUSAEUS_QUARANTINE resolves.
+
+    Both roots then reach one physical file under two spellings. A plain
+    set keeps both, inventing a second row; and a rebuild that stores the
+    other spelling makes missing_from_rebuild() report the live row as
+    dropped. The catalogue's own spelling must survive (CodeRabbit, #368).
+    """
+    from musaeus.db import open_db, upsert_archive
+    from musaeus.rebuild_from_disk import missing_from_rebuild, scan_and_rebuild
+
+    real = tmp_path / "REAL_Q"
+    real.mkdir()
+    (tmp_path / "REVIEW").symlink_to(real)
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=real,
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=tmp_path / "Libraries" / "ALAC_Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    cfg.alac_library.mkdir(parents=True)
+    cfg.alac_archive.mkdir(parents=True)
+    held = cfg.dupes_quarantine_dir / "2026-12-06" / "Artist" / "Album" / "t.m4a"
+    held.parent.mkdir(parents=True)
+    held.write_bytes(b"FAKE AUDIO")
+    legacy = cfg.legacy_dupes_review_dir / "2026-12-06" / "Artist" / "Album" / "t.m4a"
+    assert legacy.samefile(held), "the fixture did not make two spellings"
+
+    conn = open_db(cfg.db_path)
+    try:
+        upsert_archive(conn, {"file_path": str(legacy), "status": "DUPE_REVIEW", "audio_hash": "h"})
+        conn.commit()
+
+        summary = scan_and_rebuild(conn, cfg, compute_hashes=False)
+        rebuilt = [r[0] for r in conn.execute("SELECT file_path FROM archive_rebuilt")]
+        missing = missing_from_rebuild(conn)
+    finally:
+        conn.close()
+
+    assert summary["scanned"] == 1, "one physical file was scanned twice"
+    assert rebuilt == [str(legacy)], "the catalogue's spelling was not kept"
+    assert missing == [], "the live row was reported as dropped"

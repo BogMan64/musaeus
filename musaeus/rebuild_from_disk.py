@@ -327,18 +327,33 @@ def scan_and_rebuild(
             if review_dir.exists():
                 scan_roots.append(review_dir)
 
-    # A set, not a list: `MUSAEUS_QUARANTINE` pointing at the vault's REVIEW
-    # folder makes the two hold paths the same tree, and a file listed twice
-    # violates UNIQUE(file_path) and doubles the hashing work (CodeRabbit,
-    # #368).
-    files = sorted(
-        {
-            p
-            for root in scan_roots
-            for p in root.rglob("*")
-            if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and "_history" not in p.parts
-        }
-    )
+    # A symlinked REVIEW gives one physical file two spellings:
+    # MUSAEUS_QUARANTINE resolves its hold, the legacy accessor keeps the
+    # link. Each spelling passes UNIQUE(file_path), so a plain set would
+    # insert two rows for one file. Key by resolved identity, and keep the
+    # spelling the live archive already stores: missing_from_rebuild()
+    # compares path strings, and promote() would otherwise refuse the row
+    # as dropped (CodeRabbit, #368).
+    stored_spelling: dict[Path, str] = {}
+    with contextlib.suppress(sqlite3.Error):
+        for (stored,) in conn.execute("SELECT file_path FROM archive"):
+            try:
+                stored_spelling.setdefault(Path(stored).resolve(), stored)
+            except (OSError, RuntimeError):
+                continue
+    found: dict[Path, Path] = {}
+    for root in scan_roots:
+        for p in root.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in AUDIO_EXTENSIONS or "_history" in p.parts:
+                continue
+            try:
+                ident = p.resolve()
+            except (OSError, RuntimeError):
+                # A link loop: keep the spelling rather than drop the file.
+                ident = p
+            if ident not in found:
+                found[ident] = Path(stored_spelling[ident]) if ident in stored_spelling else p
+    files = sorted(found.values())
     if limit:
         files = files[:limit]
     summary["scanned"] = len(files)

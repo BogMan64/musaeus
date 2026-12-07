@@ -77,6 +77,16 @@ def _dupes_hold(cfg) -> tuple[Path | None, str]:
         return None, str(exc)
 
 
+def _resolved(path: Path) -> Path:
+    """The physical path, or the spelling given when it cannot be resolved."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        # A symlink loop, or a path the OS refuses to resolve: keep the
+        # spelling rather than abort a report over one entry.
+        return path
+
+
 def _under_any(path: Path, cfg) -> bool:
     """Is `path` inside the duplicate hold?"""
     parent, _ = _dupes_hold(cfg)
@@ -345,18 +355,21 @@ def diagnose(cfg: MusicConfig) -> Report:
             if d is not None and d.exists()
         )
     )
-    # A set: MUSAEUS_QUARANTINE may put the current hold inside the legacy
-    # one, and rglob of the legacy root then reaches every file in it. Both
-    # roots stay (files outside the nested hold must remain visible), but a
-    # path is counted once (CodeRabbit, #368).
-    stranded = sorted(
-        {
-            p
-            for d in review_dirs
-            for p in d.rglob("*")
-            if p.is_file() and p.suffix.lower() in _AUDIO_SUFFIXES and str(p) not in known
-        }
-    )
+    # A symlinked REVIEW gives one physical file two spellings:
+    # MUSAEUS_QUARANTINE resolves its hold, the legacy accessor keeps the
+    # link. Compare resolved identities, and count each physical file once,
+    # or a tracked file is reported as stranded under the other spelling
+    # (CodeRabbit, #368).
+    known_ids = {_resolved(Path(k)) for k in known}
+    stranded_by_id: dict[Path, Path] = {}
+    for d in review_dirs:
+        for p in d.rglob("*"):
+            if not (p.is_file() and p.suffix.lower() in _AUDIO_SUFFIXES):
+                continue
+            ident = _resolved(p)
+            if ident not in known_ids and ident not in stranded_by_id:
+                stranded_by_id[ident] = p
+    stranded = [stranded_by_id[ident] for ident in sorted(stranded_by_id)]
     if stranded:
         size_gb = sum(p.stat().st_size for p in stranded) / 1024**3
         rep.add(

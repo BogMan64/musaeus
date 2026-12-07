@@ -868,6 +868,31 @@ class TestReviewFoldersWithNoRow:
         f = _finding(diagnose(vault), "review folders with no row")
         assert f.level == "warn" and f.count == 1
 
+    def test_a_symlinked_hold_does_not_strand_a_tracked_file(self, vault, tmp_path):
+        """REVIEW may be a symlink while MUSAEUS_QUARANTINE resolves.
+
+        The file is then scanned under the resolved spelling but stored
+        under the legacy one, and it was reported as stranded
+        (CodeRabbit, #368).
+        """
+        real = tmp_path / "Q"
+        real.mkdir()
+        (tmp_path / "REVIEW").symlink_to(real)
+        vault.dupes_quarantine_dir = real / "DUPES_MOVED"
+        vault.legacy_dupes_review_dir = tmp_path / "REVIEW" / "DUPES_MOVED"
+        legacy_spelling = tmp_path / "REVIEW" / "DUPES_MOVED" / "held.m4a"
+        legacy_spelling.parent.mkdir(parents=True)
+        legacy_spelling.write_bytes(b"x")
+        conn = sqlite3.connect(vault.db_path)
+        conn.execute(
+            "INSERT INTO archive VALUES (?,?,?,?,?,?,?,?)",
+            (str(legacy_spelling), "A", "T", "DUPE_REVIEW", "h_held", "Rock", None, 200.0),
+        )
+        conn.commit()
+        conn.close()
+
+        assert _finding(diagnose(vault), "review folders with no row").level == "ok"
+
     def test_a_stranded_file_in_the_legacy_tribute_tree_is_reported(self, vault, tmp_path):
         """A tree from before 2026-12-06 may still hold untracked files while
         it empties; the library scan never visits it."""

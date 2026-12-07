@@ -27,6 +27,7 @@ the good copy in place (review of #87, finding 7).
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -34,6 +35,8 @@ from pathlib import Path
 
 from .hasher import audio_hash
 from .safe_save import copy_to_new
+
+logger = logging.getLogger(__name__)
 
 #: Backup locations must be chosen by each user. An unset variable means
 #: automatic repair has no backup source and cannot replace a master.
@@ -183,7 +186,14 @@ def _keep_aside(path: Path, aside: Path) -> Path | None:
     try:
         copy_to_new(path, aside)
     except OSError:
-        aside.unlink(missing_ok=True)  # a copy that stopped part way
+        try:
+            aside.unlink(missing_ok=True)  # a copy that stopped part way
+        except OSError as cleanup_exc:
+            # Cleanup is best effort. If QUARANTINE turned read-only during
+            # the copy, its partial file cannot be removed either -- and
+            # that must not stop the verified backup replacing the damaged
+            # master (CodeRabbit, #368).
+            logger.warning("[bitrot] could not remove the partial aside %s: %s", aside, cleanup_exc)
         return None
     return aside
 
