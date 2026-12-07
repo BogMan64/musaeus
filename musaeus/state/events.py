@@ -562,7 +562,7 @@ def adapt_legacy_event(row: sqlite3.Row, sequence: int) -> CanonicalEvent:
     )
 
 
-# The 40 content event types this codebase emits, recorded so an
+# The 41 content event types this codebase emits, recorded so an
 # unmappable event can say *why* it is unmappable: a known-lossy type is a
 # different situation from a type nobody has ever seen, and an operator
 # reading a blocked rebuild deserves to know which.
@@ -584,6 +584,7 @@ KNOWN_LOSSY_LEGACY_TYPES: frozenset[str] = frozenset(
         "CURATOR_COPY",
         "DUPE_MOVED_FOR_REVIEW",
         "DUPLICATE_FOUND",
+        "FILE_DELETED",
         "FINALIZE_DB_COLLISION",
         "FINALIZE_MOVE",
         "FORGE_TAG",

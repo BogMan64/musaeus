@@ -145,9 +145,15 @@ class Plan:
             lines.append(f"  {s.stage:<{width}}  {count:>8}  {s.description}")
             for action in s.actions[:10]:
                 reason = f" ({action['reason']})" if action.get("reason") else ""
-                lines.append(
-                    f"    {action['action']}: {action['source']} → {action['destination']}{reason}"
-                )
+                if action.get("destination"):
+                    lines.append(
+                        f"    {action['action']}: {action['source']} → "
+                        f"{action['destination']}{reason}"
+                    )
+                else:
+                    # A delete has no destination; printing an arrow to
+                    # nothing reads as a broken plan.
+                    lines.append(f"    {action['action']}: {action['source']}{reason}")
             if len(s.actions) > 10:
                 lines.append(
                     f"    … {len(s.actions) - 10} more; use `musaeus plan --json` for all paths"

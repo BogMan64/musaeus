@@ -23,8 +23,15 @@ import pytest
 
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
-from musaeus.db import deny_hash, ensure_deny_list, open_db, open_hash_index, upsert_archive
-from musaeus.stages.deny_list import _ADVISORY_REASONS, DenyListStage
+from musaeus.db import (
+    ADVISORY_REASONS,
+    deny_hash,
+    ensure_deny_list,
+    open_db,
+    open_hash_index,
+    upsert_archive,
+)
+from musaeus.stages.deny_list import DenyListStage
 
 
 @pytest.fixture
@@ -313,7 +320,7 @@ class TestVerifyEffectHonoursAdvisory:
         ctx.conn.commit()
 
     def test_an_advisory_entry_is_not_reported_as_a_leak(self, ctx):
-        self._deny(ctx, "a" * 64, _ADVISORY_REASONS[0])
+        self._deny(ctx, "a" * 64, ADVISORY_REASONS[0])
         self._catalogued(ctx, "a" * 64)
         assert DenyListStage().verify_effect(ctx, MagicMock(files_changed=1)) == []
 

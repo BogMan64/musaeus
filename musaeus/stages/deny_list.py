@@ -47,11 +47,12 @@ import sqlite3
 from pathlib import Path
 
 from ..context import RunContext, StageResult
-from ..db import ensure_deny_list, lookup_denied_hash, open_hash_index
+from ..db import ADVISORY_REASONS, ensure_deny_list, lookup_denied_hash, open_hash_index
 from .base import BaseStage
 from .organize import unique_path
 
 logger = logging.getLogger(__name__)
+
 
 # Reasons that are NOT evidence of an owner decision, and so must never
 # quarantine on their own.
@@ -70,12 +71,11 @@ logger = logging.getLogger(__name__)
 # intent. Those 67 asserted an intent the data could not support and
 # silently refused genuine records. Re-labelled on Grey's instruction
 # 2026-08-31; kept on the list, because the observation is still true and
-# worth surfacing, but downgraded to advisory.
-_ADVISORY_REASONS = ("absent from the library at the 2026-08-24 backfill; cause unrecorded",)
-
-
+# worth surfacing, but downgraded to advisory. The tuple itself lives in
+# `db` beside `deny_hash`, so a real deletion can promote an advisory entry
+# to a binding one (CodeRabbit, #368).
 def _is_advisory(reason: str | None) -> bool:
-    return (reason or "").strip() in _ADVISORY_REASONS
+    return (reason or "").strip() in ADVISORY_REASONS
 
 
 _COMMIT_EVERY = 25
@@ -85,6 +85,12 @@ class DenyListStage(BaseStage):
     """Quarantine freshly hashed files whose audio was deliberately removed."""
 
     NAME = "deny-list"
+
+    #: True when the deny list could not be read, so no arrival's refusal was
+    #: checked. The runner stops after a failed check: Scholar would otherwise
+    #: catalogue an arrival the list might refuse, and a later DenyList run
+    #: only looks at HASHED rows (CodeRabbit, #368).
+    check_failed = False
 
     @classmethod
     def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
@@ -151,9 +157,15 @@ class DenyListStage(BaseStage):
         if not ctx.config.hash_index_path.exists():
             logger.info("[deny-list] no hash index yet — nothing to check against")
             return
-        conn = open_hash_index(ctx.config.hash_index_path)
         try:
+            conn = open_hash_index(ctx.config.hash_index_path)
             ensure_deny_list(conn)
+        except (OSError, sqlite3.Error):
+            # Recorded so the runner can stop after this stage: nothing has
+            # been checked, and a failed check is not "nothing to refuse".
+            self.check_failed = True
+            raise
+        try:
             n = conn.execute("SELECT COUNT(*) FROM denied_hashes").fetchone()[0]
         finally:
             conn.close()
@@ -185,8 +197,16 @@ class DenyListStage(BaseStage):
             ctx.record_stage(result)
             return result
 
-        conn = open_hash_index(ctx.config.hash_index_path)
-        ensure_deny_list(conn)
+        try:
+            conn = open_hash_index(ctx.config.hash_index_path)
+            ensure_deny_list(conn)
+        except (OSError, sqlite3.Error):
+            # The refusal check did not run, which is not the same as "nothing
+            # to refuse": Scholar would catalogue an arrival the repaired list
+            # might hold, and a later run only looks at HASHED rows
+            # (CodeRabbit, #368).
+            self.check_failed = True
+            raise
         quarantine_dir = ctx.config.quarantine / "denied"
 
         blocked = 0

@@ -62,6 +62,133 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Changed
 
+- The top-level `REVIEW/` folder is gone. Grey no longer wants a separate
+  place to check MUSAEUS's decisions. A losing duplicate now waits in
+  `QUARANTINE/DUPES_MOVED/<date>/<Artist>/<Album>/` with status
+  `DUPE_REVIEW`, and the existing 30-day `HoldExpiryStage` rule covers it.
+  (`QUARANTINE/BITROT_DAMAGED` is the exception: damaged files set aside by
+  a repair are not expired, because their replacement is wanted.) Holds
+  left in `REVIEW/DUPES_MOVED` or `REVIEW/TRIBUTE_REMOVED` by an older
+  version keep expiring and keep counting as a final home until those trees
+  are emptied. `dupes_review_dir` is renamed
+  `dupes_quarantine_dir`; `tribute_review_dir` survives only as a legacy
+  read-only accessor for old restore scripts and is no longer created.
+  Tribute/karaoke/meditation junk is deleted in the run, not moved: before
+  the first unlink the stage writes
+  `RUNS/LOGS/junk_deleted_<stamp>_<run id>.csv` naming every file and its
+  reason. Then, after each file is really unlinked, the original that
+  knock-off names is put on `MetaData/TuneMyMusic.csv` so the real
+  recording can be found again; a file kept by a later check contributes
+  nothing. A file is only deleted when it still holds the audio the row
+  records; a row with no audio hash is kept until Sentinel records one, and
+  a file whose check cannot finish is kept for a later run. Each deleted row keeps
+  a `DELETED` tombstone and its audio hash goes on the deny list, so the
+  same junk cannot be re-ingested -- except audio another file still holds:
+  denying that would refuse the survivor. A `DELETED` row is history, not
+  a claim on its old path, so a new recording downloaded there is ingested
+  and judged on its own. Bitrot's damaged aside moved from
+  `REVIEW/BITROT_DAMAGED` to `QUARANTINE/BITROT_DAMAGED`. If that folder is
+  on another filesystem and the damaged master cannot be read, the good
+  backup is still restored and the failed aside is cleaned up, rather than
+  leaving the master damaged and retrying for ever; an aside folder that
+  cannot be created at all (a read-only quarantine) is the same answer.
+  A matched arrival whose
+  identity cannot be checked is sent back to `HASHED`, not left
+  `CATALOGUED`: Canonicalize and Finalize only file catalogued rows, so
+  leaving it there would file the file and the next tribute scan would never
+  look at it again. `HASHED` is what Scholar turns back into `CATALOGUED`,
+  so the next run asks the same questions; the file is not touched. When
+  the path holds a different recording, the row's hash is cleared too --
+  it describes the file that left, and keeping it would recatalogue the old
+  identity and defer the same row for ever. Those deferrals are committed
+  at once, so a rollback after a failed unlink cannot recatalogue a file
+  the stage kept. The
+  preview applies the same no-hash rule and, with `plan --deep`, the same
+  identity and surviving-copy checks, so it does not list a delete those
+  checks refuse; a cheap preview names no deletions at all. The stage's own
+  dry run asks those same checks. If the delete list cannot be written, or
+  the deny list cannot be opened, nothing is unlinked and every pending
+  match is deferred to `HASHED` for retry. The identity is checked again
+  immediately before the unlink against the file's device, inode, size and
+  modification time, so a `cp` that replaces the arrival during the check
+  leaves the replacement in place and defers the row; its hash is cleared
+  because the checked recording is no longer the one at that path.
+  `musaeus doctor`
+  reports an invalid `MUSAEUS_QUARANTINE` -- one
+  that puts the hold inside a library tree -- as a finding instead of
+  crashing. Intake builds the replacement row before dropping a `DELETED`
+  tombstone, so a file that vanishes mid-intake cannot leave the path
+  unrecorded; a row whose `status` is NULL still claims its path, because
+  only `DELETED` is history. Because intake now re-admits a path whose row
+  was `DELETED`, `DenyListStage` runs right after Sentinel in the legacy
+  `--full` and `--archive` pipelines too, so returning deleted audio is
+  held in every pipeline, not only the default one. The 2026-11-11 close
+  script no longer selects
+  rows in the current `QUARANTINE/DUPES_MOVED` hold, and refuses to run if
+  `MUSAEUS_QUARANTINE` makes that hold the same folder the incident
+  emptied, where it could not tell the two sets apart. Holds that resolve
+  to the same folder, or nest inside one another, are scanned once per
+  path and damaged files keep the damaged rules, so a preview does not
+  count one file twice, a run does not report a file it just deleted as
+  kept, and `doctor` does not count the same stranded file twice. A
+  symlinked `REVIEW` gives one file two spellings, so `doctor` compares
+  resolved identities, a rebuild keys by them while keeping the spelling
+  the catalogue already stores, and a held file is classified by where it
+  physically sits, so one reached through another link is not called live.
+  A symlink to the file being deleted is not a surviving copy -- its
+  target goes with the unlink -- while a hard link still is, and a link
+  that is itself the held duplicate leaves its master in place, so expiry
+  does not deny the master's audio. Verification requires a `DELETED` row,
+  not merely the absence of `CATALOGUED`. A database error during the
+  preflight checks, or a wanted list that is not valid UTF-8, unlinks
+  nothing and defers every match to `HASHED`; the list itself is left
+  byte-for-byte as Grey wrote it. A stat failure or a replaced file is
+  asked before the denial is written, not after, so a kept file leaves no
+  denial behind. A commit that fails after an unlink records the deletion
+  in a transaction of its own and defers the rest of the batch, so the
+  pipeline cannot file matches the stage never reached. Scholar reads only
+  `HASHED` rows that carry a hash, leaving a deferred row for Sentinel, and
+  the rebuild keys by resolved parent directories while keeping the final
+  entry, so a filed symlink stays a row of its own. A sleep-noise medley
+  is deleted without asking TuneMyMusic for its sounds. A real deletion
+  promotes an advisory deny-list entry to a binding one, so the audio it
+  removed cannot return. A partial aside that cannot
+  be removed is best effort: it is logged and never blocks the verified
+  backup replacing the damaged master. A cross-filesystem duplicate
+  move that fails after copying removes its unfinished copy, so QUARANTINE
+  cannot hold a file no row accounts for. An original named by a knock-off
+  is put on `MetaData/TuneMyMusic.csv` only after that file is really
+  unlinked, and a list write that still fails is queued in
+  `RUNS/LOGS/wanted_retry_<run id>.csv` and replayed at the start of the
+  next run, so a kept file contributes nothing and a deleted one is not
+  forgotten. The medley noise check passes the known-artist flag the first
+  look passed, so a real artist's medley on a "Relaxing ..." compilation
+  still names its songs. A stored identity that is Sentinel's whole-file
+  timeout fallback (`audio_hash == full_hash`) is compared as a container
+  hash and asked for its PCM hash when checking whether another file still
+  holds the audio, so a surviving master that once timed out counts, and
+  the same file reached through a symlinked parent is one entry, not a
+  second copy. `doctor` resolves the directories above a held file but
+  keeps the final entry, so an untracked symlink in the hold is still
+  reported. A failed unlink after a committed denial clears the row's
+  hash, so the retry asks the replacement for its own identity before
+  DenyList acts. The console's decision-preserving soft reset keeps
+  `DELETED` rows and their hashes, and a padded advisory deny reason is
+  promoted by a real deletion because promotion trims it the way DenyList
+  does. The 2026-11-11 close script refuses a current duplicate hold that
+  sits anywhere inside the trees that incident emptied, not only exactly
+  on one, so an incident row below a nested hold is never left open. It
+  also compares where a row really lives, with parent directories resolved
+  and the final entry kept, so a row filed under another spelling of today's
+  hold is not closed as one of the incident's. An arrival's junk rule is
+  asked again of the tags the FILE carries, not only the row's snapshot,
+  so a title Grey corrected after the scan is recatalogued instead of
+  deleted; a TuneMyMusic.csv that exists but cannot be read stops the run
+  before the first unlink, because the membership helper swallows that
+  error. A deferral caused by a container-hash identity clears the hash so
+  Sentinel is asked for a PCM one, and a Ctrl-C between the row update and
+  the unlink rolls the row update back while the already-committed denial
+  stands, so no `DELETED` tombstone is left for a file still on disk.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

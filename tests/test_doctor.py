@@ -796,33 +796,50 @@ class TestAuthoritiesAgree:
         assert _finding(diagnose(vault), "authorities agree").level == "ok"
 
 
+def test_an_unsafe_hold_setting_is_reported_not_a_crash(vault):
+    """`dupes_quarantine_dir` raises when MUSAEUS_QUARANTINE is inside a
+    library tree. Doctor must still print its report (CodeRabbit, #368)."""
+    from musaeus.config import MusicConfig
+
+    cfg = MusicConfig(
+        vault_root=vault.vault_root,
+        inbox=vault.vault_root / "INBOX",
+        staging=vault.vault_root / "STAGING",
+        quarantine=vault.vault_root / "Libraries" / "Q",
+        runs_root=vault.vault_root / "RUNS",
+        meta_dir=vault.vault_root / "MetaData",
+        alac_library=vault.alac_library,
+        db_path=vault.db_path,
+    )
+    f = _finding(diagnose(cfg), "duplicate hold setting")
+    assert f.level == "fail"
+    assert "outside Libraries/" in f.detail
+
+
 class TestReviewFoldersWithNoRow:
     """The 19 GB that "library files with no row: 0" could not see.
 
     On 2026-09-06 that check reported 0 while 484 untracked files sat in
-    DUPES_MOVED_FOR_REVIEW. It scans alac_library and skips the review
-    folders; both review folders live under alac_archive, which it never
-    visits. The ✓ was true and useless at once -- worse than a failure,
-    because a ✓ is read as "nothing on disk is unaccounted for".
+    DUPES_MOVED_FOR_REVIEW. It scans alac_library and skips the hold; the
+    hold lives under QUARANTINE, which the scan never visits. The ✓ was
+    true and useless at once -- worse than a failure, because a ✓ is read
+    as "nothing on disk is unaccounted for".
     """
 
     def _review_dirs(self, vault, tmp_path):
-        d = tmp_path / "ALAC_Archive" / "DUPES_MOVED_FOR_REVIEW"
-        t = tmp_path / "ALAC_Archive" / "TRIBUTE_REMOVED_FOR_REVIEW"
+        d = tmp_path / "QUARANTINE" / "DUPES_MOVED"
         d.mkdir(parents=True)
-        t.mkdir(parents=True)
-        vault.dupes_review_dir = d
-        vault.tribute_review_dir = t
-        return d, t
+        vault.dupes_quarantine_dir = d
+        return d
 
     def test_a_stranded_file_is_reported(self, vault, tmp_path):
-        d, _ = self._review_dirs(vault, tmp_path)
+        d = self._review_dirs(vault, tmp_path)
         (d / "Unknown Artist - Unknown Title (312).m4a").write_bytes(b"x")
         f = _finding(diagnose(vault), "review folders with no row")
         assert f.level == "warn" and f.count == 1
 
     def test_a_file_that_still_has_a_row_is_not_stranded(self, vault, tmp_path):
-        d, _ = self._review_dirs(vault, tmp_path)
+        d = self._review_dirs(vault, tmp_path)
         p = d / "held.m4a"
         p.write_bytes(b"x")
         conn = sqlite3.connect(vault.db_path)
@@ -834,13 +851,62 @@ class TestReviewFoldersWithNoRow:
         conn.close()
         assert _finding(diagnose(vault), "review folders with no row").level == "ok"
 
-    def test_the_check_covers_the_tribute_folder_too(self, vault, tmp_path):
-        _, t = self._review_dirs(vault, tmp_path)
-        (t / "24. Estudio K L - Karaoke.flac").write_bytes(b"x")
-        assert _finding(diagnose(vault), "review folders with no row").level == "warn"
+    def test_nested_hold_roots_count_a_stranded_file_once(self, vault, tmp_path):
+        """MUSAEUS_QUARANTINE may point inside the legacy hold.
+
+        rglob of the legacy root then reaches the nested hold too, so the
+        same file was counted twice and its size added twice
+        (CodeRabbit, #368).
+        """
+        legacy = tmp_path / "REVIEW" / "DUPES_MOVED"
+        nested = legacy / "nested"
+        nested.mkdir(parents=True)
+        vault.legacy_dupes_review_dir = legacy
+        vault.dupes_quarantine_dir = nested
+        (nested / "Unknown Artist - Unknown Title (312).m4a").write_bytes(b"x")
+
+        f = _finding(diagnose(vault), "review folders with no row")
+        assert f.level == "warn" and f.count == 1
+
+    @pytest.mark.needs_symlinks
+    def test_a_symlinked_hold_does_not_strand_a_tracked_file(self, vault, tmp_path):
+        """REVIEW may be a symlink while MUSAEUS_QUARANTINE resolves.
+
+        The file is then scanned under the resolved spelling but stored
+        under the legacy one, and it was reported as stranded
+        (CodeRabbit, #368).
+        """
+        real = tmp_path / "Q"
+        real.mkdir()
+        (tmp_path / "REVIEW").symlink_to(real)
+        vault.dupes_quarantine_dir = real / "DUPES_MOVED"
+        vault.legacy_dupes_review_dir = tmp_path / "REVIEW" / "DUPES_MOVED"
+        legacy_spelling = tmp_path / "REVIEW" / "DUPES_MOVED" / "held.m4a"
+        legacy_spelling.parent.mkdir(parents=True)
+        legacy_spelling.write_bytes(b"x")
+        conn = sqlite3.connect(vault.db_path)
+        conn.execute(
+            "INSERT INTO archive VALUES (?,?,?,?,?,?,?,?)",
+            (str(legacy_spelling), "A", "T", "DUPE_REVIEW", "h_held", "Rock", None, 200.0),
+        )
+        conn.commit()
+        conn.close()
+
+        assert _finding(diagnose(vault), "review folders with no row").level == "ok"
+
+    def test_a_stranded_file_in_the_legacy_tribute_tree_is_reported(self, vault, tmp_path):
+        """A tree from before 2026-12-06 may still hold untracked files while
+        it empties; the library scan never visits it."""
+        legacy = tmp_path / "REVIEW" / "TRIBUTE_REMOVED"
+        legacy.mkdir(parents=True)
+        vault.tribute_review_dir = legacy
+        (legacy / "Karaoke Channel - Song.m4a").write_bytes(b"x")
+
+        f = _finding(diagnose(vault), "review folders with no row")
+        assert f.level == "warn" and f.count == 1
 
     def test_a_non_audio_file_is_not_a_stranded_recording(self, vault, tmp_path):
-        d, _ = self._review_dirs(vault, tmp_path)
+        d = self._review_dirs(vault, tmp_path)
         (d / "notes.csv").write_bytes(b"x")
         (d / "rerun.sh").write_bytes(b"x")
         assert _finding(diagnose(vault), "review folders with no row").level == "ok"
@@ -970,3 +1036,31 @@ class TestTheDenyListIsAnAuthorityToo:
         _add(vault, "keep.m4a", artist="Queen", title="Bicycle Race")
         self._deny(vault, "h_something_long_gone", "removed by review")
         assert _finding(diagnose(vault), "removed audio still held").level == "ok"
+
+
+@pytest.mark.needs_symlinks
+def test_an_untracked_symlink_in_the_hold_is_still_stranded(vault, tmp_path):
+    """A held symlink to a tracked master is its own entry with no row.
+
+    Resolving the final component made it identical to the master, so the
+    check reported nothing stranded while an untracked entry sat in the hold
+    (CodeRabbit, #368).
+    """
+    master = tmp_path / "ALAC-Library" / "Rock" / "Artist" / "master.m4a"
+    master.parent.mkdir(parents=True)
+    master.write_bytes(b"x")
+    hold = tmp_path / "QUARANTINE" / "DUPES_MOVED"
+    hold.mkdir(parents=True)
+    vault.dupes_quarantine_dir = hold
+    (hold / "held.m4a").symlink_to(master)
+
+    conn = sqlite3.connect(vault.db_path)
+    conn.execute(
+        "INSERT INTO archive VALUES (?,?,?,?,?,?,?,?)",
+        (str(master), "A", "T", "CATALOGUED", "h_master", "Rock", None, 200.0),
+    )
+    conn.commit()
+    conn.close()
+
+    f = _finding(diagnose(vault), "review folders with no row")
+    assert f.level == "warn" and f.count == 1

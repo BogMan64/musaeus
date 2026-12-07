@@ -57,7 +57,7 @@ Available stages:
                    number, Composer_Canon.tsv, or a title prefix. Added to
                    Act 1 2026-08-24, after GenreValidate
   MBEnrichStage  — MusicBrainz artist + release MBID enrichment
-  HoldExpiryStage — delete what REVIEW and QUARANTINE have held for 30 days
+  HoldExpiryStage — delete what QUARANTINE has held for 30 days
   OriginalYearStage — recover a recording's FIRST release year from
                    MusicBrainz into original_year, leaving `year` (the
                    edition year) untouched. Deliberately NOT in
@@ -473,6 +473,10 @@ FULL_PIPELINE: list[type] = [
     PreflightStage,
     IngestStage,
     SentinelStage,
+    # Ingest now treats a DELETED row as history and re-admits a file at that
+    # path, so every pipeline that ingests must ask the deny list, not only
+    # the default one (CodeRabbit, #368).
+    DenyListStage,
     ScholarStage,
     NormalizeStage,
     SanitizeStage,
@@ -485,6 +489,9 @@ ARCHIVE_PIPELINE: list[type] = [
     PreflightStage,
     IngestStage,
     SentinelStage,
+    # Same reason as FULL_PIPELINE: intake can re-admit a path whose row was
+    # DELETED, so the deny list must see the new hash (CodeRabbit, #368).
+    DenyListStage,
     ScholarStage,
     NormalizeStage,
     SanitizeStage,

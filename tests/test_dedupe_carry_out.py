@@ -128,8 +128,8 @@ def test_a_finished_set_moves_its_archived_copies_at_once(ctx, monkeypatch):
     studio, live = _pair(ctx)
     _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")  # keep the live copy, archive the studio one
     assert live.exists() and not studio.exists(), "not carried out at once"
-    assert len(list(ctx.config.dupes_review_dir.rglob("*.m4a"))) == 1, "not in review"
-    assert list((ctx.config.dupes_review_dir).rglob("restore_*.sh")), "no restore script"
+    assert len(list(ctx.config.dupes_quarantine_dir.rglob("*.m4a"))) == 1, "not in review"
+    assert list((ctx.config.dupes_quarantine_dir).rglob("restore_*.sh")), "no restore script"
     assert _kept_mark(ctx, live)
     assert _statuses(ctx) == {"live.m4a@near_x": "keep", "studio.m4a@near_x": "archive"}
 
@@ -335,7 +335,7 @@ def test_two_carry_outs_keep_two_restore_scripts_and_finish_their_runs(ctx, monk
     _copy(ctx, "x.m4a", "near_y")
     _copy(ctx, "y.m4a", "near_y", album="Live at the Fillmore", codec="aac", rate=256_000)
     _console(ctx, monkeypatch, "2k\n1a\ny\n2k\n1a\ny\nq\n")
-    assert len(list(ctx.config.dupes_review_dir.rglob("restore_*.sh"))) == 2
+    assert len(list(ctx.config.dupes_quarantine_dir.rglob("restore_*.sh"))) == 2
     starts, ends = (
         ctx.conn.execute("SELECT COUNT(*) FROM events WHERE event_type = ?", (e,)).fetchone()[0]
         for e in ("RUN_START", "RUN_END")
@@ -439,6 +439,36 @@ def test_no_keep_is_recorded_when_nothing_could_be_moved(ctx, monkeypatch):
     _console(ctx, monkeypatch, "2k\n1a\ny\ns\n")
     assert studio.exists() and not _kept_mark(ctx, live)
     assert set(_statuses(ctx).values()) == {"pending"}
+
+
+def test_a_cross_device_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
+    """shutil.move copies first on another filesystem, then unlinks the source.
+
+    If the unlink fails, the copy is already in the hold. Left there, it is a
+    file no row accounts for, while the source and its row are intact
+    (CodeRabbit, #368).
+    """
+    import shutil as _shutil
+
+    studio, live = _pair(ctx)
+    real_copy = _shutil.copy2
+
+    def copy_then_fail(src, dst, *a, **k):
+        real_copy(src, dst)
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("musaeus.stages.dupe_resolver.shutil.move", copy_then_fail)
+
+    _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")
+
+    assert studio.exists(), "the source must still be there after a failed move"
+    assert not list(ctx.config.dupes_quarantine_dir.rglob("*.m4a")), (
+        "an untracked copy was left in the hold"
+    )
+    row = ctx.conn.execute(
+        "SELECT status, file_path FROM archive WHERE file_path = ?", (str(studio),)
+    ).fetchone()
+    assert row and row["status"] == "CATALOGUED" and row["file_path"] == str(studio)
 
 
 def test_a_reused_path_holding_another_song_joins_nothing(ctx):

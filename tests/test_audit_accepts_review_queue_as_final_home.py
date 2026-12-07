@@ -1,12 +1,18 @@
 """A held duplicate is finalized and legitimately placed -- not misplaced.
 
 DUPE_REVIEW rows carry finalized_at, so audit's "must live under a final
-root" check applies to them. The review queue used to sit inside
-ALAC-Archival and passed for free; after it moved to vault_root/REVIEW on
-2026-09-20 every held row was reported misplaced (198 errors, audit FAILED).
+root" check applies to them. The hold moved out of Libraries/ to
+vault_root/REVIEW on 2026-09-20, and when REVIEW/ was removed on
+2026-12-06 it moved again to QUARANTINE/DUPES_MOVED. Each move reported
+every held row misplaced until the new root was added.
 """
 
 from pathlib import Path
+
+from musaeus.config import MusicConfig
+from musaeus.context import RunContext
+from musaeus.db import open_db, open_hash_index, record_finalized_hash, upsert_archive
+from musaeus.stages.audit import AuditStage
 
 
 def test_audit_counts_the_review_queues_among_its_final_roots():
@@ -14,8 +20,13 @@ def test_audit_counts_the_review_queues_among_its_final_roots():
         encoding="utf-8"
     )
     block = src.split("final_roots = [", 1)[1].split("]", 1)[0]
-    assert "dupes_review_dir" in block, "held dupes would be reported misplaced"
+    assert "dupes_quarantine_dir" in block, "held dupes would be reported misplaced"
+    # A legacy REVIEW/TRIBUTE_REMOVED tree may still hold finalized rows
+    # while it empties; they are legitimately placed until then.
     assert "tribute_review_dir" in block
+    # A hold left in REVIEW/DUPES_MOVED by an older version is still a
+    # legitimate final home until that tree is emptied.
+    assert "legacy_dupes_review_dir" in block
     assert "alac_archive" in block
     # Not ALAC_Library since 2026-09-27: it holds the Lossless edition, and a
     # row pointing there is a copy posing as a master (the retired bake's
@@ -30,3 +41,56 @@ def test_the_roots_are_config_derived_not_folder_names():
     )
     block = src.split("final_roots = [", 1)[1].split("]", 1)[0]
     assert "DUPES_MOVED" not in block, "name-based root reintroduced"
+
+
+def test_a_finalized_row_in_the_legacy_hold_is_accepted(tmp_path: Path):
+    """A behavioural case, not a source grep.
+
+    A row finalized while it waited in REVIEW/DUPES_MOVED keeps finalized_at
+    when it moves, so audit checks it like any other live row. While that
+    tree still exists it is a legitimate final home (CodeRabbit, #368).
+    """
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=tmp_path / "QUARANTINE",
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=tmp_path / "ALAC-Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    cfg.ensure_dirs()
+    ctx = RunContext.new(cfg, open_db(cfg.db_path), dry_run=False)
+
+    legacy = cfg.legacy_dupes_review_dir
+    legacy.mkdir(parents=True)
+    held = legacy / "Artist" / "Album" / "Song.m4a"
+    held.parent.mkdir(parents=True)
+    # Placeholder bytes: audit compares paths and the index, never decodes.
+    held.write_bytes(b"x")
+    audio_hash_val = "held-hash"
+    upsert_archive(
+        ctx.conn,
+        {
+            "file_path": str(held),
+            "status": "DUPE_REVIEW",
+            "audio_hash": audio_hash_val,
+        },
+    )
+    ctx.conn.execute(
+        "UPDATE archive SET finalized_at = datetime('now') WHERE file_path = ?",
+        (str(held),),
+    )
+    ctx.conn.commit()
+    index = open_hash_index(cfg.hash_index_path)
+    try:
+        record_finalized_hash(index, audio_hash_val, str(held))
+        index.commit()
+    finally:
+        index.close()
+
+    result = AuditStage().execute(ctx)
+
+    assert not any("no final root" in e for e in result.errors), result.errors
+    assert result.success is True, result.errors

@@ -17,7 +17,9 @@ Three stages guarded it (canonicalize, finalize, organize) and three did not.
 Of the three, `classical_composer` turned out safe for a different reason — it
 updates the row *before* moving, so a collision happens while the file is
 still in place — and `dupe_resolver` has since been rewritten around a
-SAVEPOINT, which is stronger than catching the error. That left these two.
+SAVEPOINT, which is stronger than catching the error. That left two, until
+the tribute stage stopped moving and started deleting (2026-12-06), leaving
+`corrupt.py` as the only mover here.
 
 The fix follows `organize.py`'s existing pattern: catch, revert the move, and
 if the revert also fails, say so loudly with both paths rather than continuing
@@ -40,7 +42,6 @@ def test_integrity_error_is_not_an_oserror() -> None:
 @pytest.mark.parametrize(
     "module,marker",
     [
-        ("musaeus/stages/tribute_quarantine.py", "TRIBUTE_REVIEW"),
         ("musaeus/stages/corrupt.py", "QUARANTINED"),
     ],
 )
@@ -63,7 +64,6 @@ def test_the_post_move_update_is_guarded(module: str, marker: str) -> None:
 @pytest.mark.parametrize(
     "module",
     [
-        "musaeus/stages/tribute_quarantine.py",
         "musaeus/stages/corrupt.py",
     ],
 )
@@ -81,7 +81,6 @@ def test_the_guard_attempts_a_revert(module: str) -> None:
 @pytest.mark.parametrize(
     "module",
     [
-        "musaeus/stages/tribute_quarantine.py",
         "musaeus/stages/corrupt.py",
     ],
 )

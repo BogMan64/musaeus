@@ -95,8 +95,8 @@ def test_execute_moves_the_removed_copy_and_marks_the_kept_one(cfg, tmp_path):
     code, said = _run(cfg, _sheet(tmp_path, [("1", "KEEP", k, kp), ("1", "REMOVE?", r, rp)]), True)
     assert code == 0, said
     assert kp.exists() and not rp.exists()
-    assert len(list(cfg.dupes_review_dir.rglob("*.m4a"))) == 1, "not in review"
-    assert list(cfg.dupes_review_dir.rglob("restore_*.sh")), "no restore script"
+    assert len(list(cfg.dupes_quarantine_dir.rglob("*.m4a"))) == 1, "not in review"
+    assert list(cfg.dupes_quarantine_dir.rglob("restore_*.sh")), "no restore script"
     (status, kept_mark), pending = _row(cfg, k)
     assert status == "CATALOGUED" and kept_mark and pending == 0
     assert _row(cfg, r)[0][0] == "DUPE_REVIEW"

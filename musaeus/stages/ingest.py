@@ -51,8 +51,22 @@ def _scan_inbox(inbox: Path) -> list[Path]:
 
 
 def _known_paths(conn) -> set[str]:  # type: ignore[type-arg]
-    """Return the set of file_path strings already in the archive."""
-    rows = conn.execute("SELECT file_path FROM archive").fetchall()
+    """Return the set of file_path strings already in the archive.
+
+    A DELETED row is history, not a claim on its old path. The tribute stage
+    now unlinks junk in place and keeps the row, so a later download at the
+    same path must be judged as new -- by the deny list, if it is the same
+    audio, or on its own merits if it is a different recording
+    (CodeRabbit, #368).
+
+    `status` is nullable: the column has a DEFAULT, not NOT NULL, and an upsert
+    that omits it writes NULL. A NULL row is not DELETED, so its path is still
+    taken; spelling only `status <> 'DELETED'` drops it and intake would treat
+    a second file at the same path as new (CodeRabbit, #368).
+    """
+    rows = conn.execute(
+        "SELECT file_path FROM archive WHERE status IS NULL OR status <> 'DELETED'"
+    ).fetchall()
     return {row["file_path"] for row in rows}
 
 
@@ -186,6 +200,10 @@ class IngestStage(BaseStage):
 
             try:
                 stat = path.stat()
+                # Build the complete replacement row BEFORE touching the
+                # tombstone: _utc_mtime() reads the file again, and a file
+                # that vanished in between would otherwise leave the DELETED
+                # row deleted with nothing put back (CodeRabbit, #368).
                 row = {
                     "file_path": path_str,
                     "filename": path.name,
@@ -194,6 +212,15 @@ class IngestStage(BaseStage):
                     "last_modified": _utc_mtime(path),
                     "status": "PENDING",
                 }
+                # A DELETED row is history, not a claim on the path. Drop it
+                # before re-ingesting: upsert_archive preserves omitted
+                # columns, so the tombstone's audio_hash, duration and tags
+                # would otherwise describe the NEW recording and Sentinel
+                # would preload the old identity (CodeRabbit, #368).
+                ctx.conn.execute(
+                    "DELETE FROM archive WHERE file_path = ? AND status = 'DELETED'",
+                    (path_str,),
+                )
                 upsert_archive(ctx.conn, row)
                 ctx.log_event(
                     "INGEST",

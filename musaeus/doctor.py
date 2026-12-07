@@ -53,28 +53,57 @@ _NOISE_RE = re.compile(r"[^a-z0-9]")
 _AUDIO_SUFFIXES = frozenset({".m4a", ".flac", ".mp3", ".wav", ".aac", ".ogg"})
 
 
-def _under_any(path: Path, cfg) -> bool:
-    """Is `path` inside either review queue?
+def _dupes_hold(cfg) -> tuple[Path | None, str]:
+    """The duplicate hold and any problem with the setting: (path, why).
 
-    Derived from config, not a literal folder name -- the review dirs moved
-    out of Libraries/ once already (2026-09-20), and a name-based exclusion
-    silently stops matching when that happens.
+    ``why`` is "" when the setting is usable OR when the stand-in config has
+    no such key at all (tests pass SimpleNamespace objects).
+
+    Derived from config, not a literal folder name -- the hold moved out of
+    Libraries/ once already (2026-09-20), then under QUARANTINE (2026-12-06),
+    and a name-based exclusion silently stops matching when that happens.
+
+    `dupes_quarantine_dir` validates itself and raises ValueError when
+    MUSAEUS_QUARANTINE points inside a disposable library tree. Doctor is
+    read-only: it reports the bad setting and carries on rather than ending
+    in a traceback (CodeRabbit, #368).
 
     Reached via getattr for the same reason the stranded-review check below
     does: tests pass a stand-in config carrying only the keys they need.
     """
-    for parent in (
-        getattr(cfg, "dupes_review_dir", None),
-        getattr(cfg, "tribute_review_dir", None),
-    ):
-        if parent is None:
-            continue
-        try:
-            path.relative_to(parent)
-            return True
-        except ValueError:
-            continue
-    return False
+    try:
+        return getattr(cfg, "dupes_quarantine_dir", None), ""
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def _resolved(path: Path) -> Path:
+    """The path with its parent directories resolved, keeping the entry name.
+
+    A symlinked REVIEW gives one physical file two spellings, so the chain
+    above the file must be resolved. The LAST component is deliberately not
+    followed: an untracked symlink in the hold is its own directory entry
+    with no row, and collapsing it into its tracked target would hide it
+    from the stranded-file check (CodeRabbit, #368).
+    """
+    try:
+        return path.parent.resolve() / path.name
+    except (OSError, RuntimeError):
+        # A symlink loop above the file, or a path the OS refuses to resolve:
+        # keep the spelling rather than abort a report over one entry.
+        return path
+
+
+def _under_any(path: Path, cfg) -> bool:
+    """Is `path` inside the duplicate hold?"""
+    parent, _ = _dupes_hold(cfg)
+    if parent is None:
+        return False
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
 
 
 def song_key(artist: str | None, title: str | None) -> tuple[str, str]:
@@ -227,7 +256,7 @@ def diagnose(cfg: MusicConfig) -> Report:
         rep.add(
             "warn",
             "held rows with a missing file",
-            f"{held_gone} rows set aside in REVIEW or QUARANTINE whose file is no longer there",
+            f"{held_gone} rows set aside in QUARANTINE whose file is no longer there",
             held_gone,
         )
 
@@ -312,20 +341,42 @@ def diagnose(cfg: MusicConfig) -> Report:
     #     getattr, not attribute access: diagnose() is called in tests with a
     #     stand-in config that carries only the keys a given test needs, the
     #     same reason _authority_disagreements reaches for meta_dir that way.
-    review_dirs = [
-        d
-        for d in (
-            getattr(cfg, "dupes_review_dir", None),
-            getattr(cfg, "tribute_review_dir", None),
+    hold, hold_problem = _dupes_hold(cfg)
+    if hold_problem:
+        rep.add(
+            "fail",
+            "duplicate hold setting",
+            "MUSAEUS_QUARANTINE resolves inside a library tree; a held master "
+            "cannot be rebuilt, so move it outside Libraries/",
         )
-        if d is not None and d.exists()
-    ]
-    stranded = [
-        p
-        for d in review_dirs
-        for p in d.rglob("*")
-        if p.is_file() and p.suffix.lower() in _AUDIO_SUFFIXES and str(p) not in known
-    ]
+    review_dirs = list(
+        dict.fromkeys(
+            d
+            for d in (
+                hold,
+                # Trees from before 2026-12-06 may still hold untracked
+                # files while they empty; the library scan never visits them.
+                getattr(cfg, "legacy_dupes_review_dir", None),
+                getattr(cfg, "tribute_review_dir", None),
+            )
+            if d is not None and d.exists()
+        )
+    )
+    # A symlinked REVIEW gives one physical file two spellings:
+    # MUSAEUS_QUARANTINE resolves its hold, the legacy accessor keeps the
+    # link. Compare resolved identities, and count each physical file once,
+    # or a tracked file is reported as stranded under the other spelling
+    # (CodeRabbit, #368).
+    known_ids = {_resolved(Path(k)) for k in known}
+    stranded_by_id: dict[Path, Path] = {}
+    for d in review_dirs:
+        for p in d.rglob("*"):
+            if not (p.is_file() and p.suffix.lower() in _AUDIO_SUFFIXES):
+                continue
+            ident = _resolved(p)
+            if ident not in known_ids and ident not in stranded_by_id:
+                stranded_by_id[ident] = p
+    stranded = [stranded_by_id[ident] for ident in sorted(stranded_by_id)]
     if stranded:
         size_gb = sum(p.stat().st_size for p in stranded) / 1024**3
         rep.add(

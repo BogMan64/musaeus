@@ -220,7 +220,11 @@ def _badfinger(tmp_path: Path) -> tuple[RunContext, Path]:
     ledger.commit()
     ledger.close()
     review = (
-        ctx.config.dupes_review_dir / "2026-09-25" / "Badfinger" / "B" / "Badfinger - Baby Blue.m4a"
+        ctx.config.dupes_quarantine_dir
+        / "2026-09-25"
+        / "Badfinger"
+        / "B"
+        / "Badfinger - Baby Blue.m4a"
     )
     _row(ctx, review, "DUPE_REVIEW", "H", artist="Badfinger", album="B", title="Baby Blue")
     return ctx, review

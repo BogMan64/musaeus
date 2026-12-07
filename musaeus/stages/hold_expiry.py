@@ -13,7 +13,7 @@ aside 6 of 112 tribute songs, and a dupe rule once took Synchronicity I (#270).
 
 What it deletes
 ---------------
-Audio older than HOLD_DAYS in REVIEW/DUPES_MOVED, REVIEW/TRIBUTE_REMOVED,
+Audio older than HOLD_DAYS in QUARANTINE/DUPES_MOVED,
 QUARANTINE/denied and QUARANTINE/corrupted, with its row. Manifests and
 restore scripts stay: they are small, and they are the record of what went.
 
@@ -44,7 +44,16 @@ from pathlib import Path
 from ..config import AUDIO_EXTENSIONS
 from ..context import RunContext, StageResult
 from ..db import deny_hash, ensure_deny_list, open_hash_index
-from ..hasher import HasherTimeout, audio_hash
+from ..hasher import audio_hash
+from ._guards import (
+    UNDECODABLE as _UNDECODABLE,
+)
+from ._guards import (
+    another_row_holds_it as _another_row_holds_it,
+)
+from ._guards import (
+    identity_problem as _identity_problem,
+)
 from .base import BaseStage
 from .organize import _remove_emptied_dirs
 from .tribute_quarantine import _kept_songs, _song_key
@@ -56,15 +65,6 @@ HOLD_DAYS = 30
 KEEP_FILENAME = "hold_keep.txt"
 
 _HELD_STATUSES = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
-
-#: `_identity_problem`'s answers. Constants so the caller can tell "the
-#: decoder refused this file" from "the check never finished" and from "this is
-#: another recording". Only the first may be excused in QUARANTINE/corrupted.
-_UNDECODABLE = "the file could not be decoded, so nothing proves it is the held recording"
-_UNCHECKED = (
-    "the file check did not finish (a timeout or a machine failure), so "
-    "nothing proves it is the held recording"
-)
 
 
 def _kept_files(meta_dir: Path) -> set[str]:
@@ -137,74 +137,8 @@ def keeper_in_library(conn, held_hash: str | None) -> bool:
     return False
 
 
-def _another_row_holds_it(conn, row) -> bool | None:
-    """Does another row's FILE still decode to this audio?
-
-    True when one does. False when a candidate was seen and none decoded to it:
-    a GHOST row, or a row whose file now holds another recording, is a
-    confirmed absence. None when a candidate exists but could not be decoded,
-    so nothing proves either way -- a decode failure is not a mismatch, and
-    deleting on it could deny audio that still survives (CodeRabbit, #359).
-
-    The deny guard asked only whether another ROW carried the hash, so a GHOST
-    row -- or a row whose file was downmixed or re-encoded since -- stopped the
-    audio being denied and a re-arrival passed the list untouched. That breaks
-    the promise that deleted audio is refused if it comes back. A real file is
-    required, and it is asked for its audio rather than trusted (audit
-    2026-12-01, M2).
-    """
-    held = row["audio_hash"]
-    if not held:
-        return False
-    uncertain = False
-    for other in conn.execute(
-        "SELECT file_path FROM archive WHERE audio_hash = ? AND id != ?",
-        (held, row["id"]),
-    ).fetchall():
-        path = Path(other["file_path"])
-        if not path.is_file():
-            continue
-        try:
-            if audio_hash(path, strict=True) == held:
-                return True
-        except Exception:  # noqa: BLE001 -- undecodable proves nothing
-            uncertain = True
-            continue
-    return None if uncertain else False
-
-
-def _identity_problem(row) -> str:
-    """Why the file at this row's path is not the recording the row records.
-
-    "" when it is. Grey, 2026-12-04: a file that cannot be decoded is refused
-    too -- nothing is deleted on a hash nobody could check -- except in
-    QUARANTINE/corrupted, whose files are there for exactly that reason. The
-    caller decides that, because it knows which folder the file came from.
-
-    A timeout, a missing ffmpeg or an I/O error is `_UNCHECKED`, never
-    `_UNDECODABLE`: the check did not finish, so it says nothing about the
-    file, and the caller keeps it for a later run (CodeRabbit, #360).
-    """
-    path = Path(row["file_path"])
-    if not path.is_file():
-        return "the file is not there"
-    try:
-        current = audio_hash(path, strict=True)
-    except HasherTimeout:
-        return _UNCHECKED
-    except Exception as exc:  # noqa: BLE001 -- a failed check is not a verdict
-        from .sentinel import _is_environmental
-
-        if _is_environmental(str(exc)):
-            return _UNCHECKED
-        return _UNDECODABLE
-    if current != row["audio_hash"]:
-        return "the file at that path is now a different recording"
-    return ""
-
-
 class HoldExpiryStage(BaseStage):
-    """Delete audio held in REVIEW and QUARANTINE past HOLD_DAYS."""
+    """Delete audio held in QUARANTINE past HOLD_DAYS."""
 
     NAME = "hold-expiry"
 
@@ -294,14 +228,41 @@ class HoldExpiryStage(BaseStage):
         result = self._make_result(dry_run=dry_run)
         cfg = ctx.config
         corrupted = cfg.quarantine / "corrupted"
-        roots = (
-            cfg.dupes_review_dir,
-            cfg.tribute_review_dir,
-            cfg.quarantine / "denied",
-            corrupted,
+        # dict.fromkeys: MUSAEUS_QUARANTINE may point at REVIEW, which makes
+        # today's duplicate hold and the legacy one the same folder. Scanning
+        # it twice listed one file twice in a preview, and a real run reported
+        # the file it had just deleted as "kept past the hold" (CodeRabbit,
+        # #368). Both roots stay when they differ.
+        #
+        # corrupted first: it can sit inside another root (a quarantine under
+        # REVIEW), and a damaged file must keep the damaged rules -- not be
+        # treated as a duplicate loser whose audio is denied.
+        roots = tuple(
+            dict.fromkeys(
+                (
+                    corrupted,
+                    cfg.dupes_quarantine_dir,
+                    # Holds from before 2026-12-06 keep expiring until they empty.
+                    cfg.legacy_dupes_review_dir,
+                    cfg.tribute_review_dir,
+                    cfg.quarantine / "denied",
+                )
+            )
         )
         cutoff = time.time() - HOLD_DAYS * 86400
-        expired = [(p, root) for root in roots if root.is_dir() for p in _expired(root, cutoff)]
+        # Roots can also NEST, not just coincide: deduplicating the roots is
+        # not enough when a quarantine lives inside the legacy hold. Each path
+        # is collected once, under the first root that finds it, so the deeper
+        # root's rules win where they overlap (CodeRabbit, #368).
+        expired: list[tuple[Path, Path]] = []
+        taken: set[Path] = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for p in _expired(root, cutoff):
+                if p not in taken:
+                    taken.add(p)
+                    expired.append((p, root))
         if not expired:
             result.notes.append(f"nothing held past {HOLD_DAYS} days")
             ctx.record_stage(result)
@@ -317,7 +278,8 @@ class HoldExpiryStage(BaseStage):
             for path, root in expired:
                 result.files_processed += 1
                 row = ctx.conn.execute(
-                    "SELECT id, status, artist, title, audio_hash, file_path FROM archive WHERE file_path = ?",
+                    "SELECT id, status, artist, title, audio_hash, full_hash, file_path "
+                    "FROM archive WHERE file_path = ?",
                     (str(path),),
                 ).fetchone()
                 why = (

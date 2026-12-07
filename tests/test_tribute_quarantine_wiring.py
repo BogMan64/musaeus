@@ -1,4 +1,4 @@
-"""TributeQuarantine runs inside Act 1, and proves its moves landed.
+"""TributeQuarantine runs inside Act 1, and proves its deletions landed.
 
 Wired into DEFAULT_PIPELINE on 2026-09-01. It is the only stage that
 REMOVES work rather than doing it, so its position is the whole point:
@@ -8,11 +8,11 @@ paid. The 2026-09-01 INBOX arrived with 175 filename-flagged karaoke
 files; transcoding those to ALAC before deciding to remove them is the
 expensive order.
 
-It also MOVES real music out of the library on a regex match, and now
-does so without a human present. So it verifies like every other mover,
-plus one check the others do not need: that the restore script exists.
-"Moved, never deleted" is this stage's entire safety argument, and a
-quarantine with no way back is a deletion with extra steps.
+Since 2026-12-06 it DELETES real music on a regex match, inside Act 1,
+without a human present. So it verifies three things the old mover did
+not have to: the file is gone, the row is no longer library content, and
+the delete list exists. The list is the only record left once the file
+cannot be restored.
 """
 
 from __future__ import annotations
@@ -67,10 +67,12 @@ def test_scholar_has_already_set_the_status_it_selects_on() -> None:
 
 
 class _Ctx:
-    def __init__(self, conn, review_dir: Path, run_id="run_test"):
+    def __init__(self, conn, runs_root: Path, run_id="run_test", started_at=None):
         self.conn = conn
         self.run_id = run_id
-        self.config = SimpleNamespace(tribute_review_dir=review_dir)
+        self.config = SimpleNamespace()
+        self.runs_root = runs_root
+        self.started_at = started_at or "2000-01-01T00:00:00+00:00"
 
     def get(self, _key, default=None):
         return "2026-09-01"
@@ -93,85 +95,98 @@ def conn() -> sqlite3.Connection:
     return c
 
 
-def _quarantined(conn, source: Path, target: Path, status="TRIBUTE_REVIEW", run="run_test"):
-    conn.execute("INSERT INTO archive (file_path, status) VALUES (?,?)", (str(target), status))
+def _deleted(conn, path: Path, status="DELETED", run="run_test"):
+    conn.execute("INSERT INTO archive (file_path, status) VALUES (?,?)", (str(path), status))
     conn.execute(
         "INSERT INTO events (run_id, stage, event_type, file_path, old_value, new_value) "
         "VALUES (?,?,?,?,?,?)",
-        (run, "tribute-quarantine", "TRIBUTE_QUARANTINED", str(target), str(source), str(target)),
+        (run, "tribute-quarantine", "FILE_DELETED", str(path), "CATALOGUED", status),
     )
     conn.commit()
 
 
-def _scene(tmp_path: Path, *, moved=True, copied=False, restore=True):
-    """Build a quarantine that did (or did not) happen properly."""
-    review = tmp_path / "TRIBUTE_REVIEW"
-    batch = review / "2026-09-01"
-    batch.mkdir(parents=True)
+def _scene(tmp_path: Path, *, gone=True, listed=True):
+    """Build a deletion that did (or did not) happen properly."""
+    runs = tmp_path / "RUNS"
+    logs = runs / "LOGS"
+    logs.mkdir(parents=True)
     source = tmp_path / "lib" / "Karaoke Channel - Your Song.m4a"
     source.parent.mkdir(parents=True)
-    target = batch / "Karaoke Channel" / "Your Song.m4a"
-    target.parent.mkdir(parents=True)
-    if moved:
-        target.write_bytes(b"x")
-    if copied or not moved:
+    if not gone:
         source.write_bytes(b"x")
-    if restore:
-        (batch / "restore_20260901T000000Z.sh").write_text(
-            "#!/usr/bin/env bash\n", encoding="utf-8"
+    if listed:
+        # The list is named for the run; another run's list must not count.
+        # A header-only list is not a record of what went -- it needs a data row.
+        (logs / "junk_deleted_20260901T000000Z_run_test.csv").write_text(
+            "source,artist,title,album,reason,wanted\n"
+            "lib/Karaoke Channel - Your Song.m4a,Karaoke Channel,The,Your Song,,artist_pattern:karaoke,\n",
+            encoding="utf-8",
         )
-    return review, source, target
+    return runs, source
 
 
-def test_a_quarantine_that_landed_verifies(conn, tmp_path: Path) -> None:
-    review, source, target = _scene(tmp_path)
-    _quarantined(conn, source, target)
-    assert TributeQuarantineStage().verify_effect(_Ctx(conn, review), _Result()) == []
+def test_a_deletion_that_landed_verifies(conn, tmp_path: Path) -> None:
+    runs, source = _scene(tmp_path)
+    _deleted(conn, source)
+    assert TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result()) == []
 
 
-def test_a_move_that_did_not_happen_is_reported(conn, tmp_path: Path) -> None:
-    review, source, target = _scene(tmp_path, moved=False)
-    _quarantined(conn, source, target)
-    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, review), _Result())
-    assert any("not at the new path" in p for p in problems)
-
-
-def test_a_copy_masquerading_as_a_move_is_reported(conn, tmp_path: Path) -> None:
-    """The library still holds the file it believes it quarantined."""
-    review, source, target = _scene(tmp_path, copied=True)
-    _quarantined(conn, source, target)
-    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, review), _Result())
-    assert any("BOTH paths" in p for p in problems)
+def test_a_file_logged_deleted_but_still_on_disk_is_reported(conn, tmp_path: Path) -> None:
+    runs, source = _scene(tmp_path, gone=False)
+    _deleted(conn, source)
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("still on disk" in p for p in problems)
 
 
 def test_a_row_left_catalogued_is_reported(conn, tmp_path: Path) -> None:
-    """The DB would still count a quarantined file as library content."""
-    review, source, target = _scene(tmp_path)
-    _quarantined(conn, source, target, status="CATALOGUED")
-    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, review), _Result())
-    assert any("still CATALOGUED" in p for p in problems)
+    """The DB would still count a deleted file as library content."""
+    runs, source = _scene(tmp_path)
+    _deleted(conn, source, status="CATALOGUED")
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("no DELETED row" in p for p in problems)
 
 
-def test_a_missing_restore_script_is_reported(conn, tmp_path: Path) -> None:
-    """The files moved, the rows updated, the count was right — and there
-    is no way back. That is a deletion with extra steps."""
-    review, source, target = _scene(tmp_path, restore=False)
-    _quarantined(conn, source, target)
-    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, review), _Result())
-    assert any("no restore script" in p for p in problems)
-
-
-def test_a_python_restore_script_is_accepted(conn, tmp_path: Path) -> None:
-    review, source, target = _scene(tmp_path, restore=False)
-    (review / "2026-09-01" / "restore_20260901T000000Z.py").write_text(
-        "#!/usr/bin/env python3\n", encoding="utf-8"
+def test_a_deleted_file_with_no_row_is_reported(conn, tmp_path: Path) -> None:
+    """A GHOST row -- or no row at all -- loses the record of what went."""
+    runs, source = _scene(tmp_path)
+    conn.execute(
+        "INSERT INTO events (run_id, stage, event_type, file_path, old_value, new_value) "
+        "VALUES (?,?,?,?,?,?)",
+        ("run_test", "tribute-quarantine", "FILE_DELETED", str(source), "CATALOGUED", "DELETED"),
     )
-    _quarantined(conn, source, target)
-    assert TributeQuarantineStage().verify_effect(_Ctx(conn, review), _Result()) == []
+    conn.commit()
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("no DELETED row" in p for p in problems)
+
+
+def test_a_deleted_file_with_a_ghost_row_is_reported(conn, tmp_path: Path) -> None:
+    runs, source = _scene(tmp_path)
+    _deleted(conn, source, status="GHOST")
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("no DELETED row" in p for p in problems)
+
+
+def test_a_missing_delete_list_is_reported(conn, tmp_path: Path) -> None:
+    """The file is gone, the row updated, the count was right -- and there
+    is no record of what went."""
+    runs, source = _scene(tmp_path, listed=False)
+    _deleted(conn, source)
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("no delete list" in p for p in problems)
+
+
+def test_another_runs_list_in_the_same_window_does_not_count(conn, tmp_path: Path) -> None:
+    """A list from a different run, written at the same moment, is not this
+    run's record (CodeRabbit, #368)."""
+    runs, source = _scene(tmp_path, listed=False)
+    other = runs / "LOGS" / "junk_deleted_20260901T000000Z_other_run.csv"
+    other.write_text("source,artist,title,album,reason,wanted\n", encoding="utf-8")
+    _deleted(conn, source)
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result())
+    assert any("no delete list" in p for p in problems)
 
 
 def test_changes_claimed_with_no_events_is_a_problem_not_a_pass(conn, tmp_path: Path) -> None:
-    review = tmp_path / "TRIBUTE_REVIEW"
-    review.mkdir()
-    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, review), _Result(files_changed=7))
-    assert problems and "no TRIBUTE_QUARANTINED" in problems[0]
+    runs, _ = _scene(tmp_path)
+    problems = TributeQuarantineStage().verify_effect(_Ctx(conn, runs), _Result(files_changed=7))
+    assert problems and "no FILE_DELETED" in problems[0]

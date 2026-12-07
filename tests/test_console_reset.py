@@ -189,3 +189,38 @@ class TestSoftResetPreservesDecisions:
         st = self._statuses(cfg)
         assert st["/vault/quarantined.m4a"] == "QUARANTINED", "YES must not arm RESET-ALL"
         assert st["/vault/catalogued.m4a"] == "CATALOGUED", "cancel must change nothing"
+
+
+class TestSoftResetKeepsDeletedTombstones:
+    def test_a_deleted_row_survives_the_decision_preserving_reset(self, cfg, monkeypatch):
+        """DELETED is a judgement, not "not yet processed".
+
+        Resetting it to PENDING cleared the hash, and doctor stopped counting
+        an intentional junk removal (CodeRabbit, #368).
+        """
+        cfg.ensure_dirs()
+        conn = open_db(cfg.db_path)
+        upsert_archive(
+            conn,
+            {"file_path": "/vault/junk.m4a", "status": "DELETED", "audio_hash": "junk-hash"},
+        )
+        upsert_archive(conn, {"file_path": "/vault/keep.m4a", "status": "CATALOGUED"})
+        conn.commit()
+        conn.close()
+
+        con = _console_with_config(cfg)
+        responses = iter(["1", "YES"])  # 1 = Soft reset (keeps decisions)
+        monkeypatch.setattr("builtins.input", lambda *a, **k: next(responses))
+        con._reset_menu()
+
+        conn = open_db(cfg.db_path)
+        try:
+            rows = {
+                r["file_path"]: (r["status"], r["audio_hash"])
+                for r in conn.execute("SELECT file_path, status, audio_hash FROM archive")
+            }
+        finally:
+            conn.close()
+
+        assert rows["/vault/junk.m4a"] == ("DELETED", "junk-hash")
+        assert rows["/vault/keep.m4a"][0] == "PENDING"

@@ -160,6 +160,21 @@ class TestStageHooksAreCorrectlyBound:
                 "the planner calls it on the class and never instantiates a stage"
             )
 
+    def test_every_ingesting_pipeline_runs_the_deny_list(self):
+        """Intake re-admits a path whose row was DELETED.
+
+        Only then does its audio reach Sentinel's hash, so every pipeline
+        that ingests must run DenyListStage right after Sentinel. The legacy
+        --full and --archive pipelines did not, so deleted junk could be
+        catalogued again (CodeRabbit, #368).
+        """
+        from musaeus.stages import ARCHIVE_PIPELINE, DEFAULT_PIPELINE, FULL_PIPELINE
+
+        for pipeline in (DEFAULT_PIPELINE, FULL_PIPELINE, ARCHIVE_PIPELINE):
+            names = [stage.__name__ for stage in pipeline]
+            assert "IngestStage" in names
+            assert names.index("DenyListStage") == names.index("SentinelStage") + 1, names
+
     def test_verify_effect_is_an_instance_method_everywhere_it_exists(self):
         from musaeus.stages import DEFAULT_PIPELINE, FULL_PIPELINE
 
@@ -171,13 +186,17 @@ class TestStageHooksAreCorrectlyBound:
                 f"{stage.__name__}.verify_effect takes self and is called on an instance"
             )
 
-    def test_every_plan_candidates_is_callable_with_conn_and_cfg(self):
+    def test_every_plan_candidates_is_callable_with_conn_and_cfg(self, tmp_path):
         """Arity check: the exact failure that slipped through once.
 
         Signature widened 2026-08-23 from (conn) to (conn, cfg) because
         Ingest's real work is "files waiting in INBOX", a filesystem
         question a DB handle cannot answer. This test caught the change
         immediately, which is what it is for.
+
+        The stub schema and cfg carry what a preview reads: a stage whose
+        preview needs a column or a setting this stub lacks would fail here
+        for the stub's reason, not the stage's (CodeRabbit, #368).
         """
         import sqlite3
 
@@ -186,12 +205,19 @@ class TestStageHooksAreCorrectlyBound:
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
         conn.execute(
-            "CREATE TABLE archive (file_path TEXT, artist TEXT, genre TEXT, status TEXT, "
+            "CREATE TABLE archive (id INTEGER, file_path TEXT, artist TEXT, title TEXT, "
+            "album TEXT, audio_hash TEXT, full_hash TEXT, genre TEXT, status TEXT, "
             "bpm REAL, rg_tagged_at TEXT, finalized_at TEXT)"
         )
         conn.execute("CREATE TABLE duplicates (group_id TEXT, status TEXT)")
         conn.commit()
-        cfg = SimpleNamespace(inbox=None, vault_root=None, alac_library=None)
+        cfg = SimpleNamespace(
+            inbox=None,
+            vault_root=tmp_path,
+            meta_dir=None,
+            alac_library=tmp_path / "lib",
+            alac_archive=tmp_path / "ALAC_Archive",
+        )
         for stage in DEFAULT_PIPELINE:
             if "plan_candidates" not in stage.__dict__:
                 continue
@@ -217,7 +243,8 @@ class TestStageHooksAreCorrectlyBound:
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
         conn.execute(
-            "CREATE TABLE archive (file_path TEXT, artist TEXT, genre TEXT, status TEXT, "
+            "CREATE TABLE archive (id INTEGER, file_path TEXT, artist TEXT, title TEXT, "
+            "album TEXT, audio_hash TEXT, full_hash TEXT, genre TEXT, status TEXT, "
             "bpm REAL, rg_tagged_at TEXT, finalized_at TEXT)"
         )
         conn.execute("CREATE TABLE duplicates (group_id TEXT, status TEXT)")
@@ -225,6 +252,7 @@ class TestStageHooksAreCorrectlyBound:
         cfg = SimpleNamespace(
             inbox=None,
             vault_root=tmp_path,
+            meta_dir=None,
             alac_library=tmp_path / "lib",
             alac_archive=tmp_path / "ALAC_Archive",
         )

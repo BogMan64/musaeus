@@ -71,10 +71,11 @@ _COMMIT_EVERY = 50
 # Directory names under ALAC-Library that carry a status other than the
 # ordinary "this is live library content" meaning.
 _STATUS_BY_DIR = {
-    # Current names (REVIEW/ lives outside Libraries/ since 2026-09-20).
+    # Names still present in historical paths and manifests. The live hold is
+    # matched through config before this table (see _status_for); these stay
+    # so an old tree still rebuilds with the right status.
     "DUPES_MOVED": "DUPE_REVIEW",
     "TRIBUTE_REMOVED": "TRIBUTE_REVIEW",
-    # Pre-move names, still present in historical paths and manifests.
     "DUPES_MOVED_FOR_REVIEW": "DUPE_REVIEW",
     "TRIBUTE_REMOVED_FOR_REVIEW": "TRIBUTE_REVIEW",
 }
@@ -208,6 +209,37 @@ def _read_all_tags(path: Path, known_duration: float | str | None = None) -> dic
     return out
 
 
+def _physical(path: Path) -> Path:
+    """The path with its parent directories resolved, keeping the entry name.
+
+    A symlinked REVIEW gives one file two spellings, so the directory chain
+    must be resolved. The LAST component is deliberately not followed: a
+    symlink filed as a duplicate is its own directory entry with its own
+    archive row, and collapsing it into its target would drop that row and
+    make missing_from_rebuild() report the master as dropped (CodeRabbit,
+    #368).
+    """
+    try:
+        return path.parent.resolve() / path.name
+    except (OSError, RuntimeError):
+        # A link loop above the file: keep the spelling rather than drop it.
+        return path
+
+
+def _root(path: Path) -> Path:
+    """The directory a configured root really is, link and all.
+
+    Roots are directories, so the final component must be followed too: a
+    symlinked REVIEW is the same folder as its target, and a file resolved
+    through its parent no longer sits under the link's spelling (CodeRabbit,
+    #368).
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
 def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) -> str:
     """Infer status from where the file actually sits.
 
@@ -216,23 +248,34 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
     Anything else under the library is live content, which by definition
     reached Finalize.
 
-    Since 2026-09-20 those queues live OUTSIDE Libraries/, so they are checked
-    against the configured review directories FIRST. Without that, a review
-    file falls through `relative_to(alac_library)` -> ValueError and would be
-    reported CATALOGUED -- a wrong answer in the dangerous direction.
+    Since 2026-09-20 those queues live OUTSIDE Libraries/, and since
+    2026-12-06 the surviving one sits under QUARANTINE, so they are checked
+    against the configured hold FIRST. Without that, a held file falls
+    through `relative_to(alac_library)` -> ValueError and would be reported
+    CATALOGUED -- a wrong answer in the dangerous direction.
+
+    Location is compared by resolved identity: a stored spelling may go
+    through a symlinked REVIEW, and a lexical compare then matches none of
+    the configured roots and calls a held file live (CodeRabbit, #368).
     """
+    location = _physical(path)
     if cfg is not None:
         for review_dir, status in (
-            (cfg.dupes_review_dir, "DUPE_REVIEW"),
+            (cfg.dupes_quarantine_dir, "DUPE_REVIEW"),
+            # A tree from before 2026-12-06 still on disk, until it empties.
+            (cfg.legacy_dupes_review_dir, "DUPE_REVIEW"),
+            # TRIBUTE_REVIEW is no longer written, but an old tree may still
+            # hold rows until it empties. Rebuild must agree with promote:
+            # TRIBUTE_REVIEW is a rebuilt status, so its files are scanned.
             (cfg.tribute_review_dir, "TRIBUTE_REVIEW"),
         ):
             try:
-                path.relative_to(review_dir)
+                location.relative_to(_root(review_dir))
                 return status
             except ValueError:
                 pass
     try:
-        parts = path.relative_to(alac_library).parts
+        parts = location.relative_to(_root(alac_library)).parts
     except ValueError:
         return "CATALOGUED"
     for part in parts:
@@ -305,23 +348,48 @@ def scan_and_rebuild(
         summary["errors"].append(f"library not found: {lib}")
         return summary
 
-    # The review queues moved outside Libraries/ on 2026-09-20. Walk them
-    # explicitly, or a rebuild-from-disk silently loses every file awaiting
-    # Grey's judgement -- 1,831 of them at the time of the move.
+    # The duplicate hold moved outside Libraries/ on 2026-09-20 and under
+    # QUARANTINE on 2026-12-06. Walk it explicitly, or a rebuild-from-disk
+    # silently loses every file awaiting the hold's expiry.
     scan_roots = [lib]
-    for review_dir in (cfg.dupes_review_dir, cfg.tribute_review_dir):
+    for review_dir in (
+        cfg.dupes_quarantine_dir,
+        cfg.legacy_dupes_review_dir,
+        cfg.tribute_review_dir,
+    ):
         try:
             review_dir.relative_to(lib)
         except ValueError:
             if review_dir.exists():
                 scan_roots.append(review_dir)
 
-    files = sorted(
-        p
-        for root in scan_roots
-        for p in root.rglob("*")
-        if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and "_history" not in p.parts
-    )
+    # A symlinked REVIEW gives one physical file two spellings:
+    # MUSAEUS_QUARANTINE resolves its hold, the legacy accessor keeps the
+    # link. Each spelling passes UNIQUE(file_path), so a plain set would
+    # insert two rows for one file. Key by resolved identity, and keep the
+    # spelling the live archive already stores: missing_from_rebuild()
+    # compares path strings, and promote() would otherwise refuse the row
+    # as dropped (CodeRabbit, #368).
+    stored_spelling: dict[Path, str] = {}
+    with contextlib.suppress(sqlite3.Error):
+        # A live row's spelling wins over a DELETED tombstone's. When a
+        # release re-arrives at the same physical entry under another
+        # parent-symlink spelling, the tombstone can have the lower id;
+        # keeping it would report the live row as missing on rebuild and
+        # drop what only that row carries (CodeRabbit, #368).
+        for stored, _status in conn.execute(
+            "SELECT file_path, status FROM archive ORDER BY (status = 'DELETED'), id"
+        ):
+            stored_spelling.setdefault(_physical(Path(stored)), stored)
+    found: dict[Path, Path] = {}
+    for root in scan_roots:
+        for p in root.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in AUDIO_EXTENSIONS or "_history" in p.parts:
+                continue
+            ident = _physical(p)
+            if ident not in found:
+                found[ident] = Path(stored_spelling[ident]) if ident in stored_spelling else p
+    files = sorted(found.values())
     if limit:
         files = files[:limit]
     summary["scanned"] = len(files)

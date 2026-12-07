@@ -222,9 +222,17 @@ def _name_from_file(path: Path) -> tuple[str | None, str | None]:
 
 
 def _get_hashed(conn) -> list[dict]:  # type: ignore[type-arg]
-    """Return archive rows ready for Scholar (HASHED status)."""
+    """Return archive rows ready for Scholar (HASHED status).
+
+    A `HASHED` row with no audio hash is a deferral: a later stage could not
+    check its identity and sent it back through intake, and Sentinel rehashes
+    it on the next run. Scholar must not read it first -- it would advance the
+    row to CATALOGUED with no identity, and Canonicalize and Finalize would
+    file a file nobody checked (CodeRabbit, #368).
+    """
     rows = conn.execute(
-        "SELECT file_path FROM archive WHERE status='HASHED' ORDER BY file_path"
+        "SELECT file_path FROM archive WHERE status='HASHED' "
+        "AND audio_hash IS NOT NULL AND trim(audio_hash) != '' ORDER BY file_path"
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -239,7 +247,10 @@ class ScholarStage(BaseStage):
     # ── Validate ──────────────────────────────────────────────────────────────
 
     def validate(self, ctx: RunContext) -> None:
-        count = ctx.conn.execute("SELECT COUNT(*) FROM archive WHERE status='HASHED'").fetchone()[0]
+        count = ctx.conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE status='HASHED' "
+            "AND audio_hash IS NOT NULL AND trim(audio_hash) != ''"
+        ).fetchone()[0]
         if count == 0:
             logger.info("[scholar] no HASHED files — stage will be a no-op")
 

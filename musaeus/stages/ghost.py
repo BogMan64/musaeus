@@ -27,6 +27,11 @@ from .base import BaseStage
 
 logger = logging.getLogger(__name__)
 
+#: Statuses that already say the file was removed on purpose. Ghost must not
+#: rewrite a deletion tombstone: doctor reads DELETED rows as knock-off
+#: removals, and the tombstone is the only DB record of the deleted file.
+_INTENTIONALLY_GONE = frozenset({"DELETED"})
+
 _COMMIT_EVERY = 200
 
 
@@ -55,6 +60,8 @@ class GhostStage(BaseStage):
         ghosts: list[str] = []
         for row in rows:
             result.files_processed += 1
+            if row["status"] in _INTENTIONALLY_GONE:
+                continue
             if not Path(row["file_path"]).exists():
                 ghosts.append(row["file_path"])
 
@@ -126,6 +133,10 @@ class GhostStage(BaseStage):
                 continue
 
             # File is missing
+            if row["status"] in _INTENTIONALLY_GONE:
+                # A deletion already recorded; do not turn it into a ghost.
+                result.files_skipped += 1
+                continue
             if row["status"] == "GHOST":
                 already_ghost += 1
                 result.files_skipped += 1

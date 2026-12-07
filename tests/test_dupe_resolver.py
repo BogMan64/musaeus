@@ -198,7 +198,7 @@ class TestDupeResolverSameBatchGroup:
         assert not low.exists()  # loser moved out
 
         target = (
-            ctx.config.dupes_review_dir
+            ctx.config.dupes_quarantine_dir
             / _TEST_BATCH_DATE
             / "Artist"
             / "Album"
@@ -325,7 +325,7 @@ class TestDupeResolverSameBatchGroup:
 
         DupeResolverStage().execute(ctx)
 
-        review_dir = ctx.config.dupes_review_dir / _TEST_BATCH_DATE
+        review_dir = ctx.config.dupes_quarantine_dir / _TEST_BATCH_DATE
         manifests = list(review_dir.glob("moved_manifest_*.csv"))
         scripts = list(review_dir.glob("restore_*.sh"))
         python_scripts = list(review_dir.glob("restore_*.py"))
@@ -350,7 +350,7 @@ class TestDupeResolverSameBatchGroup:
         DupeResolverStage().execute(ctx)
         assert not low.exists()
 
-        review_dir = ctx.config.dupes_review_dir / _TEST_BATCH_DATE
+        review_dir = ctx.config.dupes_quarantine_dir / _TEST_BATCH_DATE
         restore_script = next(review_dir.glob("restore_*.sh"))
         python_restore_script = restore_script.with_suffix(".py")
         moved_path = next(review_dir.rglob("*.m4a"))
@@ -453,7 +453,7 @@ class TestDupeResolverArchiveRowFollowsFile:
         DupeResolverStage().execute(ctx)
 
         target = (
-            ctx.config.dupes_review_dir
+            ctx.config.dupes_quarantine_dir
             / _TEST_BATCH_DATE
             / "Artist"
             / "Album"
@@ -533,7 +533,7 @@ class TestDupeResolverCrossBatchGroup:
         assert result.files_changed == 1
         assert not incoming.exists()
         target = (
-            ctx.config.dupes_review_dir
+            ctx.config.dupes_quarantine_dir
             / _TEST_BATCH_DATE
             / "New Artist"
             / "New Album"
@@ -691,7 +691,7 @@ class TestDupeResolverManifestEnrichment:
         DupeResolverStage().execute(ctx)
 
         manifest = next(
-            (ctx.config.dupes_review_dir / _TEST_BATCH_DATE).glob("moved_manifest_*.csv")
+            (ctx.config.dupes_quarantine_dir / _TEST_BATCH_DATE).glob("moved_manifest_*.csv")
         )
         content = manifest.read_text(encoding="utf-8")
         header = content.splitlines()[0]
@@ -936,7 +936,7 @@ class TestDupeResolverLiveExactHashCluster:
                 "audio_hash": "already_handled_hash",
             },
         )
-        already_moved = ctx.config.dupes_review_dir / "2026-01-14" / "old.m4a"
+        already_moved = ctx.config.dupes_quarantine_dir / "2026-01-14" / "old.m4a"
         upsert_archive(
             ctx.conn,
             {
@@ -976,7 +976,7 @@ class TestDupeResolverDryRun:
         assert low.exists()  # nothing actually moved
         assert high.exists()
 
-        review_dir = ctx_dry.config.dupes_review_dir / _TEST_BATCH_DATE
+        review_dir = ctx_dry.config.dupes_quarantine_dir / _TEST_BATCH_DATE
         assert not review_dir.exists() or not list(review_dir.glob("*.csv"))
 
         status = ctx_dry.conn.execute(
@@ -1476,7 +1476,7 @@ class TestArrivalTwinOfARejectedCopy:
             ctx.conn.execute(
                 "UPDATE archive SET finalized_at = '2026-10-01' WHERE file_path = ?", (str(keeper),)
             )
-        rejected = ctx.config.dupes_review_dir / "2026-10-21" / "lucy.m4a"
+        rejected = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
         rejected.parent.mkdir(parents=True, exist_ok=True)
         _tone(rejected, "h51")
         from musaeus.db import upsert_archive
@@ -1655,7 +1655,7 @@ class TestArrivalTwinOfARejectedCopy:
         """Codex review of #234, round 13 (reproduced): a review row whose file is gone
         still sent the arrival to review."""
         arrival, _ = self._scene(ctx, keeper_is_arrival=False)
-        (ctx.config.dupes_review_dir / "2026-10-21" / "lucy.m4a").unlink()
+        (ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a").unlink()
         DupeResolverStage().execute(ctx)
         assert arrival.exists() and self._status(ctx, arrival)[0] == "CATALOGUED"
 
@@ -1730,7 +1730,7 @@ class TestArrivalTwinOfARejectedCopy:
         Oct 21 sheet then sent that very copy to review. The old keep made the twin
         rule step aside, and 7 rejected songs were kept again."""
         arrival, keeper = self._scene(ctx, keeper_is_arrival=False)
-        twin = ctx.config.dupes_review_dir / "2026-10-21" / "lucy.m4a"
+        twin = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             f"audio_hash, staged_at) VALUES ('oct2', ?, 'EXACT', 1.0, 'r', 'keep', '{_h('h51')}', '2026-10-02 14:30:57')",
@@ -1766,7 +1766,7 @@ class TestArrivalTwinOfARejectedCopy:
         """Codex review of #236 (reproduced): a later move of ANOTHER recording into the
         twin's review path made a newer keep look older than the rejection."""
         arrival, _ = self._scene(ctx, keeper_is_arrival=False)
-        twin = ctx.config.dupes_review_dir / "2026-10-21" / "lucy.m4a"
+        twin = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
         ctx.conn.execute(
             "UPDATE duplicates SET staged_at = '2026-10-21 22:35:31' WHERE group_id = 'decided'"
         )
@@ -1794,7 +1794,7 @@ class TestArrivalTwinOfARejectedCopy:
         upsert_archive(ctx.conn, {"file_path": gone, "status": "CATALOGUED", "artist": "A", "album": "B",
                                   "title": "Song", "codec": "flac", "bitrate": 900_000,
                                   "size_bytes": 900, "audio_hash": _h("hx")})  # fmt: skip
-        aside = ctx.config.dupes_review_dir / "2026-10-21" / "song.m4a"
+        aside = ctx.config.dupes_quarantine_dir / "2026-10-21" / "song.m4a"
         aside.parent.mkdir(parents=True, exist_ok=True)
         aside.write_bytes(b"X" * 100)
         upsert_archive(ctx.conn, {"file_path": str(aside), "status": "DUPE_REVIEW", "artist": "A",
@@ -1868,7 +1868,7 @@ class TestArrivalTwinOfARejectedCopy:
         """Codex review of #236, round 3 (reproduced): a decision grouped on Oct 2 moved
         the copy on Oct 21; a keep from Oct 10 looked newer than the "rejection"."""
         arrival, keeper = self._scene(ctx, keeper_is_arrival=False)
-        twin = ctx.config.dupes_review_dir / "2026-10-21" / "lucy.m4a"
+        twin = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
         was = str(ctx.inbox / "was" / "lucy.m4a")
         ctx.conn.execute(
             "UPDATE duplicates SET staged_at = '2026-10-02 10:00:00' WHERE group_id = 'decided'"
@@ -1916,7 +1916,7 @@ class TestThePersonsChoiceStands:
             "codec = 'alac', duration = 280.3 WHERE file_path = ?",
             (str(kept),),
         )
-        rejected = ctx.config.dupes_review_dir / "2026-10-21" / "tide-edit.m4a"
+        rejected = ctx.config.dupes_quarantine_dir / "2026-10-21" / "tide-edit.m4a"
         rejected.parent.mkdir(parents=True, exist_ok=True)
         _tone(rejected, "hr")
         from musaeus.db import upsert_archive
@@ -2063,7 +2063,7 @@ class TestThePersonsChoiceStands:
         ctx.conn.execute(_SAME_TITLE_DECISION)  # the person chose between two "Remastered 2001"
         ctx.conn.execute("UPDATE archive SET title = 'The Tide Is High (Remastered 2001)' "
                          f"WHERE status = 'DUPE_REVIEW' AND audio_hash = '{_h('hr')}'")  # fmt: skip
-        other = ctx.config.dupes_review_dir / "2026-10-01" / "other-edit.m4a"
+        other = ctx.config.dupes_quarantine_dir / "2026-10-01" / "other-edit.m4a"
         other.parent.mkdir(parents=True, exist_ok=True)
         other.write_bytes(b"X" * 300)
         upsert_archive(ctx.conn, {"file_path": str(other), "status": "DUPE_REVIEW", "artist": "Blondie",
