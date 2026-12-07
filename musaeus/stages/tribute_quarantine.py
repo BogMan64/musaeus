@@ -40,6 +40,7 @@ Design notes kept from the original:
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import logging
 import re
@@ -550,6 +551,16 @@ class TributeQuarantineStage(BaseStage):
         self, ctx: RunContext, row: dict, reason: str, exclude_paths: set[str]
     ) -> list[tuple[str, str]]:
         """The originals this knock-off names, as (artist, title) pairs."""
+        if reason == "medley":
+            # Sleep/meditation noise is often titled "Rain / Brown Noise" and
+            # matches the medley rule before its album does. Its parts are
+            # sounds, not songs; asking TuneMyMusic for "Rain" by a noise
+            # artist is noise, so the delete stands and nothing is wanted
+            # (CodeRabbit, #368). An empty title keeps the medley rule out of
+            # this second look.
+            noise, _ = is_junk(row.get("artist") or "", "", row.get("album") or "")
+            if noise:
+                return []
         return wanted_pairs(
             ctx.conn,
             [
@@ -736,6 +747,41 @@ class TributeQuarantineStage(BaseStage):
                 )
         return path
 
+    def _reconcile_after_unlink(
+        self, ctx: RunContext, row: dict, reason: str, log_path: Path, exc: Exception
+    ) -> None:
+        """Record a deletion whose commit failed, in a transaction of its own.
+
+        The file is already gone and its denial is durable. The row update
+        rolled back with the failed commit, so without this the row would
+        read CATALOGUED with no file. GhostStage would eventually find it,
+        but the event log and the DELETED tombstone belong to this run
+        (CodeRabbit, #368).
+        """
+        try:
+            ctx.log_event(
+                "FILE_DELETED",
+                file_path=str(row["file_path"]),
+                old_value="CATALOGUED",
+                new_value="DELETED",
+                stage=self.NAME,
+                note=(
+                    f"{reason}; junk deleted, list {log_path.name}; the first commit failed: {exc}"
+                ),
+            )
+            ctx.conn.execute("UPDATE archive SET status = 'DELETED' WHERE id = ?", (row["id"],))
+            ctx.conn.commit()
+        except sqlite3.Error as second:
+            # GhostStage finds a row whose file is gone; nothing more can be
+            # done from here.
+            with contextlib.suppress(sqlite3.Error):
+                ctx.conn.rollback()
+            logger.warning(
+                "[tribute-quarantine] could not record the deletion of %s: %s",
+                row["file_path"],
+                second,
+            )
+
     def _delete_list_for_run(self, ctx: RunContext) -> list[Path]:
         """The delete list this run wrote -- named for this run, not the clock.
 
@@ -921,7 +967,7 @@ class TributeQuarantineStage(BaseStage):
                 self._defer(ctx, row, f"could not open the deny list: {exc}")
             raise
         try:
-            for row, reason in to_delete:
+            for index, (row, reason) in enumerate(to_delete):
                 source = Path(row["file_path"])
                 if not source.exists():
                     # Vanished between the checks and the unlink.
@@ -957,6 +1003,22 @@ class TributeQuarantineStage(BaseStage):
                         result.notes.append(f"kept: {source.name} -- {problem}")
                         self._defer(ctx, row, problem)
                         continue
+                    # The file checks take a while (hashing another row's
+                    # file), and the documented `cp` intake does not take
+                    # masters_lock. Ask BEFORE anything is written: a
+                    # transient stat failure or a replaced file must not
+                    # leave a denial for audio this stage goes on to keep
+                    # (CodeRabbit, #368).
+                    if before is None or _stat_key(source) != before:
+                        why = (
+                            "the file changed while its identity was being "
+                            "checked, so the recording verified is not the "
+                            "one now at that path"
+                        )
+                        result.files_skipped += 1
+                        result.notes.append(f"kept: {source.name} -- {why}")
+                        self._defer(ctx, row, why, clear_hash=True)
+                        continue
                     ctx.log_event(
                         "FILE_DELETED",
                         file_path=str(source),
@@ -974,6 +1036,7 @@ class TributeQuarantineStage(BaseStage):
                             row["audio_hash"],
                             f"junk deleted ({reason})",
                             str(source),
+                            replace_advisory=True,
                         )
                         # Durable before the file can go: a crash after the
                         # unlink must not lose the refusal while the row
@@ -984,25 +1047,6 @@ class TributeQuarantineStage(BaseStage):
                     # HoldExpiryStage moves: a crash before the commit leaves
                     # a row whose file is gone, which Ghost finds. The other
                     # order can lose a file with nothing recorded as gone.
-                    #
-                    # The checks above can take a while (hashing another
-                    # row's file, committing the denial), and the documented
-                    # `cp` intake does not take masters_lock. Only unlink the
-                    # file those checks were run against; if the path now
-                    # holds another recording, keep it and defer (CodeRabbit,
-                    # #368).
-                    if before is None or _stat_key(source) != before:
-                        ledger.rollback()
-                        ctx.conn.rollback()
-                        why = (
-                            "the file changed while its identity was being "
-                            "checked, so the recording verified is not the "
-                            "one now at that path"
-                        )
-                        result.files_skipped += 1
-                        result.notes.append(f"kept: {source.name} -- {why}")
-                        self._defer(ctx, row, why, clear_hash=True)
-                        continue
                     source.unlink()
                 except (OSError, sqlite3.Error) as exc:
                     ledger.rollback()
@@ -1016,8 +1060,32 @@ class TributeQuarantineStage(BaseStage):
                     result.files_errored += 1
                     result.errors.append(f"{source.name}: {exc}")
                     continue
-                ledger.commit()
-                ctx.conn.commit()
+                try:
+                    ledger.commit()
+                    ctx.conn.commit()
+                except sqlite3.Error as exc:
+                    # The file is gone but its row update did not land. The
+                    # denial is durable. Record the deletion in a transaction
+                    # of its own and send every match the loop has not
+                    # reached back through intake: leaving them CATALOGUED
+                    # lets Canonicalize and Finalize file junk this stage
+                    # never sees again (CodeRabbit, #368).
+                    with contextlib.suppress(sqlite3.Error):
+                        ledger.rollback()
+                    with contextlib.suppress(sqlite3.Error):
+                        ctx.conn.rollback()
+                    result.files_changed += 1
+                    self._reconcile_after_unlink(ctx, row, reason, log_path, exc)
+                    for later_row, _later_reason in to_delete[index + 1 :]:
+                        with contextlib.suppress(sqlite3.Error):
+                            self._defer(
+                                ctx,
+                                later_row,
+                                f"an earlier delete could not be recorded: {exc}",
+                            )
+                    result.files_errored += 1
+                    result.errors.append(f"{source.name}: {exc}")
+                    break
                 result.files_changed += 1
                 logger.info("[tribute-quarantine] deleted %s (%s)", source, reason)
         finally:

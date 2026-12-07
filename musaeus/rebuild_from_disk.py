@@ -210,11 +210,33 @@ def _read_all_tags(path: Path, known_duration: float | str | None = None) -> dic
 
 
 def _physical(path: Path) -> Path:
-    """The resolved path, or the spelling given when it cannot be resolved."""
+    """The path with its parent directories resolved, keeping the entry name.
+
+    A symlinked REVIEW gives one file two spellings, so the directory chain
+    must be resolved. The LAST component is deliberately not followed: a
+    symlink filed as a duplicate is its own directory entry with its own
+    archive row, and collapsing it into its target would drop that row and
+    make missing_from_rebuild() report the master as dropped (CodeRabbit,
+    #368).
+    """
+    try:
+        return path.parent.resolve() / path.name
+    except (OSError, RuntimeError):
+        # A link loop above the file: keep the spelling rather than drop it.
+        return path
+
+
+def _root(path: Path) -> Path:
+    """The directory a configured root really is, link and all.
+
+    Roots are directories, so the final component must be followed too: a
+    symlinked REVIEW is the same folder as its target, and a file resolved
+    through its parent no longer sits under the link's spelling (CodeRabbit,
+    #368).
+    """
     try:
         return path.resolve()
     except (OSError, RuntimeError):
-        # A symlink loop: keep the spelling rather than drop the file.
         return path
 
 
@@ -248,12 +270,12 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
             (cfg.tribute_review_dir, "TRIBUTE_REVIEW"),
         ):
             try:
-                location.relative_to(_physical(review_dir))
+                location.relative_to(_root(review_dir))
                 return status
             except ValueError:
                 pass
     try:
-        parts = location.relative_to(_physical(alac_library)).parts
+        parts = location.relative_to(_root(alac_library)).parts
     except ValueError:
         return "CATALOGUED"
     for part in parts:

@@ -47,11 +47,12 @@ import sqlite3
 from pathlib import Path
 
 from ..context import RunContext, StageResult
-from ..db import ensure_deny_list, lookup_denied_hash, open_hash_index
+from ..db import ADVISORY_REASONS, ensure_deny_list, lookup_denied_hash, open_hash_index
 from .base import BaseStage
 from .organize import unique_path
 
 logger = logging.getLogger(__name__)
+
 
 # Reasons that are NOT evidence of an owner decision, and so must never
 # quarantine on their own.
@@ -70,12 +71,11 @@ logger = logging.getLogger(__name__)
 # intent. Those 67 asserted an intent the data could not support and
 # silently refused genuine records. Re-labelled on Grey's instruction
 # 2026-08-31; kept on the list, because the observation is still true and
-# worth surfacing, but downgraded to advisory.
-_ADVISORY_REASONS = ("absent from the library at the 2026-08-24 backfill; cause unrecorded",)
-
-
+# worth surfacing, but downgraded to advisory. The tuple itself lives in
+# `db` beside `deny_hash`, so a real deletion can promote an advisory entry
+# to a binding one (CodeRabbit, #368).
 def _is_advisory(reason: str | None) -> bool:
-    return (reason or "").strip() in _ADVISORY_REASONS
+    return (reason or "").strip() in ADVISORY_REASONS
 
 
 _COMMIT_EVERY = 25

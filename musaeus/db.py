@@ -856,10 +856,44 @@ SET_ASIDE_STATUSES: tuple[str, ...] = (
 )
 
 
+#: Deny-list reasons that record an OBSERVATION, not an owner decision. The
+#: 2026-08-24 bulk backfill wrote 82 entries from "ledger rows with no live
+#: file" in one second; 67 were not removals at all. They stay listed because
+#: the observation is true, but DenyListStage reports them and lets the audio
+#: through. A real removal must replace such an entry with a binding reason,
+#: or the audio it just deleted would be let back in (CodeRabbit, #368).
+ADVISORY_REASONS: tuple[str, ...] = (
+    "absent from the library at the 2026-08-24 backfill; cause unrecorded",
+)
+
+
 def deny_hash(
-    conn: sqlite3.Connection, audio_hash: str, reason: str, source_path: str | None = None
+    conn: sqlite3.Connection,
+    audio_hash: str,
+    reason: str,
+    source_path: str | None = None,
+    *,
+    replace_advisory: bool = False,
 ) -> None:
-    """Record that this audio must not be re-ingested."""
+    """Record that this audio must not be re-ingested.
+
+    `INSERT OR IGNORE` leaves an existing entry alone, which is what callers
+    that only add a note want. `replace_advisory=True` is for a real
+    deletion: an advisory entry for the same audio is promoted to the binding
+    reason, because the junk stage has now seen the last copy go and the
+    audio must not pass DenyList. Any existing binding entry keeps its own,
+    earlier reason.
+    """
+    if replace_advisory:
+        marks = ",".join("?" * len(ADVISORY_REASONS))
+        conn.execute(
+            "INSERT INTO denied_hashes (audio_hash, reason, source_path) VALUES (?,?,?) "
+            "ON CONFLICT(audio_hash) DO UPDATE SET "
+            "reason = excluded.reason, source_path = excluded.source_path "
+            f"WHERE denied_hashes.reason IN ({marks})",
+            (audio_hash, reason, source_path, *ADVISORY_REASONS),
+        )
+        return
     conn.execute(
         "INSERT OR IGNORE INTO denied_hashes (audio_hash, reason, source_path) VALUES (?,?,?)",
         (audio_hash, reason, source_path),

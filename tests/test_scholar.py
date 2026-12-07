@@ -281,3 +281,22 @@ class TestGetHashed:
         paths = [r["file_path"] for r in results]
         assert str(tmp_path / "a.flac") in paths
         assert str(tmp_path / "b.flac") not in paths
+
+    def test_a_deferred_row_with_no_hash_is_not_read(self, ctx, tmp_path):
+        """A deferral waits for Sentinel, not for Scholar.
+
+        TributeQuarantine and HoldExpiry send a row whose identity could not
+        be checked back as HASHED with a NULL hash. Scholar taking it would
+        advance the row to CATALOGUED with no identity, and Canonicalize and
+        Finalize would file a file nobody checked (CodeRabbit, #368).
+        """
+        upsert_archive(
+            ctx.conn,
+            {"file_path": str(tmp_path / "deferred.flac"), "status": "HASHED"},
+        )
+        ctx.conn.commit()
+
+        assert _get_hashed(ctx.conn) == []
+
+        dry = ScholarStage().dry_run(ctx)
+        assert dry.files_changed == 0

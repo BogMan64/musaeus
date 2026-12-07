@@ -868,6 +868,7 @@ class TestReviewFoldersWithNoRow:
         f = _finding(diagnose(vault), "review folders with no row")
         assert f.level == "warn" and f.count == 1
 
+    @pytest.mark.needs_symlinks
     def test_a_symlinked_hold_does_not_strand_a_tracked_file(self, vault, tmp_path):
         """REVIEW may be a symlink while MUSAEUS_QUARANTINE resolves.
 

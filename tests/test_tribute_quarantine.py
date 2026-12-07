@@ -1190,3 +1190,153 @@ def test_a_hard_link_is_still_a_surviving_copy(tmp_path, monkeypatch):
     monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "h")
 
     assert another_row_holds_it(conn, row) is True
+
+
+def test_a_sleep_noise_medley_is_deleted_without_a_wanted_line(ctx, cfg) -> None:
+    """`Rain / Brown Noise` splits like a medley but names sounds, not songs.
+
+    The delete stands; asking TuneMyMusic for "Rain" by a noise artist is
+    noise itself (CodeRabbit, #368).
+    """
+    noise = _make_row(
+        ctx,
+        "Night Sound Lab/rain.m4a",
+        artist="Night Sound Lab",
+        title="Rain / Brown Noise",
+        album="Deep Sleep",
+    )
+
+    TributeQuarantineStage().run(ctx)
+
+    assert not noise.exists()
+    assert (
+        not cfg.tunemymusic_csv_path.exists()
+        or "Rain" not in cfg.tunemymusic_csv_path.read_text(encoding="utf-8")
+    )
+
+
+def test_deleting_the_last_copy_promotes_an_advisory_denial(ctx, cfg) -> None:
+    """An advisory entry records an observation, not an owner decision.
+
+    `deny_hash` used to leave it alone, so DenyList read the advisory reason
+    and let the audio this run just deleted straight back in (CodeRabbit,
+    #368).
+    """
+    from musaeus.db import (
+        deny_hash,
+        ensure_deny_list,
+        lookup_denied_hash,
+        open_hash_index,
+    )
+
+    advisory = "absent from the library at the 2026-08-24 backfill; cause unrecorded"
+    path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+    index = open_hash_index(cfg.hash_index_path)
+    ensure_deny_list(index)
+    deny_hash(index, f"hash-of-{path}", advisory, str(path))
+    index.commit()
+    index.close()
+
+    TributeQuarantineStage().run(ctx)
+
+    assert not path.exists()
+    index = open_hash_index(cfg.hash_index_path)
+    try:
+        entry = lookup_denied_hash(index, f"hash-of-{path}")
+    finally:
+        index.close()
+    assert entry is not None, "the deleted audio was not denied at all"
+    assert entry["reason"] != advisory, "the denial stayed advisory"
+
+
+def test_a_stat_failure_before_the_unlink_leaves_no_denial(ctx, cfg, monkeypatch) -> None:
+    """A transient stat failure must not deny audio the stage keeps.
+
+    The denial used to be committed before the final stat check, and
+    `ledger.rollback()` cannot undo a commit (CodeRabbit, #368).
+    """
+    from musaeus.db import lookup_denied_hash, open_hash_index
+    from musaeus.stages import tribute_quarantine
+
+    path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+    real = tribute_quarantine._stat_key
+    calls = {"n": 0}
+
+    def flaky(p):
+        calls["n"] += 1
+        return None if calls["n"] >= 2 else real(p)
+
+    monkeypatch.setattr(tribute_quarantine, "_stat_key", flaky)
+
+    TributeQuarantineStage().run(ctx)
+
+    assert path.exists(), "the file was unlinked on a failed identity check"
+    status = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()["status"]
+    assert status == "HASHED"
+    index = open_hash_index(cfg.hash_index_path)
+    try:
+        assert lookup_denied_hash(index, f"hash-of-{path}") is None
+    finally:
+        index.close()
+
+
+def test_a_failed_commit_after_the_unlink_defers_the_rest_of_the_batch(
+    ctx, cfg, monkeypatch
+) -> None:
+    """The file went but its row update did not commit.
+
+    The loop used to exit and leave the untouched matches CATALOGUED, so
+    Canonicalize and Finalize could file them and no later tribute scan would
+    see them again (CodeRabbit, #368).
+    """
+    import sqlite3
+
+    from musaeus.db import open_hash_index as real_open_hash_index
+    from musaeus.stages import _guards
+
+    # One shared recording, so a surviving copy exists and the denial step is
+    # skipped: the first ledger commit after the unlink is the one that fails.
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "same")
+    _make_row(ctx, "Real/yesterday.m4a", "The Beatles", title="Yesterday", audio_hash="same")
+    one = _make_row(
+        ctx, "Karaoke Channel/Unsorted/one.m4a", "Karaoke Channel, The", audio_hash="same"
+    )
+    two = _make_row(
+        ctx, "Karaoke Channel/Unsorted/two.m4a", "Karaoke Channel, The", audio_hash="same"
+    )
+
+    class FlakyLedger:
+        def __init__(self, inner):
+            self._inner = inner
+            self._commits = 0
+
+        def commit(self):
+            self._commits += 1
+            if self._commits == 2:
+                raise sqlite3.OperationalError("database is locked")
+            self._inner.commit()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(
+        "musaeus.stages.tribute_quarantine.open_hash_index",
+        lambda path: FlakyLedger(real_open_hash_index(path)),
+    )
+
+    result = TributeQuarantineStage().run(ctx)
+
+    assert not one.exists(), "the unlinked file is gone"
+    assert two.exists(), "an untouched match must stay on disk"
+    rows = {
+        r["file_path"]: r["status"]
+        for r in ctx.conn.execute(
+            "SELECT file_path, status FROM archive WHERE file_path IN (?, ?)",
+            (str(one), str(two)),
+        )
+    }
+    assert rows[str(one)] == "DELETED", "the deletion was not reconciled"
+    assert rows[str(two)] == "HASHED", "the untouched match was left CATALOGUED"
+    assert result.files_errored == 1

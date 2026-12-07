@@ -40,7 +40,14 @@ DIFFERENT_RECORDING = "the file at that path is now a different recording"
 
 
 def _physical(path: Path) -> Path:
-    """The resolved path, or the spelling given when it cannot be resolved."""
+    """The physical file a path points at, link and all.
+
+    For deciding whether two spellings name the same bytes. Note the caller
+    needs to know which of them is the directory entry being removed: a
+    symlink to a file that is unlinked dangles, so it is not a surviving
+    copy, while a symlink that is itself the entry being unlinked leaves its
+    target in place (CodeRabbit, #368).
+    """
     try:
         return path.resolve()
     except (OSError, RuntimeError):
@@ -67,7 +74,14 @@ def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
     if not held:
         return False
     uncertain = False
-    source = _physical(Path(row["file_path"]))
+    source_entry = Path(row["file_path"])
+    source = _physical(source_entry)
+    # Only a symlink whose target IS the entry about to be unlinked dangles.
+    # When the entry is itself a symlink (a held duplicate that points at its
+    # catalogued master), the unlink removes the link and leaves the target,
+    # so a reader of the same target is a survivor and must not be skipped
+    # (CodeRabbit, #368).
+    entry_is_link = source_entry.is_symlink()
     for other in conn.execute(
         "SELECT file_path FROM archive WHERE audio_hash = ? AND id != ?",
         (held, row["id"]),
@@ -79,7 +93,7 @@ def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
         # the source goes, the link dangles and the same audio can arrive
         # again. Hard links keep their own path, so they still count
         # (CodeRabbit, #368).
-        if _physical(path) == source:
+        if not entry_is_link and path.is_symlink() and _physical(path) == source:
             continue
         try:
             if audio_hash(path, strict=True) == held:

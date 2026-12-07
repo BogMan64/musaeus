@@ -135,12 +135,23 @@ removes them in reviewed batches. Full detail in the sections below.
   the catalogue already stores, and a held file is classified by where it
   physically sits, so one reached through another link is not called live.
   A symlink to the file being deleted is not a surviving copy -- its
-  target goes with the unlink -- while a hard link still is, and
-  verification requires a `DELETED` row, not merely the absence of
-  `CATALOGUED`. A database error during the preflight checks, or a
-  wanted list that is not valid UTF-8, unlinks nothing and defers every
-  match to `HASHED`; the list itself is left byte-for-byte as Grey wrote
-  it. A partial aside that cannot
+  target goes with the unlink -- while a hard link still is, and a link
+  that is itself the held duplicate leaves its master in place, so expiry
+  does not deny the master's audio. Verification requires a `DELETED` row,
+  not merely the absence of `CATALOGUED`. A database error during the
+  preflight checks, or a wanted list that is not valid UTF-8, unlinks
+  nothing and defers every match to `HASHED`; the list itself is left
+  byte-for-byte as Grey wrote it. A stat failure or a replaced file is
+  asked before the denial is written, not after, so a kept file leaves no
+  denial behind. A commit that fails after an unlink records the deletion
+  in a transaction of its own and defers the rest of the batch, so the
+  pipeline cannot file matches the stage never reached. Scholar reads only
+  `HASHED` rows that carry a hash, leaving a deferred row for Sentinel, and
+  the rebuild keys by resolved parent directories while keeping the final
+  entry, so a filed symlink stays a row of its own. A sleep-noise medley
+  is deleted without asking TuneMyMusic for its sounds. A real deletion
+  promotes an advisory deny-list entry to a binding one, so the audio it
+  removed cannot return. A partial aside that cannot
   be removed is best effort: it is logged and never blocks the verified
   backup replacing the damaged master. A cross-filesystem duplicate
   move that fails after copying removes its unfinished copy, so QUARANTINE

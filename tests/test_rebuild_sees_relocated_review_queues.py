@@ -192,3 +192,50 @@ def test_a_stored_spelling_through_a_symlink_is_still_held(tmp_path):
     stored.write_bytes(b"FAKE AUDIO")
 
     assert _status_for(stored, cfg.alac_library, cfg) == "DUPE_REVIEW"
+
+
+@pytest.mark.needs_symlinks
+def test_a_held_symlink_entry_is_not_its_master(tmp_path):
+    """An absolute symlink filed as a held duplicate is its own entry.
+
+    Both rows exist. Collapsing the link into its target keeps one row,
+    missing_from_rebuild() reports the other as missing, and promote()
+    refuses the rebuild (CodeRabbit, #368).
+    """
+    from musaeus.db import open_db, upsert_archive
+    from musaeus.rebuild_from_disk import missing_from_rebuild, scan_and_rebuild
+
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=tmp_path / "QUARANTINE",
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=tmp_path / "Libraries" / "ALAC_Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    cfg.alac_library.mkdir(parents=True)
+    cfg.alac_archive.mkdir(parents=True)
+    master = cfg.alac_archive / "Rock" / "Artist" / "Album" / "t.m4a"
+    master.parent.mkdir(parents=True)
+    master.write_bytes(b"FAKE AUDIO")
+    held = cfg.dupes_quarantine_dir / "2026-12-06" / "Artist" / "t.m4a"
+    held.parent.mkdir(parents=True)
+    held.symlink_to(master)
+
+    conn = open_db(cfg.db_path)
+    try:
+        upsert_archive(conn, {"file_path": str(master), "status": "CATALOGUED", "audio_hash": "h"})
+        upsert_archive(conn, {"file_path": str(held), "status": "DUPE_REVIEW", "audio_hash": "h"})
+        conn.commit()
+
+        summary = scan_and_rebuild(conn, cfg, compute_hashes=False)
+        rebuilt = [r[0] for r in conn.execute("SELECT file_path FROM archive_rebuilt")]
+        missing = missing_from_rebuild(conn)
+    finally:
+        conn.close()
+
+    assert summary["scanned"] == 2, "the held link and its master are two entries"
+    assert sorted(rebuilt) == sorted([str(master), str(held)])
+    assert missing == [], "a row was reported as dropped"

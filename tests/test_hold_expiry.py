@@ -642,3 +642,31 @@ def test_a_check_that_did_not_finish_is_not_a_decode_verdict(
     assert song.exists() and _row(ctx, song), f"deleted on {why}"
     assert result.files_skipped == 1 and result.files_changed == 0
     assert any("did not finish" in n for n in result.notes), result.notes
+
+
+@pytest.mark.needs_symlinks
+def test_a_held_symlink_does_not_deny_its_master(ctx, past_the_hold):
+    """A held duplicate may BE a symlink to its catalogued master.
+
+    Expiry unlinks the link only, so the master is a surviving copy. Denying
+    the audio would refuse the master on its next rebuild (CodeRabbit, #368).
+    """
+    shared = _tone_name_hash("shared")
+    master = ctx.config.alac_library / "master.flac"
+    _write_tone(master, "shared")
+    held = ctx.config.dupes_quarantine_dir / "2026-11-05" / "Some Artist" / "link.flac"
+    held.parent.mkdir(parents=True, exist_ok=True)
+    held.symlink_to(master)
+    upsert_archive(
+        ctx.conn, {"file_path": str(held), "status": "DUPE_REVIEW", "audio_hash": shared}
+    )
+    upsert_archive(
+        ctx.conn, {"file_path": str(master), "status": "CATALOGUED", "audio_hash": shared}
+    )
+    ctx.conn.commit()
+
+    HoldExpiryStage().run(ctx)
+
+    assert not held.exists(), "the held link should have expired"
+    assert master.exists()
+    assert not _denied(ctx, "shared")
