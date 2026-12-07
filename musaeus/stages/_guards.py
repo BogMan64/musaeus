@@ -51,6 +51,18 @@ def _optional(row, key: str):
         return None
 
 
+def identity_is_fallback(row) -> bool:
+    """True when the stored identity is Sentinel's whole-file timeout fallback.
+
+    `audio_hash == full_hash` means the decode timed out and the hash
+    describes the container, not the PCM. A survivor question cannot be
+    answered from it, and a retry needs a fresh PCM hash (CodeRabbit, #368).
+    """
+    stored = _optional(row, "audio_hash")
+    full = _optional(row, "full_hash")
+    return bool(stored and full and stored == full)
+
+
 def _physical(path: Path) -> Path:
     """The directory entry, with its parent chain resolved and its name kept.
 
@@ -104,8 +116,7 @@ def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
     held = row["audio_hash"]
     if not held:
         return False
-    full = _optional(row, "full_hash")
-    if full and held == full:
+    if identity_is_fallback(row):
         # The held row's own identity is a container hash; a strict decode of
         # any survivor can never equal it, so nothing here can prove a copy
         # exists. Keep the file rather than deny on an unprovable question.
@@ -168,9 +179,8 @@ def identity_problem(row) -> str:
     path = Path(row["file_path"])
     if not path.is_file():
         return "the file is not there"
-    stored = _optional(row, "audio_hash")
-    full = _optional(row, "full_hash")
-    if stored and full and stored == full:
+    if identity_is_fallback(row):
+        stored = row["audio_hash"]
         try:
             return "" if file_hash(path) == stored else DIFFERENT_RECORDING
         except OSError:

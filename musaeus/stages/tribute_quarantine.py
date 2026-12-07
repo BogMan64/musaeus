@@ -55,7 +55,12 @@ from ..brackets import strip_bracketed
 from ..context import RunContext, StageResult, elision
 from ..db import deny_hash, ensure_deny_list, open_hash_index
 from ..wanted_list import strip_label_suffix, wanted_pairs
-from ._guards import DIFFERENT_RECORDING, another_row_holds_it, identity_problem
+from ._guards import (
+    DIFFERENT_RECORDING,
+    another_row_holds_it,
+    identity_is_fallback,
+    identity_problem,
+)
 from .base import BaseStage
 
 logger = logging.getLogger(__name__)
@@ -312,6 +317,62 @@ def _kept_songs(meta_dir: Path | None) -> set[tuple[str, str]]:
     return kept
 
 
+def _current_tags(path: Path) -> dict[str, str] | None:
+    """The file's own artist, title and album, or None when unreadable.
+
+    None is not "no tags": it means the junk rule cannot be re-checked
+    against what is really in the file, and the caller keeps it. The row's
+    tags are a snapshot taken when the arrival was catalogued, and a title
+    Grey corrected afterwards must not be deleted on the old one
+    (CodeRabbit, #368).
+    """
+    try:
+        from mutagen import File as MutagenFile  # type: ignore[import-untyped]
+
+        mf = MutagenFile(str(path), easy=True)
+    except Exception:  # noqa: BLE001 -- an unreadable tag is not "not junk"
+        return None
+    if mf is None:
+        return None
+    tags = mf.tags or {}
+
+    def _t(key: str) -> str:
+        value = tags.get(key)
+        if isinstance(value, (list, tuple)):
+            return str(value[0]).strip() if value else ""
+        return str(value).strip() if value else ""
+
+    return {"artist": _t("artist"), "title": _t("title"), "album": _t("album")}
+
+
+def _classification_problem(conn, meta_dir: Path | None, row: dict) -> str:  # type: ignore[no-untyped-def]
+    """Why the file's CURRENT tags no longer justify deleting it, or "".
+
+    The junk rule was applied to the row's tags, so a corrected title is
+    still matched as the old one. The audio hash proves the file is the one
+    checked, and the stat check sees the already-retagged file, so only the
+    tags can tell: re-apply the rule to what the file says now. An unchanged
+    file that still matches stays eligible (CodeRabbit, #368).
+    """
+    source = Path(row["file_path"])
+    tags = _current_tags(source)
+    if tags is None:
+        return (
+            f"the tags in {source.name} could not be read, so the junk rule "
+            "cannot be checked against the file"
+        )
+    if _song_key(tags["artist"], tags["title"]) in _kept_songs(meta_dir):
+        return "the file's own tags put it on tribute_keep.tsv"
+    known = comparison_key(tags["artist"]) in _library_artists(conn)
+    matched, _ = is_junk(tags["artist"], tags["title"], tags["album"], known_artist=known)
+    if not matched:
+        return (
+            "the file's own tags no longer match a junk rule; kept so it is "
+            "catalogued with what it now says"
+        )
+    return ""
+
+
 def _library_artists(conn) -> set[str]:  # type: ignore[no-untyped-def]
     """Artists the library already holds (filed masters), by comparison key."""
     rows = conn.execute(
@@ -440,18 +501,26 @@ class TributeQuarantineStage(BaseStage):
     def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
         """List the arrivals this run would delete, with the reason.
 
-        The same identity check as the run: a matched row whose path now
-        holds another recording is kept, so the preview must not call it a
-        deletion (CodeRabbit, #368). It reads every matched file, hence
+        The same checks as the run: a matched row whose path now holds
+        another recording is kept, and so is one whose own tags no longer
+        match a junk rule, so the preview must not call either a deletion
+        (CodeRabbit, #368). It reads every matched file, hence
         `PLAN_ACTIONS_DEEP`.
         """
         matches, missing, unhashed = cls._plan_matches(conn, cfg)
         actions: list[dict[str, str]] = []
         different = 0
+        retagged = 0
         unproven = 0
         for row, source, reason in matches:
             if identity_problem(row):
                 different += 1
+                continue
+            # The row's tags are a snapshot: a file whose tags were corrected
+            # since the scan no longer matches by what it says now, and the
+            # run keeps it for recataloguing (CodeRabbit, #368).
+            if _classification_problem(conn, cfg.meta_dir, row):
+                retagged += 1
                 continue
             # The run also keeps a match when another row records its audio
             # but that row's file could not be decoded: nothing proves a copy
@@ -475,6 +544,8 @@ class TributeQuarantineStage(BaseStage):
             desc += f"; {unhashed} matching file(s) have no audio hash yet"
         if different:
             desc += f"; {different} matching file(s) no longer hold the recording their row records"
+        if retagged:
+            desc += f"; {retagged} matching file(s) no longer match a junk rule by their own tags"
         if unproven:
             desc += (
                 f"; {unproven} matching file(s) kept because another row records "
@@ -594,7 +665,14 @@ class TributeQuarantineStage(BaseStage):
 
         Returns ({row id: [(artist, title), ...]}, planned line count).
         """
-        from .bpm import _tunemymusic_csv_has_track
+        # One strict read before anything is planned. The membership helper
+        # swallows OSError, so asking it would let the run delete before it
+        # knew the list could be read; a missing list is fine, an existing
+        # list that cannot be read stops the run like an undecodable one
+        # (CodeRabbit, #368).
+        csv_path = ctx.config.tunemymusic_csv_path
+        if csv_path.exists():
+            csv_path.read_text(encoding="utf-8")
 
         by_row: dict[int, list[tuple[str, str]]] = {}
         named = 0
@@ -604,10 +682,6 @@ class TributeQuarantineStage(BaseStage):
                 continue
             by_row[row["id"]] = pairs
             named += len(pairs)
-            for artist, title in pairs:
-                # Read-only: raises UnicodeDecodeError on Grey's list before
-                # anything is deleted, and writes nothing.
-                _tunemymusic_csv_has_track(ctx.config.tunemymusic_csv_path, title, artist)
         return by_row, named
 
     def _publish_wanted(self, ctx: RunContext, pairs: list[tuple[str, str]], reason: str) -> int:
@@ -753,12 +827,16 @@ class TributeQuarantineStage(BaseStage):
     def _deletion_problem(self, ctx: RunContext, row: dict) -> str:
         """Why this file must not go yet -- an empty string means delete.
 
-        Two checks, the same pair HoldExpiryStage uses before it unlinks
-        (stages/_guards.py):
+        Three checks, the same pair HoldExpiryStage uses before it unlinks
+        (stages/_guards.py) plus the arrival's own tags:
 
         The path must still hold the recording the row records. A retry can
         find another file filed under an old row's path; deleting on the old
         tags would delete a stranger.
+
+        The junk rule must still match what the FILE says now. A title Grey
+        corrected after the scan is stale in the row, and the audio hash would
+        happily confirm it (CodeRabbit, #368).
 
         The audio must not be denied while another row's FILE still holds it.
         A mislabelled arrival can carry the same audio as a filed master, and
@@ -778,6 +856,9 @@ class TributeQuarantineStage(BaseStage):
                 "kept until its identity is known"
             )
         problem = identity_problem(row)
+        if problem:
+            return problem
+        problem = _classification_problem(ctx.conn, ctx.config.meta_dir, row)
         if problem:
             return problem
         if another_row_holds_it(ctx.conn, row) is None:
@@ -982,7 +1063,11 @@ class TributeQuarantineStage(BaseStage):
                 if problem:
                     result.files_skipped += 1
                     result.notes.append(f"kept: {source.name} -- {problem}")
-                    self._defer(ctx, row, problem)
+                    # A whole-file fallback identity cannot answer the
+                    # survivor question, and Sentinel skips a non-NULL hash:
+                    # without clearing it the same file is kept on every run
+                    # even after it decodes (CodeRabbit, #368).
+                    self._defer(ctx, row, problem, clear_hash=identity_is_fallback(row))
                     deferred.add(row["id"])
                     continue
                 to_delete.append((row, reason))
@@ -1068,12 +1153,19 @@ class TributeQuarantineStage(BaseStage):
                 # the file that was checked, not whatever is there now
                 # (CodeRabbit, #368).
                 before = _stat_key(source)
+                unlinked = False
                 try:
                     # The path was checked in preflight, but a path is not an
                     # identity: a new recording can be filed there between
                     # then and now. Ask again immediately before the event,
                     # the denial and the unlink (CodeRabbit, #368).
                     problem = identity_problem(row)
+                    # The row's tags are a snapshot; the rule is asked again
+                    # of what the file says now, so a title Grey corrected
+                    # after the scan is not deleted on the old one
+                    # (CodeRabbit, #368).
+                    if not problem:
+                        problem = _classification_problem(ctx.conn, ctx.config.meta_dir, row)
                     holds: bool | None = False
                     if not problem:
                         # Asked again: an earlier unlink in this batch may
@@ -1090,7 +1182,13 @@ class TributeQuarantineStage(BaseStage):
                     if problem:
                         result.files_skipped += 1
                         result.notes.append(f"kept: {source.name} -- {problem}")
-                        self._defer(ctx, row, problem)
+                        # A container-hash identity cannot answer the survivor
+                        # question, so the row is kept with a hash Sentinel
+                        # skips. Clear it to ask for a PCM hash on the retry,
+                        # or the same file is kept on every run even after it
+                        # decodes (CodeRabbit, #368). A verified PCM hash is
+                        # kept: only the survivor check failed.
+                        self._defer(ctx, row, problem, clear_hash=identity_is_fallback(row))
                         continue
                     # The file checks take a while (hashing another row's
                     # file), and the documented `cp` intake does not take
@@ -1137,6 +1235,7 @@ class TributeQuarantineStage(BaseStage):
                     # a row whose file is gone, which Ghost finds. The other
                     # order can lose a file with nothing recorded as gone.
                     source.unlink()
+                    unlinked = True
                     # Only a completed deletion contributes an original
                     # (CodeRabbit, #368). Publication is best effort: the
                     # file is gone, so a wanted-list failure must not turn
@@ -1165,6 +1264,17 @@ class TributeQuarantineStage(BaseStage):
                     result.files_errored += 1
                     result.errors.append(f"{source.name}: {exc}")
                     continue
+                except BaseException:
+                    # Ctrl-C (or SystemExit) after the row update but before
+                    # the unlink: the pending commit in finish(interrupted)
+                    # would leave a DELETED tombstone for a file still on
+                    # disk. The denial is already durable on its own, so only
+                    # the row update is rolled back. After the unlink the
+                    # tombstone is true and is left to be committed.
+                    ledger.rollback()
+                    if not unlinked:
+                        ctx.conn.rollback()
+                    raise
                 try:
                     ledger.commit()
                     ctx.conn.commit()

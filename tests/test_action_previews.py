@@ -33,6 +33,21 @@ def vault(tmp_path: Path) -> tuple[MusicConfig, object]:
     conn.close()
 
 
+@pytest.fixture(autouse=True)
+def _tribute_tags_still_match(monkeypatch):
+    """The preview fixture files are not audio and carry no tags.
+
+    Re-reading the tags is the run's own staleness check; it is tested in
+    test_tribute_quarantine.py, so here the preview is told the row still
+    matches, as a real tagged file would.
+    """
+    from musaeus.stages import tribute_quarantine
+
+    monkeypatch.setattr(
+        tribute_quarantine, "_classification_problem", lambda *a, **k: "", raising=False
+    )
+
+
 def add_track(
     conn,
     path: Path,

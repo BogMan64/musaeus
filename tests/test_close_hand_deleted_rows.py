@@ -120,3 +120,50 @@ def test_a_hold_nested_inside_the_emptied_tree_is_refused(tmp_path, monkeypatch)
     monkeypatch.setenv("MUSAEUS_QUARANTINE", str(nested))
     script = _script(tmp_path, monkeypatch)
     assert script.coincident_hold_note() != ""
+
+
+def _rows_for(script, *paths: str):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, status TEXT, file_path TEXT, "
+        "audio_hash TEXT, artist TEXT, title TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO archive (status, file_path) VALUES ('DUPE_REVIEW', ?)",
+        [(p,) for p in paths],
+    )
+    return conn
+
+
+def test_a_row_under_an_alias_of_todays_hold_is_not_closed(tmp_path, monkeypatch):
+    """A symlinked parent gives today's hold a second spelling.
+
+    The row's string is not under QUARANTINE/DUPES_MOVED/, but where it lives
+    is, so it is today's hold and must not be closed with the incident's note
+    (CodeRabbit, #368).
+    """
+    script = _script(tmp_path, monkeypatch)
+    hold = tmp_path / "QUARANTINE" / "DUPES_MOVED"
+    hold.mkdir(parents=True)
+    (tmp_path / "QUARANTINE" / "alias").symlink_to(hold)
+    today = str(tmp_path / "QUARANTINE" / "alias" / "2026-12-06" / "x.m4a")
+    historical = str(tmp_path / "REVIEW" / "DUPES_MOVED" / "old" / "a.m4a")
+
+    found = [r["file_path"] for r in script.still_gone(_rows_for(script, today, historical))]
+
+    assert found == [historical]
+
+
+def test_a_review_symlink_to_quarantine_is_refused(tmp_path, monkeypatch):
+    """REVIEW pointing at QUARANTINE is one folder with two spellings.
+
+    A row filed under either reads the same on disk, so the script cannot
+    tell today's hold from the incident's. It refuses instead of closing
+    (CodeRabbit, #368).
+    """
+    (tmp_path / "QUARANTINE").mkdir()
+    (tmp_path / "REVIEW").symlink_to(tmp_path / "QUARANTINE")
+    script = _script(tmp_path, monkeypatch)
+
+    assert script.coincident_hold_note() != ""

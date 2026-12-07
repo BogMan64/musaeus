@@ -17,7 +17,12 @@ import pytest
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
+from musaeus.stages import tribute_quarantine as _tribute
 from musaeus.stages.tribute_quarantine import TributeQuarantineStage, is_junk
+
+#: The real tag re-check, captured before the autouse fixture below replaces
+#: the module attribute; the corrected-title test puts it back.
+_REAL_CLASSIFICATION = getattr(_tribute, "_classification_problem", None)
 
 
 @pytest.fixture
@@ -50,6 +55,17 @@ def _identity_is_checkable(monkeypatch):
     from musaeus.stages import _guards
 
     monkeypatch.setattr(_guards, "audio_hash", lambda path, **kwargs: f"hash-of-{path}")
+
+
+@pytest.fixture(autouse=True)
+def _junk_rule_still_matches(monkeypatch):
+    """The fixture files carry no tags, so re-reading them would keep every
+    match: an unreadable tag is not proof the row is stale. The re-check
+    itself is tested by the corrected-title case (round 13), which restores
+    the real function and gives the file tags Grey might have set."""
+    monkeypatch.setattr(
+        _tribute, "_classification_problem", lambda *args, **kwargs: "", raising=False
+    )
 
 
 def _make_row(
@@ -1542,3 +1558,127 @@ def test_a_failed_unlink_clears_the_hash_for_the_retry(ctx, cfg, monkeypatch):
     ).fetchone()
     assert row["status"] == "HASHED"
     assert row["audio_hash"] is None, "a retry must re-hash the file before DenyList acts"
+
+
+def test_a_corrected_title_is_not_deleted_on_the_scanned_one(ctx, monkeypatch):
+    """Grey may retag an arrival between the scan and the delete.
+
+    The row still says karaoke; the file now says The Beatles. The audio hash
+    proves it is the file that was scanned, so only the tags can tell the
+    classification is stale -- and a stale classification must not delete the
+    corrected file (CodeRabbit, #368).
+    """
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx,
+        "Karaoke Channel/Unsorted/song.m4a",
+        "Karaoke Channel, The",
+        title="Yesterday",
+    )
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: f"hash-of-{p}")
+    # The autouse fixture stubs the re-check because the fixture files carry
+    # no tags; put the real one back and give the file Grey's corrected tags.
+    monkeypatch.setattr(_tribute, "_classification_problem", _REAL_CLASSIFICATION, raising=False)
+    monkeypatch.setattr(
+        _tribute,
+        "_current_tags",
+        lambda p: {"artist": "The Beatles", "title": "Yesterday", "album": "Help!"},
+        # Absent on the code before the re-check, where the patch is unused.
+        raising=False,
+    )
+
+    result = TributeQuarantineStage().run(ctx)
+
+    assert path.exists()
+    assert any("no longer match a junk rule" in n for n in result.notes), result.notes
+    row = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()
+    assert row["status"] == "HASHED", "the corrected file goes back through intake"
+
+
+def test_an_unreadable_wanted_list_stops_the_run_before_any_unlink(ctx, cfg):
+    """The membership helper swallows OSError, so asking it let the run delete
+    before it knew Grey's list could be read. An existing list that cannot be
+    read must stop the batch (CodeRabbit, #368)."""
+    path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+    # A directory where the list should be: read_text raises IsADirectoryError,
+    # an OSError the old preflight never saw.
+    cfg.tunemymusic_csv_path.mkdir(parents=True)
+
+    with pytest.raises(OSError):
+        TributeQuarantineStage().run(ctx)
+
+    assert path.exists()
+    row = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()
+    assert row["status"] == "HASHED", "the match is retryable, not filed"
+
+
+def test_a_fallback_identity_is_rehashed_when_the_survivor_check_cannot_run(ctx, cfg, monkeypatch):
+    """Sentinel's timeout fallback cannot answer the survivor question.
+
+    Deferring with that container hash intact meant Sentinel skipped the row,
+    Scholar recatalogued it, and the same file was kept on every run for ever
+    (CodeRabbit, #368).
+    """
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The", audio_hash="container"
+    )
+    ctx.conn.execute("UPDATE archive SET full_hash = 'container' WHERE file_path = ?", (str(path),))
+    ctx.conn.commit()
+    # The fallback identity is checked as a container hash; the real bytes are
+    # fake, so the check is answered directly.
+    monkeypatch.setattr(_guards, "file_hash", lambda p, **kw: "container")
+
+    result = TributeQuarantineStage().run(ctx)
+
+    assert path.exists()
+    assert any("could not be decoded" in n for n in result.notes), result.notes
+    row = ctx.conn.execute(
+        "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()
+    assert row["status"] == "HASHED"
+    assert row["audio_hash"] is None, "Sentinel must be asked for a PCM hash"
+
+
+def test_an_interrupt_before_the_unlink_leaves_the_row_undeleted(ctx, cfg, monkeypatch):
+    """Ctrl-C between the row update and the unlink must not leave a lie.
+
+    `RunContext.finish(interrupted=True)` commits whatever is pending, so an
+    uncommitted DELETED row would become a tombstone for a file still on disk.
+    The denial committed before the unlink is durable and stays
+    (CodeRabbit, #368).
+    """
+    import sqlite3
+
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The", audio_hash="junk"
+    )
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "junk")
+
+    def interrupted(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "unlink", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        TributeQuarantineStage().run(ctx)
+
+    assert path.exists()
+    row = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()
+    assert row["status"] == "CATALOGUED", "no tombstone for a file that is still here"
+    led = sqlite3.connect(str(cfg.hash_index_path))
+    try:
+        hit = led.execute("SELECT 1 FROM denied_hashes WHERE audio_hash = 'junk'").fetchone()
+    finally:
+        led.close()
+    assert hit is not None, "the denial was committed before the unlink"

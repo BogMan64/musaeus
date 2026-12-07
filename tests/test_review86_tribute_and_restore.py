@@ -52,9 +52,14 @@ def ctx(tmp_path: Path) -> RunContext:
 
 @pytest.fixture(autouse=True)
 def _identity_is_checkable(monkeypatch):
-    from musaeus.stages import _guards
+    from musaeus.stages import _guards, tribute_quarantine
 
     monkeypatch.setattr(_guards, "audio_hash", lambda path, **kwargs: f"hash-of-{path}")
+    # The files are fake and carry no tags, so the tag re-check would keep
+    # every match. It is tested in test_tribute_quarantine.py.
+    monkeypatch.setattr(
+        tribute_quarantine, "_classification_problem", lambda *a, **k: "", raising=False
+    )
 
 
 def _row(ctx: RunContext, path: Path, *, filed: bool) -> Path:

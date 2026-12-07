@@ -76,11 +76,12 @@ removes them in reviewed batches. Full detail in the sections below.
   Tribute/karaoke/meditation junk is deleted in the run, not moved: before
   the first unlink the stage writes
   `RUNS/LOGS/junk_deleted_<stamp>_<run id>.csv` naming every file and its
-  reason, and puts the original a knock-off names on
-  `MetaData/TuneMyMusic.csv` so the real recording can be found again. A
-  file is only deleted when it still holds the audio the row records; a
-  row with no audio hash is kept until Sentinel records one, and a file
-  whose check cannot finish is kept for a later run. Each deleted row keeps
+  reason. Then, after each file is really unlinked, the original that
+  knock-off names is put on `MetaData/TuneMyMusic.csv` so the real
+  recording can be found again; a file kept by a later check contributes
+  nothing. A file is only deleted when it still holds the audio the row
+  records; a row with no audio hash is kept until Sentinel records one, and
+  a file whose check cannot finish is kept for a later run. Each deleted row keeps
   a `DELETED` tombstone and its audio hash goes on the deny list, so the
   same junk cannot be re-ingested -- except audio another file still holds:
   denying that would refuse the survivor. A `DELETED` row is history, not
@@ -176,7 +177,18 @@ removes them in reviewed batches. Full detail in the sections below.
   promoted by a real deletion because promotion trims it the way DenyList
   does. The 2026-11-11 close script refuses a current duplicate hold that
   sits anywhere inside the trees that incident emptied, not only exactly
-  on one, so an incident row below a nested hold is never left open.
+  on one, so an incident row below a nested hold is never left open. It
+  also compares where a row really lives, with parent directories resolved
+  and the final entry kept, so a row filed under another spelling of today's
+  hold is not closed as one of the incident's. An arrival's junk rule is
+  asked again of the tags the FILE carries, not only the row's snapshot,
+  so a title Grey corrected after the scan is recatalogued instead of
+  deleted; a TuneMyMusic.csv that exists but cannot be read stops the run
+  before the first unlink, because the membership helper swallows that
+  error. A deferral caused by a container-hash identity clears the hash so
+  Sentinel is asked for a PCM one, and a Ctrl-C between the row update and
+  the unlink rolls the row update back while the already-committed denial
+  stands, so no `DELETED` tombstone is left for a file still on disk.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to
