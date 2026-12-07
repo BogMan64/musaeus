@@ -59,25 +59,6 @@ BACKUPS = CFG.db_history_dir
 TAG = "hand_delete_close_20261111"
 HELD = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
 NOTE = "file removed by hand by Grey on 2026-11-11; row closed on Grey's instruction"
-# Only files under the three folders Grey emptied; a held file missing from
-# anywhere else is not this incident and stays (CodeRabbit).
-#
-# This is the 2026-11-11 layout, not today's: the duplicate hold sat in
-# REVIEW/DUPES_MOVED then. CFG.dupes_quarantine_dir now points at
-# QUARANTINE/DUPES_MOVED (2026-12-06), so using it here would match none of
-# the rows this incident is about (CodeRabbit, #368).
-EMPTIED = tuple(
-    str(d) + os.sep
-    for d in (
-        CFG.vault_root / "REVIEW" / "DUPES_MOVED",
-        CFG.tribute_review_dir,
-        CFG.quarantine,
-    )
-)
-
-
-class AmbiguousHold(Exception):
-    """The current duplicate hold is the folder the 2026-11-11 incident emptied."""
 
 
 def _resolved_entry(path: str | Path) -> Path:
@@ -93,6 +74,33 @@ def _resolved_entry(path: str | Path) -> Path:
         return p.parent.resolve() / p.name
     except (OSError, RuntimeError):  # a link loop: compare the stored path
         return p
+
+
+def _resolved_root(path: Path) -> Path:
+    """A hold root, fully resolved so it matches resolved entry paths."""
+    return _resolved_entry(path)
+
+
+# Only files under the three folders Grey emptied; a held file missing from
+# anywhere else is not this incident and stays (CodeRabbit).
+#
+# This is the 2026-11-11 layout, not today's: the duplicate hold sat in
+# REVIEW/DUPES_MOVED then. CFG.dupes_quarantine_dir now points at
+# QUARANTINE/DUPES_MOVED (2026-12-06), so using it here would match none of
+# the rows this incident is about (CodeRabbit, #368). Each prefix is resolved
+# so a vault root that is itself a symlink still matches resolved entry paths.
+EMPTIED = tuple(
+    str(_resolved_root(d)) + os.sep
+    for d in (
+        CFG.vault_root / "REVIEW" / "DUPES_MOVED",
+        CFG.tribute_review_dir,
+        CFG.quarantine,
+    )
+)
+
+
+class AmbiguousHold(Exception):
+    """The current duplicate hold is the folder the 2026-11-11 incident emptied."""
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -193,7 +201,7 @@ def plan_for(conn: sqlite3.Connection, closing: list[sqlite3.Row]) -> list[tuple
     for r in closing:
         h = r["audio_hash"]
         why = ""
-        if "/corrupted/" in r["file_path"]:
+        if "/corrupted/" in str(_resolved_entry(r["file_path"])):
             why = "corrupted: replacement wanted"
         elif not h:
             why = "no audio hash"

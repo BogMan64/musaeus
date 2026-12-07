@@ -261,7 +261,21 @@ class MusicConfig:
             try:
                 hold.relative_to(disposable)
             except ValueError:
-                continue
+                # The same collision read from the other end: a library root
+                # inside the hold makes rebuild call every file under it a
+                # held duplicate, because the hold's status is checked first
+                # (CodeRabbit, #368).
+                try:
+                    disposable.relative_to(hold)
+                except ValueError:
+                    continue
+                raise ValueError(
+                    f"a library root is inside the duplicate hold: {disposable} "
+                    f"is under {hold}. Rebuild would file every file there as "
+                    "a held duplicate, so this is refused. Move "
+                    "MUSAEUS_QUARANTINE outside Libraries/, or point the "
+                    "library root elsewhere."
+                )
             raise ValueError(
                 f"the duplicate hold resolves inside a disposable library tree: "
                 f"{hold} is under {disposable}. A held master cannot be rebuilt "

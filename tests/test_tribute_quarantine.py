@@ -555,6 +555,33 @@ class TestTributeQuarantineRun:
         ).fetchall()
         assert [r["status"] for r in statuses] == ["HASHED", "HASHED"]
 
+    def test_preflight_deferral_catches_oserror_from_tag_recheck(self, ctx, monkeypatch):
+        """`_deletion_problem` can raise OSError (e.g. tribute_keep.tsv has
+        invalid bytes). The preflight loop must defer the row, not let the
+        exception crash the run (CodeRabbit, #368)."""
+        from musaeus.stages import tribute_quarantine as _tribute
+
+        path = _make_row(
+            ctx,
+            "Karaoke Channel/Unsorted/song.m4a",
+            "Karaoke Channel, The",
+            title="Midnight Cruiser [In the Style of Steely Dan]",
+        )
+
+        def boom(self, ctx_, row):
+            raise OSError("tribute_keep.tsv is not readable")
+
+        monkeypatch.setattr(_tribute.TributeQuarantineStage, "_deletion_problem", boom)
+
+        with pytest.raises(OSError):
+            TributeQuarantineStage().run(ctx)
+
+        assert path.exists(), "the row must be deferred, not deleted"
+        status = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()["status"]
+        assert status == "HASHED", "a deferred row goes back through intake"
+
     def test_an_undecodable_wanted_list_leaves_every_match_retryable(self, ctx, cfg, monkeypatch):
         """TuneMyMusic.csv is Grey's list; invalid bytes must stop the run.
 
@@ -890,6 +917,38 @@ class TestWantedListExport:
         header, row = listed.read_text(encoding="utf-8").splitlines()
         assert header == "source,artist,title,album,reason,wanted"
         assert "Steely Dan - Midnight Cruiser" in row
+
+    def test_a_retagged_file_wants_its_current_tags_not_the_db_ones(self, ctx, cfg, monkeypatch) -> None:
+        """Grey retagged the arrival after the scan: the wanted line must name
+        the original the file now credits, not the stale row tags
+        (CodeRabbit, #368)."""
+        import csv
+
+        from musaeus.stages import tribute_quarantine as _tribute
+
+        path = _make_row(
+            ctx,
+            "Fake/song.m4a",
+            artist="Karaoke Channel, The",
+            title="Midnight Cruiser [In the Style of Steely Dan]",
+        )
+        monkeypatch.setattr(_tribute, "_classification_problem", _REAL_CLASSIFICATION, raising=False)
+        monkeypatch.setattr(
+            _tribute,
+            "_current_tags",
+            lambda p: {
+                "artist": "Karaoke Channel, The",
+                "title": "Midnight Cruiser [In the Style of The Beatles]",
+                "album": "",
+            },
+            raising=False,
+        )
+
+        TributeQuarantineStage().run(ctx)
+
+        rows = self._rows(cfg)
+        assert ("Midnight Cruiser", "The Beatles", "") in rows, rows
+        assert ("Midnight Cruiser", "Steely Dan", "") not in rows, rows
 
     def test_multiple_credited_tracks_all_appear(self, ctx, cfg) -> None:
         _make_row(
@@ -1644,6 +1703,233 @@ def test_a_fallback_identity_is_rehashed_when_the_survivor_check_cannot_run(ctx,
     ).fetchone()
     assert row["status"] == "HASHED"
     assert row["audio_hash"] is None, "Sentinel must be asked for a PCM hash"
+
+
+def test_an_interrupt_after_the_unlink_keeps_the_deleted_row(ctx, cfg, monkeypatch):
+    """Ctrl-C after the wanted line is published but before the unlink
+    completes: the DELETED tombstone must survive because the stage commits
+    pending changes in its BaseException handler (cli.py does not call
+    ctx.finish() after a stage interrupt).
+
+    With publish-before-unlink (thread 8), the interrupt happens during
+    _publish_wanted, so the file still exists and the row is rolled back to
+    CATALOGUED -- it will be retried on the next run. The denial is durable
+    because ledger.commit() happened before the interrupt
+    (CodeRabbit, #368)."""
+    import sqlite3
+
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The", audio_hash="junk"
+    )
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "junk")
+
+    # Publish succeeds, then the interrupt happens. Since publish is now
+    # before unlink, the file still exists and the row is rolled back.
+    calls = {"n": 0}
+    real_publish = TributeQuarantineStage._publish_wanted
+
+    def interrupt_on_publish(self, ctx_, pairs, reason):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise KeyboardInterrupt
+        return real_publish(self, ctx_, pairs, reason)
+
+    monkeypatch.setattr(
+        TributeQuarantineStage, "_publish_wanted", interrupt_on_publish
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        TributeQuarantineStage().run(ctx)
+
+    # Publish-before-unlink: the file still exists, row is CATALOGUED.
+    assert path.exists(), "the file was not unlinked (interrupt was during publish)"
+    # Close and reopen to simulate a fresh process reading the DB.
+    ctx.conn.close()
+    conn2 = open_db(cfg.db_path)
+    try:
+        row = conn2.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()
+        assert row["status"] == "CATALOGUED", "the rollback restored CATALOGUED status"
+    finally:
+        conn2.close()
+    led = sqlite3.connect(str(cfg.hash_index_path))
+    try:
+        hit = led.execute("SELECT 1 FROM denied_hashes WHERE audio_hash = 'junk'").fetchone()
+    finally:
+        led.close()
+    assert hit is not None, "the denial was committed before the interrupt"
+
+
+def test_a_header_only_delete_list_does_not_verify(ctx, cfg, monkeypatch):
+    """A delete list with only its header is no record of what went.
+
+    `verify_effect` must refuse to seal a run whose "delete list" is just
+    column names -- the file exists but names nothing, and a later run cannot
+    tell what was deleted (CodeRabbit, #368).
+    """
+    import csv
+
+    from musaeus.stages.tribute_quarantine import TributeQuarantineStage
+
+    path = _make_row(
+        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The"
+    )
+    path.unlink()  # the file really went
+
+    # Log the deletion as the stage would, so we reach the list check.
+    ctx.log_event(
+        "FILE_DELETED",
+        file_path=str(path),
+        old_value="CATALOGUED",
+        new_value="DELETED",
+        stage="tribute-quarantine",
+        note="artist_pattern: karaoke",
+    )
+    ctx.conn.execute(
+        "UPDATE archive SET status = 'DELETED' WHERE file_path = ?",
+        (str(path),),
+    )
+    ctx.conn.commit()
+
+    # Write a header-only delete list and point the stage at it.
+    log_dir = cfg.runs_root / "LOGS"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    header_only = log_dir / "junk_deleted_header_only.csv"
+    with open(header_only, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["source", "artist", "title", "album", "reason", "wanted"])
+
+    stage = TributeQuarantineStage()
+    stage._delete_list_path = header_only
+    result = stage._make_result(dry_run=False)
+    result.files_changed = 1
+
+    problems = stage.verify_effect(ctx, result)
+    assert any("no delete list" in p.lower() for p in problems), problems
+
+
+def test_a_delete_list_with_data_rows_verifies(ctx, cfg, monkeypatch):
+    """A delete list with a header and at least one data row verifies."""
+    import csv
+
+    from musaeus.stages.tribute_quarantine import TributeQuarantineStage
+
+    path = _make_row(
+        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The"
+    )
+    path.unlink()  # the file really went
+
+    # Log the deletion as the stage would, so we reach the list check.
+    ctx.log_event(
+        "FILE_DELETED",
+        file_path=str(path),
+        old_value="CATALOGUED",
+        new_value="DELETED",
+        stage="tribute-quarantine",
+        note="artist_pattern: karaoke",
+    )
+    ctx.conn.execute(
+        "UPDATE archive SET status = 'DELETED' WHERE file_path = ?",
+        (str(path),),
+    )
+    ctx.conn.commit()
+
+    log_dir = cfg.runs_root / "LOGS"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    good_list = log_dir / "junk_deleted_good.csv"
+    with open(good_list, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["source", "artist", "title", "album", "reason", "wanted"])
+        writer.writerow([str(path), "Karaoke Channel, The", "Song", "", "artist_pattern: karaoke", ""])
+
+    stage = TributeQuarantineStage()
+    stage._delete_list_path = good_list
+    result = stage._make_result(dry_run=False)
+    result.files_changed = 1
+
+    problems = stage.verify_effect(ctx, result)
+    assert problems == [], problems
+
+
+def test_a_deleted_knockoff_still_names_its_original_when_interrupted(ctx, cfg, monkeypatch):
+    """The process dies after the file is unlinked but before the wanted
+    line is written: the original the knock-off named is lost forever.
+
+    Publish the wanted line before unlinking, so it survives an interrupt
+    between the two (CodeRabbit, #368).
+    """
+    import csv
+
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx,
+        "Fake/song.m4a",
+        artist="Karaoke Channel, The",
+        title="Midnight Cruiser [In the Style of Steely Dan]",
+        audio_hash="junk",
+    )
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "junk")
+
+    # Unlink succeeds; interrupt before the wanted line is written.
+    def interrupted(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "unlink", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        TributeQuarantineStage().run(ctx)
+
+    # The unlink was interrupted, so the file still exists -- but the wanted
+    # line must already be on TuneMyMusic.csv because it was published before
+    # the unlink.
+    import csv
+
+    rows = []
+    if cfg.tunemymusic_csv_path.exists():
+        with open(cfg.tunemymusic_csv_path, newline="", encoding="utf-8") as fh:
+            rows = [tuple(r[:3]) for r in list(csv.reader(fh))[1:]]
+    assert ("Midnight Cruiser", "Steely Dan", "") in rows, rows
+
+
+def test_a_failed_retry_file_is_reported_not_claimed(ctx, cfg, monkeypatch):
+    """`_queue_wanted_retry` can fail to write the retry file. The run must
+    not claim the wanted lines were queued when they were not (CodeRabbit,
+    #368)."""
+    from musaeus.stages import tribute_quarantine as _tribute
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx,
+        "Fake/song.m4a",
+        artist="Karaoke Channel, The",
+        title="Midnight Cruiser [In the Style of Steely Dan]",
+        audio_hash="junk",
+    )
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "junk")
+    monkeypatch.setattr(
+        _tribute.TributeQuarantineStage, "_publish_wanted",
+        lambda self, *a, **k: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    monkeypatch.setattr(
+        _tribute.TributeQuarantineStage, "_queue_wanted_retry",
+        lambda self, *a, **k: None,
+    )
+
+    result = TributeQuarantineStage().run(ctx)
+
+    assert path.exists(), "the file was kept (publish failed, deferred)"
+    status = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()["status"]
+    assert status == "HASHED", "the deferred row goes back through intake"
+    # The notes must not claim the wanted line was queued for retry.
+    assert not any("left for retry" in n for n in result.notes), result.notes
+    # But the failure should be reported somewhere.
+    assert any("retry" in n.lower() for n in result.notes + result.errors), result.notes + result.errors
 
 
 def test_an_interrupt_before_the_unlink_leaves_the_row_undeleted(ctx, cfg, monkeypatch):

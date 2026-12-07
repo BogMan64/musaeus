@@ -77,6 +77,7 @@ from ..install_hint import install_hint
 from ..windows_paths import LONG_PATHS_OFF, long_paths_on
 from . import corrupt
 from .base import BaseStage
+from .deny_list import DenyListStage
 
 logger = logging.getLogger(__name__)
 
@@ -751,6 +752,10 @@ def stops_the_run(stage: object, *, dry_run: bool = False, more_stages: bool = T
     disk, a corrupt catalogue, a missing command -- was printed and the
     pipeline went on to change files anyway (Grey, 2026-11-25).
 
+    DenyListStage is the same shape: when its deny-list index cannot be
+    read (`check_failed` is True), Scholar would catalogue an arrival the
+    list might refuse, so the run must stop before Scholar.
+
     A FAIL is a measured reason the next stage cannot be trusted with the
     files, so a real run now stops there. Three things are not a stop:
 
@@ -760,9 +765,13 @@ def stops_the_run(stage: object, *, dry_run: bool = False, more_stages: bool = T
     - a WARN, such as the archive's lock: a note for the operator, not a
       measured reason the next stage cannot run.
     """
-    if not isinstance(stage, PreflightStage) or dry_run or not more_stages:
+    if dry_run or not more_stages:
         return False
-    return bool(stage.blocking_failures) or stage.ffmpeg_selftest_failed
+    if isinstance(stage, PreflightStage):
+        return bool(stage.blocking_failures) or stage.ffmpeg_selftest_failed
+    if isinstance(stage, DenyListStage):
+        return bool(stage.check_failed)
+    return False
 
 
 def stop_message(stage: object) -> str:

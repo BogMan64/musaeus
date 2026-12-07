@@ -116,8 +116,11 @@ def _scene(tmp_path: Path, *, gone=True, listed=True):
         source.write_bytes(b"x")
     if listed:
         # The list is named for the run; another run's list must not count.
+        # A header-only list is not a record of what went -- it needs a data row.
         (logs / "junk_deleted_20260901T000000Z_run_test.csv").write_text(
-            "source,artist,title,album,reason,wanted\n", encoding="utf-8"
+            "source,artist,title,album,reason,wanted\n"
+            "lib/Karaoke Channel - Your Song.m4a,Karaoke Channel,The,Your Song,,artist_pattern:karaoke,\n",
+            encoding="utf-8",
         )
     return runs, source
 

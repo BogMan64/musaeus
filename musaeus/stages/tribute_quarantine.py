@@ -302,11 +302,21 @@ def _song_key(artist: str, title: str) -> tuple[str, str]:
 
 
 def _kept_songs(meta_dir: Path | None) -> set[tuple[str, str]]:
-    """MetaData/tribute_keep.tsv by _song_key; empty when there is no list."""
+    """MetaData/tribute_keep.tsv by _song_key; empty when there is no list.
+
+    An unreadable keep list (missing, invalid UTF-8, permissions) means
+    nothing is kept -- a corrupt list must not delete songs Grey set aside
+    (CodeRabbit, #368).
+    """
     if meta_dir is None or not (path := Path(meta_dir) / KEEP_FILENAME).is_file():
         return set()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        logger.warning("%s could not be read; keeping nothing from it", KEEP_FILENAME)
+        return set()
     kept = set()
-    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split("\t")
@@ -621,7 +631,16 @@ class TributeQuarantineStage(BaseStage):
     def _wanted_pairs(
         self, ctx: RunContext, row: dict, reason: str, exclude_paths: set[str]
     ) -> list[tuple[str, str]]:
-        """The originals this knock-off names, as (artist, title) pairs."""
+        """The originals this knock-off names, as (artist, title) pairs.
+
+        Grey may have retagged the arrival after the scan: the wanted line
+        must name the original the file now credits, not the stale row tags
+        (CodeRabbit, #368).
+        """
+        source = Path(row.get("file_path") or "")
+        tags = _current_tags(source)
+        artist = tags["artist"] if tags else row.get("artist") or ""
+        title = tags["title"] if tags else row.get("title") or ""
         if reason == "medley":
             # Sleep/meditation noise is often titled "Rain / Brown Noise" and
             # matches the medley rule before its album does. Its parts are
@@ -632,7 +651,6 @@ class TributeQuarantineStage(BaseStage):
             # the first look passed it: without it, a real artist's medley on
             # a "Relaxing ..." compilation was called noise and its songs were
             # dropped (CodeRabbit, #368).
-            artist = row.get("artist") or ""
             known = comparison_key(artist) in _library_artists(ctx.conn)
             noise, _ = is_junk(artist, "", row.get("album") or "", known_artist=known)
             if noise:
@@ -641,8 +659,8 @@ class TributeQuarantineStage(BaseStage):
             ctx.conn,
             [
                 {
-                    "artist": row.get("artist") or "",
-                    "title": row.get("title") or "",
+                    "artist": artist,
+                    "title": title,
                     "reason": reason,
                 }
             ],
@@ -952,6 +970,22 @@ class TributeQuarantineStage(BaseStage):
                 second,
             )
 
+    @staticmethod
+    def _list_has_data_rows(path: Path) -> bool:
+        """True when *path* holds more than just its header line.
+
+        A header-only delete list names nothing -- it is not a record of
+        what went, and `verify_effect` must refuse to seal on it
+        (CodeRabbit, #368).
+        """
+        try:
+            with open(path, encoding="utf-8", newline="") as fh:
+                reader = csv.reader(fh)
+                rows = list(reader)
+        except (OSError, UnicodeDecodeError):
+            return False
+        return len(rows) > 1  # header plus at least one data row
+
     def _delete_list_for_run(self, ctx: RunContext) -> list[Path]:
         """The delete list this run wrote -- named for this run, not the clock.
 
@@ -960,10 +994,12 @@ class TributeQuarantineStage(BaseStage):
         path it created; a direct verification (a recovery, or a test) falls
         back to a name that carries this run's id, including the `_<n>`
         collision suffix.
+
+        A header-only list is not returned: it names nothing.
         """
         recorded = self._delete_list_path
         if recorded is not None:
-            return [recorded] if recorded.is_file() else []
+            return [recorded] if recorded.is_file() and self._list_has_data_rows(recorded) else []
         log_dir = ctx.runs_root / "LOGS"
         if not log_dir.is_dir():
             return []
@@ -973,7 +1009,7 @@ class TributeQuarantineStage(BaseStage):
             stem = p.stem
             if not (stem.endswith(suffix) or re.fullmatch(rf".*{re.escape(suffix)}_\d+", stem)):
                 continue
-            if p.is_file():
+            if p.is_file() and self._list_has_data_rows(p):
                 out.append(p)
         return sorted(out)
 
@@ -1071,9 +1107,10 @@ class TributeQuarantineStage(BaseStage):
                     deferred.add(row["id"])
                     continue
                 to_delete.append((row, reason))
-        except sqlite3.Error as exc:
-            # The check itself can fail on a transient database error, before
-            # the delete-list and ledger handlers exist. Nothing has been
+        except (sqlite3.Error, OSError, UnicodeDecodeError) as exc:
+            # The check itself can fail on a transient database error, an
+            # unreadable keep list, or bad bytes in Grey's files, before the
+            # delete-list and ledger handlers exist. Nothing has been
             # unlinked; defer every match not already deferred, or the
             # pipeline could file them and a later scan would skip them
             # (CodeRabbit, #368).
@@ -1230,22 +1267,41 @@ class TributeQuarantineStage(BaseStage):
                         # update rolls back. If the unlink then fails, the
                         # denial stands and DenyList handles the file.
                         ledger.commit()
+                    # Publish the wanted line before unlinking, so an
+                    # interrupt between the two cannot lose the original
+                    # the knock-off named (CodeRabbit, #368). If publication
+                    # fails, the file is kept and retried on the next run.
+                    try:
+                        published += self._publish_wanted(ctx, wanted.get(row["id"], []), reason)
+                    except Exception as exc:  # noqa: BLE001 -- file already gone
+                        retry_path = self._queue_wanted_retry(
+                            ctx, wanted.get(row["id"], []), reason, exc
+                        )
+                        if retry_path is None:
+                            # The retry file could not be saved: the original
+                            # the knock-off named is lost unless Grey acts.
+                            result.notes.append(
+                                f"wanted list could not be queued for retry: "
+                                f"{source.name}: {exc}"
+                            )
+                            result.errors.append(
+                                f"wanted list retry failed: {source.name}: {exc}"
+                            )
+                        else:
+                            result.notes.append(
+                                f"wanted list left for retry: {source.name}: {exc}"
+                            )
+                        # The file stays: without the wanted line, deleting
+                        # it would lose the original it named.
+                        self._defer(ctx, row, "wanted line not published", clear_hash=True)
+                        result.files_skipped += 1
+                        continue
                     # Records, then the file, then one commit, as
                     # HoldExpiryStage moves: a crash before the commit leaves
                     # a row whose file is gone, which Ghost finds. The other
                     # order can lose a file with nothing recorded as gone.
                     source.unlink()
                     unlinked = True
-                    # Only a completed deletion contributes an original
-                    # (CodeRabbit, #368). Publication is best effort: the
-                    # file is gone, so a wanted-list failure must not turn
-                    # the delete into an error. The lines are queued for the
-                    # next run instead of being lost.
-                    try:
-                        published += self._publish_wanted(ctx, wanted.get(row["id"], []), reason)
-                    except Exception as exc:  # noqa: BLE001 -- file already gone
-                        self._queue_wanted_retry(ctx, wanted.get(row["id"], []), reason, exc)
-                        result.notes.append(f"wanted list left for retry: {source.name}: {exc}")
                 except (OSError, sqlite3.Error) as exc:
                     ledger.rollback()
                     ctx.conn.rollback()
@@ -1269,11 +1325,18 @@ class TributeQuarantineStage(BaseStage):
                     # the unlink: the pending commit in finish(interrupted)
                     # would leave a DELETED tombstone for a file still on
                     # disk. The denial is already durable on its own, so only
-                    # the row update is rolled back. After the unlink the
-                    # tombstone is true and is left to be committed.
+                    # the row update is rolled back.
+                    #
+                    # After the unlink the tombstone must be committed here:
+                    # cli.py catches the interrupt and returns without calling
+                    # ctx.finish(), so a deferred commit would lose the DELETED
+                    # row and leave a live row pointing at a missing file
+                    # (CodeRabbit, #368).
                     ledger.rollback()
                     if not unlinked:
                         ctx.conn.rollback()
+                    else:
+                        ctx.conn.commit()
                     raise
                 try:
                     ledger.commit()

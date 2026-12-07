@@ -167,3 +167,65 @@ def test_a_review_symlink_to_quarantine_is_refused(tmp_path, monkeypatch):
     script = _script(tmp_path, monkeypatch)
 
     assert script.coincident_hold_note() != ""
+
+
+def test_emptied_roots_are_resolved_at_definition(tmp_path, monkeypatch):
+    """The EMPTIED prefixes must resolve symlinks, so a vault root that is
+    itself a symlink still matches resolved entry paths (CodeRabbit, #368)."""
+    from musaeus.config import MusicConfig
+
+    real = tmp_path / "real_vault"
+    real.mkdir()
+    link = tmp_path / "link_vault"
+    link.symlink_to(real)
+    script = _script(tmp_path, monkeypatch)
+    # Re-create config directly with the symlink (not resolved) as vault root.
+    script.CFG = MusicConfig(
+        vault_root=link,
+        inbox=link / "INBOX",
+        staging=link / "STAGING",
+        quarantine=link / "QUARANTINE",
+        runs_root=link / "RUNS",
+        meta_dir=link / "MetaData",
+        alac_library=link / "ALAC-Library",
+        db_path=link / "musaeus.db",
+    )
+    script.EMPTIED = tuple(
+        str(script._resolved_root(d)) + os.sep
+        for d in (
+            script.CFG.vault_root / "REVIEW" / "DUPES_MOVED",
+            script.CFG.tribute_review_dir,
+            script.CFG.quarantine,
+        )
+    )
+    # Every EMPTIED prefix must be under the real (resolved) vault root.
+    for prefix in script.EMPTIED:
+        assert prefix.startswith(str(real) + os.sep), prefix
+
+
+def test_corrupted_exemption_uses_resolved_path(tmp_path, monkeypatch):
+    """A row whose file path spells through a symlink that hides "corrupted"
+    must still be exempted when the resolved path is under quarantine/corrupted
+    (CodeRabbit, #368)."""
+    script = _script(tmp_path, monkeypatch)
+    corrupted = tmp_path / "QUARANTINE" / "corrupted"
+    corrupted.mkdir(parents=True)
+    alias = tmp_path / "QUARANTINE" / "alias"
+    alias.symlink_to(corrupted)
+    # Stored path goes through the alias: the raw string has no "/corrupted/".
+    stored = str(alias / "bad.m4a")
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, status TEXT, file_path TEXT, "
+        "audio_hash TEXT, artist TEXT, title TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO archive (status, file_path, audio_hash) VALUES ('QUARANTINED', ?, 'hash-1')",
+        (stored,),
+    )
+    plan = script.plan_for(conn, script.still_gone(conn))
+    assert len(plan) == 1
+    _, deny, why = plan[0]
+    assert not deny, "corrupted exemption must apply via resolved path"
+    assert why == "corrupted: replacement wanted", why

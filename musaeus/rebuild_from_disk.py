@@ -372,7 +372,14 @@ def scan_and_rebuild(
     # as dropped (CodeRabbit, #368).
     stored_spelling: dict[Path, str] = {}
     with contextlib.suppress(sqlite3.Error):
-        for (stored,) in conn.execute("SELECT file_path FROM archive"):
+        # A live row's spelling wins over a DELETED tombstone's. When a
+        # release re-arrives at the same physical entry under another
+        # parent-symlink spelling, the tombstone can have the lower id;
+        # keeping it would report the live row as missing on rebuild and
+        # drop what only that row carries (CodeRabbit, #368).
+        for stored, _status in conn.execute(
+            "SELECT file_path, status FROM archive ORDER BY (status = 'DELETED'), id"
+        ):
             stored_spelling.setdefault(_physical(Path(stored)), stored)
     found: dict[Path, Path] = {}
     for root in scan_roots:

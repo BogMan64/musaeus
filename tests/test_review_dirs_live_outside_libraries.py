@@ -65,6 +65,29 @@ def test_a_quarantine_override_inside_libraries_is_refused(tmp_path):
         _ = cfg.dupes_quarantine_dir
 
 
+def test_a_library_root_inside_the_hold_is_refused(tmp_path):
+    """The same collision read from the other end.
+
+    A library root under QUARANTINE/DUPES_MOVED used to pass: the hold is
+    checked against each library tree, not the tree against the hold. Rebuild
+    then calls every file under the library a held duplicate, because
+    `_status_for()` checks the hold before the library (CodeRabbit, #368).
+    """
+    hold = tmp_path / "QUARANTINE" / "DUPES_MOVED"
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=tmp_path / "QUARANTINE",
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=hold / "ALAC_Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    with pytest.raises(ValueError, match="library root is inside the duplicate hold"):
+        _ = cfg.dupes_quarantine_dir
+
+
 def test_doctor_excludes_review_dirs_without_hardcoding_their_names():
     """The exclusion must follow the folders if they move again.
 

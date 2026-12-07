@@ -86,6 +86,12 @@ class DenyListStage(BaseStage):
 
     NAME = "deny-list"
 
+    #: True when the deny list could not be read, so no arrival's refusal was
+    #: checked. The runner stops after a failed check: Scholar would otherwise
+    #: catalogue an arrival the list might refuse, and a later DenyList run
+    #: only looks at HASHED rows (CodeRabbit, #368).
+    check_failed = False
+
     @classmethod
     def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
         """List already-hashed arrivals that the current deny list would hold."""
@@ -151,9 +157,15 @@ class DenyListStage(BaseStage):
         if not ctx.config.hash_index_path.exists():
             logger.info("[deny-list] no hash index yet — nothing to check against")
             return
-        conn = open_hash_index(ctx.config.hash_index_path)
         try:
+            conn = open_hash_index(ctx.config.hash_index_path)
             ensure_deny_list(conn)
+        except (OSError, sqlite3.Error):
+            # Recorded so the runner can stop after this stage: nothing has
+            # been checked, and a failed check is not "nothing to refuse".
+            self.check_failed = True
+            raise
+        try:
             n = conn.execute("SELECT COUNT(*) FROM denied_hashes").fetchone()[0]
         finally:
             conn.close()
@@ -185,8 +197,16 @@ class DenyListStage(BaseStage):
             ctx.record_stage(result)
             return result
 
-        conn = open_hash_index(ctx.config.hash_index_path)
-        ensure_deny_list(conn)
+        try:
+            conn = open_hash_index(ctx.config.hash_index_path)
+            ensure_deny_list(conn)
+        except (OSError, sqlite3.Error):
+            # The refusal check did not run, which is not the same as "nothing
+            # to refuse": Scholar would catalogue an arrival the repaired list
+            # might hold, and a later run only looks at HASHED rows
+            # (CodeRabbit, #368).
+            self.check_failed = True
+            raise
         quarantine_dir = ctx.config.quarantine / "denied"
 
         blocked = 0

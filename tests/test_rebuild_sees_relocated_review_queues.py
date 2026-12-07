@@ -164,6 +164,57 @@ def test_a_symlinked_hold_is_scanned_once_under_the_stored_spelling(tmp_path):
 
 
 @pytest.mark.needs_symlinks
+def test_a_live_spelling_wins_over_a_deleted_tombstones(tmp_path):
+    """A release re-arrives at the same physical entry under a new spelling.
+
+    The tombstone of the copy that left can carry the lower id, so a plain
+    read order puts it first and `setdefault` keeps its spelling. Rebuild then
+    stores the tombstone's path, `missing_from_rebuild()` reports the live row
+    as dropped, and promotion refuses the complete rebuild -- with
+    accept_missing it also drops what only the live row carries
+    (CodeRabbit, #368).
+    """
+    from musaeus.db import open_db, upsert_archive
+    from musaeus.rebuild_from_disk import missing_from_rebuild, scan_and_rebuild
+
+    cfg = MusicConfig(
+        vault_root=tmp_path,
+        inbox=tmp_path / "INBOX",
+        staging=tmp_path / "STAGING",
+        quarantine=tmp_path / "QUARANTINE",
+        runs_root=tmp_path / "RUNS",
+        meta_dir=tmp_path / "MetaData",
+        alac_library=tmp_path / "Libraries" / "ALAC_Library",
+        db_path=tmp_path / "musaeus.db",
+    )
+    cfg.alac_library.mkdir(parents=True)
+    cfg.alac_archive.mkdir(parents=True)
+    real = cfg.alac_archive / "Rock" / "Artist" / "Album" / "t.m4a"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"FAKE AUDIO")
+    alias = tmp_path / "ARCHIVE_ALIAS"
+    alias.symlink_to(cfg.alac_archive)
+    stale = alias / "Rock" / "Artist" / "Album" / "t.m4a"
+    assert stale.samefile(real), "the fixture did not make two spellings"
+
+    conn = open_db(cfg.db_path)
+    try:
+        # The tombstone first: without an ORDER BY this is the row seen first.
+        upsert_archive(conn, {"file_path": str(stale), "status": "DELETED", "audio_hash": "h"})
+        upsert_archive(conn, {"file_path": str(real), "status": "CATALOGUED", "audio_hash": "h"})
+        conn.commit()
+
+        scan_and_rebuild(conn, cfg, compute_hashes=False)
+        rebuilt = [r[0] for r in conn.execute("SELECT file_path FROM archive_rebuilt")]
+        missing = missing_from_rebuild(conn)
+    finally:
+        conn.close()
+
+    assert rebuilt == [str(real)], "the tombstone's spelling won over the live row's"
+    assert missing == [], "the live row was reported as dropped"
+
+
+@pytest.mark.needs_symlinks
 def test_a_stored_spelling_through_a_symlink_is_still_held(tmp_path):
     """A stored path may reach the hold under another spelling.
 
