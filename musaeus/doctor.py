@@ -78,12 +78,19 @@ def _dupes_hold(cfg) -> tuple[Path | None, str]:
 
 
 def _resolved(path: Path) -> Path:
-    """The physical path, or the spelling given when it cannot be resolved."""
+    """The path with its parent directories resolved, keeping the entry name.
+
+    A symlinked REVIEW gives one physical file two spellings, so the chain
+    above the file must be resolved. The LAST component is deliberately not
+    followed: an untracked symlink in the hold is its own directory entry
+    with no row, and collapsing it into its tracked target would hide it
+    from the stranded-file check (CodeRabbit, #368).
+    """
     try:
-        return path.resolve()
+        return path.parent.resolve() / path.name
     except (OSError, RuntimeError):
-        # A symlink loop, or a path the OS refuses to resolve: keep the
-        # spelling rather than abort a report over one entry.
+        # A symlink loop above the file, or a path the OS refuses to resolve:
+        # keep the spelling rather than abort a report over one entry.
         return path
 
 

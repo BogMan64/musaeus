@@ -155,7 +155,28 @@ removes them in reviewed batches. Full detail in the sections below.
   be removed is best effort: it is logged and never blocks the verified
   backup replacing the damaged master. A cross-filesystem duplicate
   move that fails after copying removes its unfinished copy, so QUARANTINE
-  cannot hold a file no row accounts for.
+  cannot hold a file no row accounts for. An original named by a knock-off
+  is put on `MetaData/TuneMyMusic.csv` only after that file is really
+  unlinked, and a list write that still fails is queued in
+  `RUNS/LOGS/wanted_retry_<run id>.csv` and replayed at the start of the
+  next run, so a kept file contributes nothing and a deleted one is not
+  forgotten. The medley noise check passes the known-artist flag the first
+  look passed, so a real artist's medley on a "Relaxing ..." compilation
+  still names its songs. A stored identity that is Sentinel's whole-file
+  timeout fallback (`audio_hash == full_hash`) is compared as a container
+  hash and asked for its PCM hash when checking whether another file still
+  holds the audio, so a surviving master that once timed out counts, and
+  the same file reached through a symlinked parent is one entry, not a
+  second copy. `doctor` resolves the directories above a held file but
+  keeps the final entry, so an untracked symlink in the hold is still
+  reported. A failed unlink after a committed denial clears the row's
+  hash, so the retry asks the replacement for its own identity before
+  DenyList acts. The console's decision-preserving soft reset keeps
+  `DELETED` rows and their hashes, and a padded advisory deny reason is
+  promoted by a real deletion because promotion trims it the way DenyList
+  does. The 2026-11-11 close script refuses a current duplicate hold that
+  sits anywhere inside the trees that incident emptied, not only exactly
+  on one, so an incident row below a nested hold is never left open.
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

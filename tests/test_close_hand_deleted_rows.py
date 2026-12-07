@@ -108,3 +108,15 @@ def test_a_missing_ledger_is_refused_not_created(tmp_path, monkeypatch):
         script.main()
     assert not script.HASH_INDEX.exists()
     assert not list(script.BACKUPS.glob("*_pre_*.db")), "a backup was made before refusing"
+
+
+def test_a_hold_nested_inside_the_emptied_tree_is_refused(tmp_path, monkeypatch):
+    """A current hold inside REVIEW/DUPES_MOVED is still indistinguishable.
+
+    The exclusion in still_gone removes every row under the hold's prefix, so
+    an incident row filed below it was silently left open (CodeRabbit, #368).
+    """
+    nested = tmp_path / "REVIEW" / "DUPES_MOVED" / "2026-11-01"
+    monkeypatch.setenv("MUSAEUS_QUARANTINE", str(nested))
+    script = _script(tmp_path, monkeypatch)
+    assert script.coincident_hold_note() != ""

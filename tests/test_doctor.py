@@ -1036,3 +1036,31 @@ class TestTheDenyListIsAnAuthorityToo:
         _add(vault, "keep.m4a", artist="Queen", title="Bicycle Race")
         self._deny(vault, "h_something_long_gone", "removed by review")
         assert _finding(diagnose(vault), "removed audio still held").level == "ok"
+
+
+@pytest.mark.needs_symlinks
+def test_an_untracked_symlink_in_the_hold_is_still_stranded(vault, tmp_path):
+    """A held symlink to a tracked master is its own entry with no row.
+
+    Resolving the final component made it identical to the master, so the
+    check reported nothing stranded while an untracked entry sat in the hold
+    (CodeRabbit, #368).
+    """
+    master = tmp_path / "ALAC-Library" / "Rock" / "Artist" / "master.m4a"
+    master.parent.mkdir(parents=True)
+    master.write_bytes(b"x")
+    hold = tmp_path / "QUARANTINE" / "DUPES_MOVED"
+    hold.mkdir(parents=True)
+    vault.dupes_quarantine_dir = hold
+    (hold / "held.m4a").symlink_to(master)
+
+    conn = sqlite3.connect(vault.db_path)
+    conn.execute(
+        "INSERT INTO archive VALUES (?,?,?,?,?,?,?,?)",
+        (str(master), "A", "T", "CATALOGUED", "h_master", "Rock", None, 200.0),
+    )
+    conn.commit()
+    conn.close()
+
+    f = _finding(diagnose(vault), "review folders with no row")
+    assert f.level == "warn" and f.count == 1

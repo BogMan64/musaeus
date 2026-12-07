@@ -91,16 +91,25 @@ def coincident_hold_note() -> str:
     instead of guessing (CodeRabbit, #368).
     """
     current_hold = str(CFG.dupes_quarantine_dir) + os.sep
-    if current_hold != EMPTIED[0]:
+    # Not merely equal: a hold nested inside a historical root (for example
+    # MUSAEUS_QUARANTINE=vault/REVIEW/DUPES_MOVED/2026-11-01) is still
+    # indistinguishable, because the exclusion in still_gone removes rows
+    # under the nested prefix -- including incident rows that happen to sit
+    # there (CodeRabbit, #368). Only disjoint roots are safe.
+    historical = EMPTIED[:2]
+    overlapping = [
+        h for h in historical if current_hold.startswith(h) or h.startswith(current_hold)
+    ]
+    if not overlapping:
         return ""
     return (
         f"MUSAEUS_QUARANTINE puts today's duplicate hold at {CFG.dupes_quarantine_dir}, "
-        "the same folder Grey emptied on 2026-11-11. An incident row and a "
-        "current hold row then have the same path prefix, and changing the "
-        "setting does not rewrite the paths already recorded: the rows stay "
-        "under the historical prefix and would be closed with the incident's "
-        "note. Nothing was written. Identify or move the current hold's rows "
-        "out of that folder first, or close the incident's rows by hand after "
+        "inside the tree Grey emptied on 2026-11-11. An incident row and a "
+        "current hold row then share a path prefix, and changing the setting "
+        "does not rewrite the paths already recorded: the rows stay under the "
+        "historical prefix and would be closed with the incident's note. "
+        "Nothing was written. Identify or move the current hold's rows out of "
+        "that folder first, or close the incident's rows by hand after "
         "listing them; then rerun."
     )
 

@@ -403,7 +403,7 @@ class TributeQuarantineStage(BaseStage):
         rows = [
             r
             for r in conn.execute(
-                "SELECT id, file_path, artist, title, album, audio_hash FROM archive "
+                "SELECT id, file_path, artist, title, album, audio_hash, full_hash FROM archive "
                 "WHERE status='CATALOGUED' AND finalized_at IS NULL"
             ).fetchall()
             if not _is_in_archive(r["file_path"], cfg.alac_archive)
@@ -521,7 +521,7 @@ class TributeQuarantineStage(BaseStage):
         cleared, not an arrival (audit 2026-12-01, M12).
         """
         rows = ctx.conn.execute(
-            "SELECT id, file_path, artist, title, album, audio_hash FROM archive "
+            "SELECT id, file_path, artist, title, album, audio_hash, full_hash FROM archive "
             "WHERE status='CATALOGUED' AND finalized_at IS NULL"
         ).fetchall()
         return [
@@ -557,8 +557,13 @@ class TributeQuarantineStage(BaseStage):
             # sounds, not songs; asking TuneMyMusic for "Rain" by a noise
             # artist is noise, so the delete stands and nothing is wanted
             # (CodeRabbit, #368). An empty title keeps the medley rule out of
-            # this second look.
-            noise, _ = is_junk(row.get("artist") or "", "", row.get("album") or "")
+            # this second look. The known-artist flag is passed exactly as
+            # the first look passed it: without it, a real artist's medley on
+            # a "Relaxing ..." compilation was called noise and its songs were
+            # dropped (CodeRabbit, #368).
+            artist = row.get("artist") or ""
+            known = comparison_key(artist) in _library_artists(ctx.conn)
+            noise, _ = is_junk(artist, "", row.get("album") or "", known_artist=known)
             if noise:
                 return []
         return wanted_pairs(
@@ -573,45 +578,125 @@ class TributeQuarantineStage(BaseStage):
             exclude_paths=exclude_paths,
         )
 
-    def _add_to_wanted_list(
+    def _plan_wanted(
         self,
         ctx: RunContext,
         matches: list[tuple[dict, str]],
         exclude_paths: set[str],
-    ) -> tuple[dict[int, list[str]], int, int]:
-        """Put each named original on the wanted list before its file goes.
+    ) -> tuple[dict[int, list[tuple[str, str]]], int]:
+        """Work out the originals each knock-off names, without writing them.
 
-        Returns ({row id: [line, ...]} for the delete list, lines already on
-        the list, lines newly added). The delete list records what each
-        knock-off named even when the original was already wanted, so the
-        first number counts every line and the second only the new ones.
+        The lines are published only after a file is really unlinked
+        (CodeRabbit, #368), but the list is still READ here: an unreadable
+        TuneMyMusic.csv must stop the run before the first delete, exactly as
+        it did when the lines were written here. The delete-list CSV records
+        the planned lines even for a file the loop later keeps.
+
+        Returns ({row id: [(artist, title), ...]}, planned line count).
         """
-        # Local import: canonicalize pulls in safety/recovery and duration,
-        # which this stage does not otherwise need.
-        from .canonicalize import want_track
+        from .bpm import _tunemymusic_csv_has_track
 
-        by_row: dict[int, list[str]] = {}
+        by_row: dict[int, list[tuple[str, str]]] = {}
         named = 0
-        added = 0
         for row, reason in matches:
             pairs = self._wanted_pairs(ctx, row, reason, exclude_paths)
             if not pairs:
                 continue
-            by_row[row["id"]] = [f"{artist} - {title}" for artist, title in pairs]
+            by_row[row["id"]] = pairs
             named += len(pairs)
             for artist, title in pairs:
-                if want_track(
-                    ctx.config.tunemymusic_csv_path,
-                    {
-                        "title": title,
-                        "artist": artist,
-                        "album": "",
-                        "file_path": row.get("file_path"),
-                    },
-                    f"junk: {reason}",
-                ):
-                    added += 1
-        return by_row, named, added
+                # Read-only: raises UnicodeDecodeError on Grey's list before
+                # anything is deleted, and writes nothing.
+                _tunemymusic_csv_has_track(ctx.config.tunemymusic_csv_path, title, artist)
+        return by_row, named
+
+    def _publish_wanted(self, ctx: RunContext, pairs: list[tuple[str, str]], reason: str) -> int:
+        """Put a deleted knock-off's originals on the wanted list; count new lines."""
+        # Local import: canonicalize pulls in safety/recovery and duration,
+        # which this stage does not otherwise need.
+        from .canonicalize import want_track
+
+        added = 0
+        for artist, title in pairs:
+            if want_track(
+                ctx.config.tunemymusic_csv_path,
+                {"title": title, "artist": artist, "album": "", "file_path": ""},
+                f"junk: {reason}",
+            ):
+                added += 1
+        return added
+
+    def _queue_wanted_retry(
+        self,
+        ctx: RunContext,
+        pairs: list[tuple[str, str]],
+        reason: str,
+        exc: Exception,
+    ) -> Path | None:
+        """Keep wanted lines that could not be published, for the next run.
+
+        The file was already unlinked, so the delete stands; losing the
+        original it named would be a silent gap. The retry file is replayed
+        at the start of the next run (CodeRabbit, #368).
+        """
+        if not pairs:
+            return None
+        log_dir = ctx.runs_root / "LOGS"
+        path = log_dir / f"wanted_retry_{ctx.run_id}.csv"
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            new = not path.exists()
+            with open(path, "a", newline="", encoding="utf-8") as fh:
+                writer = csv.writer(fh)
+                if new:
+                    writer.writerow(["artist", "title", "reason"])
+                for artist, title in pairs:
+                    writer.writerow([artist, title, reason])
+        except OSError as write_exc:
+            logger.warning(
+                "[tribute-quarantine] could not queue wanted lines after %s: %s",
+                exc,
+                write_exc,
+            )
+            return None
+        return path
+
+    def _replay_wanted(self, ctx: RunContext) -> None:
+        """Publish wanted lines a previous run could not write.
+
+        Best effort: the list may be Grey's own file and may still be
+        unreadable or busy. A retry file that cannot be finished is left in
+        place for the next run (CodeRabbit, #368).
+        """
+        from .canonicalize import want_track
+
+        log_dir = ctx.runs_root / "LOGS"
+        if not log_dir.is_dir():
+            return
+        for path in sorted(log_dir.glob("wanted_retry_*.csv")):
+            try:
+                with open(path, newline="", encoding="utf-8") as fh:
+                    rows = list(csv.DictReader(fh))
+                for row in rows:
+                    want_track(
+                        ctx.config.tunemymusic_csv_path,
+                        {
+                            "title": row.get("title") or "",
+                            "artist": row.get("artist") or "",
+                            "album": "",
+                            "file_path": "",
+                        },
+                        row.get("reason") or "junk: retry",
+                    )
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.warning(
+                    "[tribute-quarantine] wanted retry left for next run: %s: %s", path, exc
+                )
+                continue
+            try:
+                path.unlink()
+            except OSError as exc:
+                logger.warning("[tribute-quarantine] could not remove %s: %s", path, exc)
 
     def _defer(self, ctx: RunContext, row: dict, why: str, *, clear_hash: bool = False) -> None:
         """Keep a matched file and send its row back through intake.
@@ -630,7 +715,9 @@ class TributeQuarantineStage(BaseStage):
         and defer the row for ever, and other stages could see a CATALOGUED row
         whose hash is wrong (CodeRabbit, #368). *clear_hash* says the same
         when the call site knows the file changed but not which recording it
-        holds now.
+        holds now -- and when a delete failed after the denial was committed,
+        so a retry asks the file for its own identity before DenyList acts
+        (CodeRabbit, #368).
 
         The deferral is committed here, not left for the caller. The deletion
         loop rolls back on a failed unlink; an uncommitted deferral would be
@@ -704,7 +791,7 @@ class TributeQuarantineStage(BaseStage):
         self,
         ctx: RunContext,
         matches: list[tuple[dict, str]],
-        wanted: dict[int, list[str]],
+        wanted: dict[int, list[tuple[str, str]]],
     ) -> Path:
         """Write the exact list before anything is deleted.
 
@@ -742,7 +829,9 @@ class TributeQuarantineStage(BaseStage):
                         row.get("title") or "",
                         row.get("album") or "",
                         reason,
-                        "; ".join(wanted.get(row["id"], ())),
+                        "; ".join(
+                            f"{artist} - {title}" for artist, title in wanted.get(row["id"], [])
+                        ),
                     ]
                 )
         return path
@@ -864,6 +953,10 @@ class TributeQuarantineStage(BaseStage):
     def run(self, ctx: RunContext) -> StageResult:
         result = self._make_result(dry_run=False)
         self._delete_list_path = None
+        # Lines a previous run could not publish: the file it deleted is
+        # already gone, so this is the only chance to record what it named
+        # (CodeRabbit, #368).
+        self._replay_wanted(ctx)
         candidates, matches = self._matches(ctx)
 
         result.notes.append(f"scanned: {len(candidates)}")
@@ -917,7 +1010,7 @@ class TributeQuarantineStage(BaseStage):
         # rule whether or not the batch deletes anything (CodeRabbit, #368).
         every_match_path = [str(row["file_path"]) for row, _ in matches if row.get("file_path")]
         try:
-            wanted, named, added = self._add_to_wanted_list(
+            wanted, named = self._plan_wanted(
                 ctx,
                 to_delete,
                 # A kept knock-off is still junk: its tags must not make the
@@ -948,11 +1041,7 @@ class TributeQuarantineStage(BaseStage):
             raise
         self._delete_list_path = log_path
         result.notes.append(f"delete list: {log_path}")
-        if named:
-            result.notes.append(
-                f"wanted list: {named} original(s) named, {added} new "
-                f"line(s) in {ctx.config.tunemymusic_csv_path.name}"
-            )
+        published = 0
 
         try:
             ledger = open_hash_index(ctx.config.hash_index_path)
@@ -1048,6 +1137,16 @@ class TributeQuarantineStage(BaseStage):
                     # a row whose file is gone, which Ghost finds. The other
                     # order can lose a file with nothing recorded as gone.
                     source.unlink()
+                    # Only a completed deletion contributes an original
+                    # (CodeRabbit, #368). Publication is best effort: the
+                    # file is gone, so a wanted-list failure must not turn
+                    # the delete into an error. The lines are queued for the
+                    # next run instead of being lost.
+                    try:
+                        published += self._publish_wanted(ctx, wanted.get(row["id"], []), reason)
+                    except Exception as exc:  # noqa: BLE001 -- file already gone
+                        self._queue_wanted_retry(ctx, wanted.get(row["id"], []), reason, exc)
+                        result.notes.append(f"wanted list left for retry: {source.name}: {exc}")
                 except (OSError, sqlite3.Error) as exc:
                     ledger.rollback()
                     ctx.conn.rollback()
@@ -1056,7 +1155,13 @@ class TributeQuarantineStage(BaseStage):
                     # it without ever checking the deny list, and the next
                     # tribute scan then skipped the filed row for ever. HASHED
                     # is what DenyListStage processes (CodeRabbit, #368).
-                    self._defer(ctx, row, f"could not delete: {exc}")
+                    #
+                    # The stored identity is cleared too. Sentinel would skip
+                    # a HASHED row that still carries a hash, and DenyList
+                    # would then apply this file's denial to whatever is at
+                    # that path on the retry -- including a different
+                    # recording filed there meanwhile (CodeRabbit, #368).
+                    self._defer(ctx, row, f"could not delete: {exc}", clear_hash=True)
                     result.files_errored += 1
                     result.errors.append(f"{source.name}: {exc}")
                     continue
@@ -1091,6 +1196,11 @@ class TributeQuarantineStage(BaseStage):
         finally:
             ledger.close()
 
+        if named:
+            result.notes.append(
+                f"wanted list: {named} original(s) named, {published} new "
+                f"line(s) in {ctx.config.tunemymusic_csv_path.name}"
+            )
         if result.files_errored:
             result.success = False
 

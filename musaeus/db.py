@@ -890,7 +890,10 @@ def deny_hash(
             "INSERT INTO denied_hashes (audio_hash, reason, source_path) VALUES (?,?,?) "
             "ON CONFLICT(audio_hash) DO UPDATE SET "
             "reason = excluded.reason, source_path = excluded.source_path "
-            f"WHERE denied_hashes.reason IN ({marks})",
+            # DenyList trims before classifying, so promotion must trim too:
+            # an advisory reason with padding is enforced as advisory and
+            # would otherwise survive a real deletion (CodeRabbit, #368).
+            f"WHERE trim(denied_hashes.reason) IN ({marks})",
             (audio_hash, reason, source_path, *ADVISORY_REASONS),
         )
         return

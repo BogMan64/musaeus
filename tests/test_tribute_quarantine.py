@@ -1146,7 +1146,10 @@ def _survivor_conn(paths: list[Path]):
 
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, audio_hash TEXT)")
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, audio_hash TEXT, "
+        "full_hash TEXT)"
+    )
     for path in paths:
         conn.execute("INSERT INTO archive (file_path, audio_hash) VALUES (?, ?)", (str(path), "h"))
     row = conn.execute("SELECT * FROM archive ORDER BY id LIMIT 1").fetchone()
@@ -1340,3 +1343,202 @@ def test_a_failed_commit_after_the_unlink_defers_the_rest_of_the_batch(
     assert rows[str(one)] == "DELETED", "the deletion was not reconciled"
     assert rows[str(two)] == "HASHED", "the untouched match was left CATALOGUED"
     assert result.files_errored == 1
+
+
+def test_a_surviving_master_with_a_fallback_identity_is_still_a_copy(tmp_path, monkeypatch):
+    """Sentinel stores the whole-file hash when a decode times out.
+
+    A master row whose `audio_hash` equals its `full_hash` was never selected
+    by a query on the junk's PCM hash, so the audio it still holds was denied
+    as gone (CodeRabbit, #368).
+    """
+    import sqlite3
+
+    from musaeus.stages import _guards
+
+    master = tmp_path / "library" / "master.m4a"
+    master.parent.mkdir()
+    master.write_bytes(b"MASTER")
+    held = tmp_path / "junk.m4a"
+    held.write_bytes(b"JUNK")
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, "
+        "audio_hash TEXT, full_hash TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO archive (file_path, audio_hash, full_hash) VALUES (?,?,?)",
+        (str(held), "pcm-junk", None),
+    )
+    conn.execute(
+        "INSERT INTO archive (file_path, audio_hash, full_hash) VALUES (?,?,?)",
+        (str(master), "whole-master", "whole-master"),
+    )
+    row = conn.execute("SELECT * FROM archive ORDER BY id LIMIT 1").fetchone()
+    # The master decodes to the same audio the junk holds.
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "pcm-junk")
+
+    assert _guards.another_row_holds_it(conn, row) is True
+
+
+@pytest.mark.needs_symlinks
+def test_the_same_entry_through_a_symlinked_parent_is_not_a_copy(tmp_path, monkeypatch):
+    """One file spelled two ways is one copy, not a surviving duplicate.
+
+    A symlinked INBOX and the real folder gave the file two paths, so the
+    held copy looked duplicated and was kept for ever (CodeRabbit, #368).
+    """
+    import sqlite3
+
+    from musaeus.stages import _guards
+
+    real = tmp_path / "real"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    (real / "song.m4a").write_bytes(b"AUDIO")
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, "
+        "audio_hash TEXT, full_hash TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO archive (file_path, audio_hash) VALUES (?,?)",
+        (str(alias / "song.m4a"), "h"),
+    )
+    conn.execute(
+        "INSERT INTO archive (file_path, audio_hash) VALUES (?,?)",
+        (str(real / "song.m4a"), "h"),
+    )
+    row = conn.execute("SELECT * FROM archive ORDER BY id LIMIT 1").fetchone()
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "h")
+
+    assert _guards.another_row_holds_it(conn, row) is False
+
+
+def test_a_fallback_identity_is_checked_as_a_container_hash(tmp_path, monkeypatch):
+    """A timeout fallback is a whole-file digest, not a PCM one.
+
+    Comparing it with a PCM digest reported an unchanged file as a different
+    recording, so the junk was kept for ever (CodeRabbit, #368).
+    """
+    from musaeus.stages import _guards
+
+    p = tmp_path / "junk.m4a"
+    p.write_bytes(b"anything at all")
+    row = {"file_path": str(p), "audio_hash": "whole", "full_hash": "whole"}
+    monkeypatch.setattr(_guards, "file_hash", lambda path: "whole", raising=False)
+    monkeypatch.setattr(_guards, "audio_hash", lambda path, **kw: "pcm-digest")
+
+    assert _guards.identity_problem(row) == ""
+
+    monkeypatch.setattr(_guards, "file_hash", lambda path: "something else", raising=False)
+    assert _guards.identity_problem(row) == _guards.DIFFERENT_RECORDING
+
+
+def test_a_known_artists_medley_on_a_relaxing_album_names_its_songs(ctx, cfg):
+    """An album called "Relaxing ..." is weak junk evidence.
+
+    The medley check in _wanted_pairs dropped the known-artist flag, called a
+    real artist's medley sleep noise, and never asked TuneMyMusic for either
+    song (CodeRabbit, #368).
+    """
+    import csv
+
+    known = _make_row(ctx, "Rock/Real Artist/album/01.m4a", "Real Artist", "Known Song")
+    ctx.conn.execute(
+        "UPDATE archive SET finalized_at='2026-01-01 00:00:00' WHERE file_path=?",
+        (str(known),),
+    )
+    ctx.conn.commit()
+    _make_row(
+        ctx,
+        "Unsorted/medley.m4a",
+        "Real Artist",
+        "First Song / Second Song",
+        album="Relaxing Piano",
+    )
+
+    TributeQuarantineStage().run(ctx)
+
+    titles: list[str] = []
+    if cfg.tunemymusic_csv_path.exists():
+        with open(cfg.tunemymusic_csv_path, newline="", encoding="utf-8") as fh:
+            titles = [row[0] for row in list(csv.reader(fh))[1:]]
+    assert "First Song" in titles
+    assert "Second Song" in titles
+
+
+def test_a_knockoff_the_loop_keeps_contributes_no_original(ctx, cfg, monkeypatch):
+    """The preflight answer can be overturned just before the unlink.
+
+    The originals were written in preflight, so a file the loop then kept
+    still named its original on Grey's list (CodeRabbit, #368).
+    """
+    import csv
+
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx,
+        "Fake/kept.m4a",
+        "Karaoke Channel, The",
+        "Midnight Cruiser [In the Style of Steely Dan]",
+        audio_hash="junk",
+    )
+    calls = {"n": 0}
+
+    def changing(path, **kw):
+        calls["n"] += 1
+        return "junk" if calls["n"] == 1 else "a different recording"
+
+    monkeypatch.setattr(_guards, "audio_hash", changing)
+
+    result = TributeQuarantineStage().run(ctx)
+
+    assert path.exists(), "the file the loop refused must stay"
+    row = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()
+    assert row["status"] == "HASHED"
+    titles: list[str] = []
+    if cfg.tunemymusic_csv_path.exists():
+        with open(cfg.tunemymusic_csv_path, newline="", encoding="utf-8") as fh:
+            titles = [r[0] for r in list(csv.reader(fh))[1:]]
+    assert "Midnight Cruiser" not in titles
+    assert result.files_changed == 0
+
+
+def test_a_failed_unlink_clears_the_hash_for_the_retry(ctx, cfg, monkeypatch):
+    """The denial is already committed, and the row must not keep its hash.
+
+    Sentinel skips a HASHED row that still carries a hash, so DenyList would
+    apply this file's denial to whatever sits at the path on the retry --
+    including a replacement (CodeRabbit, #368).
+    """
+    from musaeus.stages import _guards
+
+    path = _make_row(
+        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The", audio_hash="junk"
+    )
+    monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "junk")
+    real_unlink = Path.unlink
+
+    def refuse(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("the file is locked")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+
+    TributeQuarantineStage().run(ctx)
+
+    row = ctx.conn.execute(
+        "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()
+    assert row["status"] == "HASHED"
+    assert row["audio_hash"] is None, "a retry must re-hash the file before DenyList acts"

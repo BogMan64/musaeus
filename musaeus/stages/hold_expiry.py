@@ -278,7 +278,8 @@ class HoldExpiryStage(BaseStage):
             for path, root in expired:
                 result.files_processed += 1
                 row = ctx.conn.execute(
-                    "SELECT id, status, artist, title, audio_hash, file_path FROM archive WHERE file_path = ?",
+                    "SELECT id, status, artist, title, audio_hash, full_hash, file_path "
+                    "FROM archive WHERE file_path = ?",
                     (str(path),),
                 ).fetchone()
                 why = (

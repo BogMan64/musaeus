@@ -206,8 +206,8 @@ class TestStageHooksAreCorrectlyBound:
         conn.row_factory = sqlite3.Row
         conn.execute(
             "CREATE TABLE archive (id INTEGER, file_path TEXT, artist TEXT, title TEXT, "
-            "album TEXT, audio_hash TEXT, genre TEXT, status TEXT, bpm REAL, "
-            "rg_tagged_at TEXT, finalized_at TEXT)"
+            "album TEXT, audio_hash TEXT, full_hash TEXT, genre TEXT, status TEXT, "
+            "bpm REAL, rg_tagged_at TEXT, finalized_at TEXT)"
         )
         conn.execute("CREATE TABLE duplicates (group_id TEXT, status TEXT)")
         conn.commit()
@@ -244,8 +244,8 @@ class TestStageHooksAreCorrectlyBound:
         conn.row_factory = sqlite3.Row
         conn.execute(
             "CREATE TABLE archive (id INTEGER, file_path TEXT, artist TEXT, title TEXT, "
-            "album TEXT, audio_hash TEXT, genre TEXT, status TEXT, bpm REAL, "
-            "rg_tagged_at TEXT, finalized_at TEXT)"
+            "album TEXT, audio_hash TEXT, full_hash TEXT, genre TEXT, status TEXT, "
+            "bpm REAL, rg_tagged_at TEXT, finalized_at TEXT)"
         )
         conn.execute("CREATE TABLE duplicates (group_id TEXT, status TEXT)")
         conn.commit()

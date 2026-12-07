@@ -22,7 +22,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from ..hasher import HasherTimeout, audio_hash
+from ..hasher import HasherTimeout, audio_hash, file_hash
 
 #: `identity_problem`'s answers. Constants so the caller can tell "the decoder
 #: refused this file" from "the check never finished" and from "this is another
@@ -39,14 +39,37 @@ UNCHECKED = (
 DIFFERENT_RECORDING = "the file at that path is now a different recording"
 
 
-def _physical(path: Path) -> Path:
-    """The physical file a path points at, link and all.
+def _optional(row, key: str):
+    """A row's field, or None when this query did not select it.
 
-    For deciding whether two spellings name the same bytes. Note the caller
-    needs to know which of them is the directory entry being removed: a
-    symlink to a file that is unlinked dangles, so it is not a surviving
-    copy, while a symlink that is itself the entry being unlinked leaves its
-    target in place (CodeRabbit, #368).
+    Rows reach these guards as dicts and as sqlite3.Row, and a missing key
+    raises KeyError on one and IndexError on the other.
+    """
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _physical(path: Path) -> Path:
+    """The directory entry, with its parent chain resolved and its name kept.
+
+    For deciding whether two spellings name the same ENTRY. A symlinked
+    INBOX and the real folder give one file two spellings; resolving the
+    parents makes them equal. The LAST component is kept, so a hard link is
+    a different entry and a symlink filed as a duplicate is its own entry.
+    """
+    try:
+        return path.parent.resolve() / path.name
+    except (OSError, RuntimeError):
+        return path
+
+
+def _resolved(path: Path) -> Path:
+    """The file a path really points at, link and all.
+
+    For a symlink that would dangle when another entry is unlinked: its
+    target is what matters, not its own name (CodeRabbit, #368).
     """
     try:
         return path.resolve()
@@ -62,6 +85,8 @@ def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
     confirmed absence. None when a candidate exists but could not be decoded,
     so nothing proves either way -- a decode failure is not a mismatch, and
     denying on it could refuse audio that still survives (CodeRabbit, #359).
+    The held row's own identity being a container hash is also None: a PCM
+    decode of any survivor can never equal it, so the question is unprovable.
 
     The deny guard asked only whether another ROW carried the hash, so a GHOST
     row -- or a row whose file was downmixed or re-encoded since -- stopped the
@@ -69,13 +94,26 @@ def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
     the promise that deleted audio is refused if it comes back. A real file is
     required, and it is asked for its audio rather than trusted (audit
     2026-12-01, M2).
+
+    A row whose stored identity is Sentinel's whole-file timeout fallback
+    (`audio_hash == full_hash`) can never match a strict PCM hash, so it is
+    asked for its PCM hash like any other candidate. Without that, a surviving
+    master that once timed out did not count, and the audio it still holds was
+    denied (CodeRabbit, #368).
     """
     held = row["audio_hash"]
     if not held:
         return False
+    full = _optional(row, "full_hash")
+    if full and held == full:
+        # The held row's own identity is a container hash; a strict decode of
+        # any survivor can never equal it, so nothing here can prove a copy
+        # exists. Keep the file rather than deny on an unprovable question.
+        return None
     uncertain = False
     source_entry = Path(row["file_path"])
     source = _physical(source_entry)
+    source_target = _resolved(source_entry)
     # Only a symlink whose target IS the entry about to be unlinked dangles.
     # When the entry is itself a symlink (a held duplicate that points at its
     # catalogued master), the unlink removes the link and leaves the target,
@@ -83,17 +121,23 @@ def another_row_holds_it(conn: sqlite3.Connection, row) -> bool | None:
     # (CodeRabbit, #368).
     entry_is_link = source_entry.is_symlink()
     for other in conn.execute(
-        "SELECT file_path FROM archive WHERE audio_hash = ? AND id != ?",
-        (held, row["id"]),
+        "SELECT file_path FROM archive WHERE id != ? AND ("
+        " audio_hash = ? OR (full_hash IS NOT NULL AND trim(full_hash) != ''"
+        " AND audio_hash = full_hash))",
+        (row["id"], held),
     ).fetchall():
         path = Path(other["file_path"])
         if not path.is_file():
             continue
-        # A symlink to the file being removed is not a surviving copy: once
-        # the source goes, the link dangles and the same audio can arrive
-        # again. Hard links keep their own path, so they still count
-        # (CodeRabbit, #368).
-        if not entry_is_link and path.is_symlink() and _physical(path) == source:
+        # The same directory entry reached through a symlinked parent
+        # (INBOX/song.m4a vs /real/song.m4a): one file, not two copies, and
+        # it goes with this unlink whatever the entry is (CodeRabbit, #368).
+        if _physical(path) == source:
+            continue
+        # A symlink to the file being removed dangles once the entry goes, so
+        # it is not a surviving copy. A hard link keeps its own name and still
+        # counts; a symlink entry leaves its target in place (CodeRabbit, #368).
+        if not entry_is_link and path.is_symlink() and _resolved(path) == source_target:
             continue
         try:
             if audio_hash(path, strict=True) == held:
@@ -115,10 +159,22 @@ def identity_problem(row) -> str:
     A timeout, a missing ffmpeg or an I/O error is `UNCHECKED`, never
     `UNDECODABLE`: the check did not finish, so it says nothing about the
     file, and the caller keeps it for a later run (CodeRabbit, #360).
+
+    A stored identity that is Sentinel's whole-file timeout fallback
+    (`audio_hash == full_hash`) is resolved as a container hash, not compared
+    with a PCM digest. Comparing the two reported an unchanged file as a
+    different recording, so the junk was kept for ever (CodeRabbit, #368).
     """
     path = Path(row["file_path"])
     if not path.is_file():
         return "the file is not there"
+    stored = _optional(row, "audio_hash")
+    full = _optional(row, "full_hash")
+    if stored and full and stored == full:
+        try:
+            return "" if file_hash(path) == stored else DIFFERENT_RECORDING
+        except OSError:
+            return UNCHECKED
     try:
         current = audio_hash(path, strict=True)
     except HasherTimeout:
