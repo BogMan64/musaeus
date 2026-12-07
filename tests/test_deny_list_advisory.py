@@ -19,7 +19,8 @@ worth surfacing; they just no longer act on their own.
 
 from __future__ import annotations
 
-from musaeus.stages.deny_list import _ADVISORY_REASONS, _is_advisory
+from musaeus.db import ADVISORY_REASONS
+from musaeus.stages.deny_list import _is_advisory
 
 _BACKFILL = "absent from the library at the 2026-08-24 backfill; cause unrecorded"
 
@@ -52,4 +53,4 @@ def test_advisory_list_is_exact_not_substring() -> None:
     """Matching loosely would let a longer reason that merely contains the
     advisory text slip through unenforced."""
     assert _is_advisory(_BACKFILL + " and deliberately purged") is False
-    assert _BACKFILL in _ADVISORY_REASONS
+    assert _BACKFILL in ADVISORY_REASONS
