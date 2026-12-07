@@ -239,9 +239,8 @@ def owned_pairs_batch(
     for r in rows:
         row_artist, row_title = r[0], r[1]
         for artist, title in pairs:
-            if (
-                row_artist.startswith(artist.lower()[:14])
-                and row_title.startswith(title.lower()[:14])
+            if row_artist.startswith(artist.lower()[:14]) and row_title.startswith(
+                title.lower()[:14]
             ):
                 owned.add((artist, title))
     return owned
@@ -296,9 +295,7 @@ def wanted_pairs(
         result.append(None)
 
     # One SQL statement for the whole batch instead of one query per pair.
-    owned = owned_pairs_batch(
-        conn, [(c, s) for _, c, s in check], exclude_paths=exclude_paths
-    )
+    owned = owned_pairs_batch(conn, [(c, s) for _, c, s in check], exclude_paths=exclude_paths)
     owned_lower = {(a.lower(), s.lower()) for a, s in owned}
     for idx, credited, song in check:
         if (credited.lower(), song.lower()) not in owned_lower:

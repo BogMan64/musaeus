@@ -918,7 +918,9 @@ class TestWantedListExport:
         assert header == "source,artist,title,album,reason,wanted"
         assert "Steely Dan - Midnight Cruiser" in row
 
-    def test_a_retagged_file_wants_its_current_tags_not_the_db_ones(self, ctx, cfg, monkeypatch) -> None:
+    def test_a_retagged_file_wants_its_current_tags_not_the_db_ones(
+        self, ctx, cfg, monkeypatch
+    ) -> None:
         """Grey retagged the arrival after the scan: the wanted line must name
         the original the file now credits, not the stale row tags
         (CodeRabbit, #368)."""
@@ -932,7 +934,9 @@ class TestWantedListExport:
             artist="Karaoke Channel, The",
             title="Midnight Cruiser [In the Style of Steely Dan]",
         )
-        monkeypatch.setattr(_tribute, "_classification_problem", _REAL_CLASSIFICATION, raising=False)
+        monkeypatch.setattr(
+            _tribute, "_classification_problem", _REAL_CLASSIFICATION, raising=False
+        )
         monkeypatch.setattr(
             _tribute,
             "_current_tags",
@@ -1736,9 +1740,7 @@ def test_an_interrupt_after_the_unlink_keeps_the_deleted_row(ctx, cfg, monkeypat
             raise KeyboardInterrupt
         return real_publish(self, ctx_, pairs, reason)
 
-    monkeypatch.setattr(
-        TributeQuarantineStage, "_publish_wanted", interrupt_on_publish
-    )
+    monkeypatch.setattr(TributeQuarantineStage, "_publish_wanted", interrupt_on_publish)
 
     with pytest.raises(KeyboardInterrupt):
         TributeQuarantineStage().run(ctx)
@@ -1774,9 +1776,7 @@ def test_a_header_only_delete_list_does_not_verify(ctx, cfg, monkeypatch):
 
     from musaeus.stages.tribute_quarantine import TributeQuarantineStage
 
-    path = _make_row(
-        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The"
-    )
+    path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
     path.unlink()  # the file really went
 
     # Log the deletion as the stage would, so we reach the list check.
@@ -1817,9 +1817,7 @@ def test_a_delete_list_with_data_rows_verifies(ctx, cfg, monkeypatch):
 
     from musaeus.stages.tribute_quarantine import TributeQuarantineStage
 
-    path = _make_row(
-        ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The"
-    )
+    path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
     path.unlink()  # the file really went
 
     # Log the deletion as the stage would, so we reach the list check.
@@ -1843,7 +1841,9 @@ def test_a_delete_list_with_data_rows_verifies(ctx, cfg, monkeypatch):
     with open(good_list, "w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(["source", "artist", "title", "album", "reason", "wanted"])
-        writer.writerow([str(path), "Karaoke Channel, The", "Song", "", "artist_pattern: karaoke", ""])
+        writer.writerow(
+            [str(path), "Karaoke Channel, The", "Song", "", "artist_pattern: karaoke", ""]
+        )
 
     stage = TributeQuarantineStage()
     stage._delete_list_path = good_list
@@ -1911,11 +1911,13 @@ def test_a_failed_retry_file_is_reported_not_claimed(ctx, cfg, monkeypatch):
     )
     monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "junk")
     monkeypatch.setattr(
-        _tribute.TributeQuarantineStage, "_publish_wanted",
+        _tribute.TributeQuarantineStage,
+        "_publish_wanted",
         lambda self, *a, **k: (_ for _ in ()).throw(OSError("disk full")),
     )
     monkeypatch.setattr(
-        _tribute.TributeQuarantineStage, "_queue_wanted_retry",
+        _tribute.TributeQuarantineStage,
+        "_queue_wanted_retry",
         lambda self, *a, **k: None,
     )
 
@@ -1929,7 +1931,9 @@ def test_a_failed_retry_file_is_reported_not_claimed(ctx, cfg, monkeypatch):
     # The notes must not claim the wanted line was queued for retry.
     assert not any("left for retry" in n for n in result.notes), result.notes
     # But the failure should be reported somewhere.
-    assert any("retry" in n.lower() for n in result.notes + result.errors), result.notes + result.errors
+    assert any("retry" in n.lower() for n in result.notes + result.errors), (
+        result.notes + result.errors
+    )
 
 
 def test_an_interrupt_before_the_unlink_leaves_the_row_undeleted(ctx, cfg, monkeypatch):

@@ -1281,16 +1281,11 @@ class TributeQuarantineStage(BaseStage):
                             # The retry file could not be saved: the original
                             # the knock-off named is lost unless Grey acts.
                             result.notes.append(
-                                f"wanted list could not be queued for retry: "
-                                f"{source.name}: {exc}"
+                                f"wanted list could not be queued for retry: {source.name}: {exc}"
                             )
-                            result.errors.append(
-                                f"wanted list retry failed: {source.name}: {exc}"
-                            )
+                            result.errors.append(f"wanted list retry failed: {source.name}: {exc}")
                         else:
-                            result.notes.append(
-                                f"wanted list left for retry: {source.name}: {exc}"
-                            )
+                            result.notes.append(f"wanted list left for retry: {source.name}: {exc}")
                         # The file stays: without the wanted line, deleting
                         # it would lose the original it named.
                         self._defer(ctx, row, "wanted line not published", clear_hash=True)
