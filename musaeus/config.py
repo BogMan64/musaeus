@@ -275,7 +275,7 @@ class MusicConfig:
                     "a held duplicate, so this is refused. Move "
                     "MUSAEUS_QUARANTINE outside Libraries/, or point the "
                     "library root elsewhere."
-                )
+                ) from None
             raise ValueError(
                 f"the duplicate hold resolves inside a disposable library tree: "
                 f"{hold} is under {disposable}. A held master cannot be rebuilt "
