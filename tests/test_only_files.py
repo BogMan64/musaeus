@@ -701,3 +701,109 @@ def _null_ctx():
         yield
 
     return _c()
+
+
+# ── Grey's batch rule, 2026-12-01: 10, then 50, then 100 ────────────────────
+#
+# `--only-file-batch` cuts the resolved list to the batch size. The
+# truncation tests fail on the parent commit because the option does not
+# exist there: argparse refuses it, so the run cannot be built at all. The
+# two "left whole" cases are controls.
+
+
+def _batch_db(tmp_path, n: int):
+    """A catalogue of *n* CATALOGUED rows and a list naming every one."""
+    db = tmp_path / "musaeus.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE archive (id INTEGER PRIMARY KEY, file_path TEXT, status TEXT)")
+    c.executemany(
+        "INSERT INTO archive (id, file_path, status) VALUES (?, ?, ?)",
+        [
+            (i, f"/vault/ALAC-Archival/Rock/Artist/Album/{i:03d}.m4a", "CATALOGUED")
+            for i in range(1, n + 1)
+        ],
+    )
+    c.commit()
+    c.close()
+    listing = tmp_path / "batch.txt"
+    listing.write_text("\n".join(str(i) for i in range(1, n + 1)) + "\n", encoding="utf-8")
+    return db, listing
+
+
+def _resolve_batch(tmp_path, monkeypatch, n: int, batch: int | None):
+    from musaeus import cli
+    from musaeus.only_files import STASH_KEY
+
+    db, listing = _batch_db(tmp_path, n)
+    monkeypatch.setattr(cli, "get_config", lambda: SimpleNamespace(db_path=db))
+    stash = cli._only_file_request(SimpleNamespace(only_file=str(listing), only_file_batch=batch))
+    resolved = cli._resolve_only_file(stash)
+    return resolved[STASH_KEY]
+
+
+def test_batch_one_keeps_the_first_ten_rows(tmp_path, monkeypatch):
+    assert _resolve_batch(tmp_path, monkeypatch, 25, 1) == list(range(1, 11))
+
+
+@pytest.mark.parametrize("batch,size", [(2, 50), (3, 100)])
+def test_batch_two_and_three_keep_fifty_and_a_hundred(tmp_path, monkeypatch, batch, size):
+    assert _resolve_batch(tmp_path, monkeypatch, 130, batch) == list(range(1, size + 1))
+
+
+def test_a_list_shorter_than_the_batch_is_left_whole(tmp_path, monkeypatch):
+    """Batch 3 on a 3-row list is those 3 rows, not an error and not padding."""
+    assert _resolve_batch(tmp_path, monkeypatch, 3, 3) == [1, 2, 3]
+
+
+def test_no_batch_keeps_the_whole_list(tmp_path, monkeypatch):
+    """The control: the switch still means "every row I named"."""
+    assert _resolve_batch(tmp_path, monkeypatch, 25, None) == list(range(1, 26))
+
+
+def test_the_batch_message_counts_the_list_before_the_cut(tmp_path, monkeypatch, capsys):
+    from musaeus import cli
+    from musaeus.only_files import STASH_KEY
+
+    db, listing = _batch_db(tmp_path, 25)
+    monkeypatch.setattr(cli, "get_config", lambda: SimpleNamespace(db_path=db))
+    stash = cli._only_file_request(SimpleNamespace(only_file=str(listing), only_file_batch=1))
+    resolved = cli._resolve_only_file(stash)
+    assert len(resolved[STASH_KEY]) == 10
+    assert "first 10 of 25 row(s)" in capsys.readouterr().out
+
+
+def test_a_batch_without_a_list_is_refused():
+    """`--only-file-batch 1` alone would run the whole catalogue while the
+    operator believed a batch was running. Refuse before any stage."""
+    from musaeus.cli import _build_parser, _only_file_request
+
+    args = _build_parser().parse_args(["normalize", "--only-file-batch", "1"])
+    with pytest.raises(SystemExit) as exc:
+        _only_file_request(args)
+    assert exc.value.code == 2
+
+
+def test_only_batches_one_two_and_three_exist():
+    """Grey's rule is 10, 50, 100 -- not an arbitrary number."""
+    from musaeus.cli import _build_parser
+
+    for value in (1, 2, 3):
+        args = _build_parser().parse_args(["normalize", "--only-file-batch", str(value)])
+        assert args.only_file_batch == value
+    for value in ("4", "0", "-1", "ten"):
+        with pytest.raises(SystemExit) as exc:
+            _build_parser().parse_args(["normalize", "--only-file-batch", value])
+        assert exc.value.code == 2
+
+
+def test_the_three_batch_stages_take_the_batch_flag_and_nothing_else_does():
+    import argparse
+
+    from musaeus.cli import _build_parser
+
+    parser = _build_parser()
+    subs = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    holders = {
+        name for name, sub in subs.choices.items() if "--only-file-batch" in sub.format_help()
+    }
+    assert holders == {"normalize", "tagger", "organize"}, holders

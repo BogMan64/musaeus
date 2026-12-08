@@ -225,9 +225,30 @@ def report(plan: list[tuple]) -> None:
             print(f"  not denied (keeper gone): id={r['id']} {r['artist']} - {r['title']}")
 
 
+def _plan_summary(plan: list[tuple]) -> str:
+    """Return a human-readable summary of the close plan, for dry-run mode."""
+    n_deny = sum(1 for _, d, _ in plan if d)
+    n_keep = sum(1 for _, d, _ in plan if not d)
+    lines = [f"would close {len(plan)} rows:"]
+    lines.append(f"  deny hash for {n_deny}; keep {n_keep} without deny")
+    for r, _d, why in plan:
+        if why:
+            lines.append(f"  not denied: id={r['id']} {r['artist']} - {r['title']} — {why}")
+        else:
+            lines.append(f"  denied: id={r['id']} {r['artist']} - {r['title']}")
+    return "\n".join(lines)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--execute", action="store_true")
+    how = ap.add_mutually_exclusive_group()
+    how.add_argument("--execute", action="store_true", help="apply the plan")
+    how.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="print the plan in full and write nothing",
+    )
     args = ap.parse_args()
 
     # The ambiguity is in the settings, not the database: refuse before any
@@ -243,9 +264,17 @@ def main() -> int:
             sys.exit(f"not found: {db} -- nothing written")
     conn = sqlite3.connect(str(DB), timeout=30)
     conn.row_factory = sqlite3.Row
-    report(plan_for(conn, still_gone(conn)))
+    plan = plan_for(conn, still_gone(conn))
+    report(plan)
+
+    if args.dry_run:
+        print("[DRY RUN] — no database or filesystem changes:")
+        print(_plan_summary(plan))
+        print("\nRerun without --dry-run to apply these changes.")
+        return 0
+
     if not args.execute:
-        print("[DRY] nothing written; rerun with --execute")
+        print("[DRY] nothing written; rerun with --execute or --dry-run")
         return 0
 
     print("backups:", backup(DB, "musaeus"), backup(HASH_INDEX, "hash_index"), sep="\n  ")

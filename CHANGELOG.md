@@ -51,6 +51,17 @@ removes them in reviewed batches. Full detail in the sections below.
   that way ran the whole catalogue while the operator believed a batch of ten
   was running.
 
+- `--only-file-batch {1,2,3}` on the same three stages: cut the resolved list
+  to Grey's batch sizes -- 1 = the first 10 rows, 2 = the first 50, 3 = the
+  first 100 -- so the next size is a switch rather than a hand-trimmed list.
+  Only the first N rows in the list's own order are kept; a list shorter than
+  the batch is left whole, and the run prints "first 10 of 25 row(s)" so the
+  count before the cut is visible. A batch given without `--only-file` is
+  refused with exit 2: silently ignoring it would run the whole catalogue
+  while the operator believed a batch was running.
+  `tests/test_only_files.py` fails on the old code (argparse:
+  `unrecognized arguments: --only-file-batch`).
+
 - `scripts/album_names/propose_album_names.py --only-file`: retry exactly the
   rows a service failed to answer, one archive id or file path per line.
   A transport failure is not an answer -- album fill leaves those rows

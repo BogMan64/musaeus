@@ -472,13 +472,26 @@ def _only_file_request(args: argparse.Namespace) -> dict:
     So the path travels and `_resolve_only_file` reads the list with the lock
     already held. A bad list still stops the run before any stage -- it is
     raised inside the lock instead of just before it.
+
+    If --only-file-batch is set, the stash also carries the batch number;
+    _resolve_only_file will truncate the resolved ids to the batch size.
     """
     raw = getattr(args, "only_file", None)
     if raw is None:
+        # A batch with no list would silently run the whole catalogue while
+        # the operator believed a batch was running -- the exact failure the
+        # switch exists to prevent, so refuse it here.
+        if getattr(args, "only_file_batch", None) is not None:
+            print("ERROR: --only-file-batch needs --only-file", file=sys.stderr)
+            raise SystemExit(2)
         return {}
     from .only_files import PATH_KEY
 
-    return {PATH_KEY: _require_only_file_path(raw)}
+    stash = {PATH_KEY: _require_only_file_path(raw)}
+    batch = getattr(args, "only_file_batch", None)
+    if batch is not None:
+        stash["only_file_batch"] = batch
+    return stash
 
 
 def _require_only_file_path(value: object) -> str:
@@ -508,6 +521,9 @@ def _resolve_only_file(stash: dict | None) -> dict:
     `_only_file_request`), or with no lock for a preview -- a preview changes
     nothing, so nothing can renumber the catalogue under it. Raises
     SystemExit(2) on an unusable list, with nothing touched.
+
+    If the stash carries ``only_file_batch`` (1, 2, or 3), only the first N ids
+    are kept: batch 1 → first 10, batch 2 → first 50, batch 3 → first 100.
     """
     stash = dict(stash or {})
     from .only_files import PATH_KEY, STASH_KEY
@@ -532,6 +548,17 @@ def _resolve_only_file(stash: dict | None) -> dict:
     except OnlyFileError as exc:
         print(f"ERROR: --only-file {raw}: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
+
+    # Apply batch truncation if requested. The count is taken before the cut:
+    # len(ids) afterwards is the batch size, not the list size.
+    batch = stash.get("only_file_batch")
+    if batch is not None:
+        limit = {1: 10, 2: 50, 3: 100}.get(batch)
+        if limit is not None and len(ids) > limit:
+            total = len(ids)
+            ids = ids[:limit]
+            print(f"  --only-file-batch {batch}: first {len(ids)} of {total} row(s)")
+
     print(f"  --only-file {raw}: {len(ids)} row(s)")
     stash[STASH_KEY] = ids
     return stash
@@ -2098,6 +2125,17 @@ def _build_parser() -> argparse.ArgumentParser:
             "entry before anything is written."
         ),
     )
+    normalize_p.add_argument(
+        "--only-file-batch",
+        type=int,
+        choices=(1, 2, 3),
+        default=None,
+        help=(
+            "Run only the first batch of rows: 1 = first 10 rows, 2 = first 50 rows, "
+            "3 = first 100 rows. Must be used with --only-file. Each batch must finish "
+            "with nothing to repair before the next size starts (Grey, 2026-12-01)."
+        ),
+    )
 
     # organize
     organize_p = sub.add_parser(
@@ -2111,6 +2149,17 @@ def _build_parser() -> argparse.ArgumentParser:
             "Limit this run to the rows named in PATH: one archive id or one "
             "path per line, # for comments. Fails on an unknown or ambiguous "
             "entry before anything is written."
+        ),
+    )
+    organize_p.add_argument(
+        "--only-file-batch",
+        type=int,
+        choices=(1, 2, 3),
+        default=None,
+        help=(
+            "Run only the first batch of rows: 1 = first 10 rows, 2 = first 50 rows, "
+            "3 = first 100 rows. Must be used with --only-file. Each batch must finish "
+            "with nothing to repair before the next size starts (Grey, 2026-12-01)."
         ),
     )
 
@@ -2183,6 +2232,17 @@ def _build_parser() -> argparse.ArgumentParser:
             "Limit this run to the rows named in PATH: one archive id or one "
             "path per line, # for comments. Fails on an unknown or ambiguous "
             "entry before anything is written."
+        ),
+    )
+    tagger_p.add_argument(
+        "--only-file-batch",
+        type=int,
+        choices=(1, 2, 3),
+        default=None,
+        help=(
+            "Run only the first batch of rows: 1 = first 10 rows, 2 = first 50 rows, "
+            "3 = first 100 rows. Must be used with --only-file. Each batch must finish "
+            "with nothing to repair before the next size starts (Grey, 2026-12-01)."
         ),
     )
 

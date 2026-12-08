@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from musaeus.db import open_db
+from musaeus.db import open_db, open_hash_index
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -229,3 +229,45 @@ def test_corrupted_exemption_uses_resolved_path(tmp_path, monkeypatch):
     _, deny, why = plan[0]
     assert not deny, "corrupted exemption must apply via resolved path"
     assert why == "corrupted: replacement wanted", why
+
+
+# ── --dry-run: the preview writes neither database nor backups ──────────────
+
+
+def _preview_fixture(tmp_path, monkeypatch):
+    """A live database with one incident row whose file is gone."""
+    script = _script(tmp_path, monkeypatch)
+    conn = open_db(script.DB)
+    missing = script.CFG.vault_root / "REVIEW" / "DUPES_MOVED" / "2026-11-11" / "a.m4a"
+    conn.execute(
+        "INSERT INTO archive (status, file_path, audio_hash, artist, title) "
+        "VALUES ('DUPE_REVIEW', ?, 'hash-a', 'Artist', 'Title')",
+        (str(missing),),
+    )
+    conn.commit()
+    conn.close()
+    open_hash_index(script.HASH_INDEX).close()
+    return script, missing
+
+
+def test_dry_run_reports_the_plan_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    """The preview exists so the 30-day close can be read before it runs.
+
+    It fails on the parent commit because the option does not exist there
+    (argparse: `unrecognized arguments: --dry-run`).
+    """
+    script, missing = _preview_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["musaeus_close_hand_deleted_rows.py", "--dry-run"])
+
+    assert script.main() == 0
+    out = capsys.readouterr().out
+    assert "would close 1 rows" in out
+
+    conn = sqlite3.connect(str(script.DB))
+    left = conn.execute(
+        "SELECT COUNT(*) FROM archive WHERE file_path = ?", (str(missing),)
+    ).fetchone()[0]
+    conn.close()
+    assert left == 1, "the preview deleted a row"
+    assert not list(script.BACKUPS.glob("*_pre_*.db")), "the preview made a backup"
+    assert not missing.exists()
