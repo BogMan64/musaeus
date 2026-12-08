@@ -924,11 +924,10 @@ class TestWantedListExport:
         """Grey retagged the arrival after the scan: the wanted line must name
         the original the file now credits, not the stale row tags
         (CodeRabbit, #368)."""
-        import csv
 
         from musaeus.stages import tribute_quarantine as _tribute
 
-        path = _make_row(
+        _make_row(
             ctx,
             "Fake/song.m4a",
             artist="Karaoke Channel, The",
@@ -1865,7 +1864,7 @@ def test_a_deleted_knockoff_still_names_its_original_when_interrupted(ctx, cfg, 
 
     from musaeus.stages import _guards
 
-    path = _make_row(
+    _make_row(
         ctx,
         "Fake/song.m4a",
         artist="Karaoke Channel, The",
@@ -1886,7 +1885,6 @@ def test_a_deleted_knockoff_still_names_its_original_when_interrupted(ctx, cfg, 
     # The unlink was interrupted, so the file still exists -- but the wanted
     # line must already be on TuneMyMusic.csv because it was published before
     # the unlink.
-    import csv
 
     rows = []
     if cfg.tunemymusic_csv_path.exists():
@@ -1899,8 +1897,8 @@ def test_a_failed_retry_file_is_reported_not_claimed(ctx, cfg, monkeypatch):
     """`_queue_wanted_retry` can fail to write the retry file. The run must
     not claim the wanted lines were queued when they were not (CodeRabbit,
     #368)."""
-    from musaeus.stages import tribute_quarantine as _tribute
     from musaeus.stages import _guards
+    from musaeus.stages import tribute_quarantine as _tribute
 
     path = _make_row(
         ctx,
