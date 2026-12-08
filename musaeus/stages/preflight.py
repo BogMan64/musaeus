@@ -693,7 +693,10 @@ class PreflightStage(BaseStage):
         # zero-mutation per BaseStage's contract, and a non-interactive
         # caller (cron, overnight, piped) gets no prompt at all, same
         # report-only behavior as before this feature existed.
-        if not dry_run and sys.stdin.isatty():
+        # `musaeus start` runs preflight itself, then the pipeline: the
+        # pipeline's own preflight must not ask the same two questions again.
+        # It still reports, and still stops the run on a blocking FAIL.
+        if not dry_run and sys.stdin.isatty() and not os.environ.get("MUSAEUS_START"):
             self._offer_installs(ok, warn, fail)
             self._offer_api_keys(ok)
 

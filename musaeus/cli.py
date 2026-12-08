@@ -2064,6 +2064,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # ── setup wizard ──────────────────────────────────────────────────────────
     sub.add_parser("setup", help="Run the setup wizard (paths + API keys)")
+    sub.add_parser(
+        "start",
+        help="Guided run: preflight, the inbox, archival-only or archival+Lossless, "
+        "then a summary and one confirm",
+    )
     sub.add_parser("reset", help="Wipe DB for a fresh start (confirms before deleting)")
 
     # ── individual stages ─────────────────────────────────────────────────────
@@ -2774,6 +2779,78 @@ def _pipeline_for_run(args) -> tuple[list, dict]:
     return pipeline, run_stash
 
 
+# ── musaeus start ─────────────────────────────────────────────────────────────
+
+
+class _StartPreflight(PreflightStage):
+    """Preflight that remembers its blocking FAILs for `musaeus start`.
+
+    The runner discards stage instances, and a lone preflight is report-only
+    (exit 0 even with FAILs), so the flow needs its own way to ask "would the
+    pipeline be stopped before it changes a file?" -- the same
+    blocking_failures / stops_the_run rule `musaeus run` uses.
+    """
+
+    blocking: list[str] = []
+
+    def _report(self, ctx: object, dry_run: bool) -> object:
+        result = super()._report(ctx, dry_run)  # type: ignore[arg-type]
+        type(self).blocking = list(self.blocking_failures)
+        return result
+
+
+def _start_preflight() -> tuple[int, list[str]]:
+    _StartPreflight.blocking = []
+    code = _run_pipeline([_StartPreflight], dry_run=False)
+    return code, list(_StartPreflight.blocking)
+
+
+def _start_pipeline() -> int:
+    """The same stages `musaeus run` uses, without asking preflight's questions."""
+    import os
+
+    os.environ["MUSAEUS_START"] = "1"
+    return _run_pipeline(DEFAULT_PIPELINE, dry_run=False, stash={"various_artists_no_mb": True})
+
+
+def _start_build_lossless() -> int:
+    """Refresh ALAC_Library from the masters, after the run."""
+    from argparse import Namespace
+
+    return _cmd_edition_build(
+        Namespace(
+            name="lossless",
+            budget_gb=None,
+            genre=None,
+            artist=None,
+            dry_run=False,
+            rebuild_missing=False,
+            limit=None,
+            workers=2,
+            rebake_compressed=False,
+            lossy=None,
+        )
+    )
+
+
+def _cmd_start() -> int:
+    """The guided first run. Interactive only: it asks, so it needs a terminal."""
+    if not sys.stdin.isatty():
+        print(
+            "ERROR: musaeus start asks questions, so it needs a terminal. "
+            "Use 'musaeus run' for cron, pipes or scripts.",
+            file=sys.stderr,
+        )
+        return 2
+    from .start import run_start
+
+    return run_start(
+        preflight=_start_preflight,
+        run_pipeline=_start_pipeline,
+        build_lossless=_start_build_lossless,
+    )
+
+
 def main() -> None:
     from . import utf8_stdio
 
@@ -2880,6 +2957,9 @@ def main() -> None:
         os.environ["MUSAEUS_PROGRESS"] = "1" if show_progress else "0"
 
         # ── pipeline commands ─────────────────────────────────────────────────
+
+        if command == "start":
+            sys.exit(_cmd_start())
 
         if command == "run":
             if getattr(args, "reset", False):

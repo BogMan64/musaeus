@@ -24,6 +24,7 @@ the successor to ORPHEUS.
 ## Quick start
 
 ```bash
+musaeus start                 # guided: setup if needed, preflight, inbox, archive/library
 musaeus setup                 # choose a vault folder; optional API keys
 cp ~/Downloads/*.flac /path/to/vault/INBOX/      # COPIES of your files
 musaeus preflight             # is everything it needs installed?
@@ -288,7 +289,7 @@ options. The ones used most:
 
 | | |
 |---|---|
-| `setup`, `preflight`, `status`, `runs` | configure; check the machine; what is in the catalogue; past runs |
+| `start`, `setup`, `preflight`, `status`, `runs` | the guided first run; configure; check the machine; what is in the catalogue; past runs |
 | `run`, `plan` | the pipeline; a read-only preview |
 | `doctor`, `bitrot`, `deep-scan`, `health-report` | checks |
 | `dedupe`, `possible-dupes` | choose duplicates by hand; list pairs that may be one song |
