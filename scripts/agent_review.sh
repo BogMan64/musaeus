@@ -19,6 +19,8 @@
 #   scripts/agent_review.sh <slug> [task text...]
 #   scripts/agent_review.sh --base HEAD~3 --model glm-failover/glm-5.2 \
 #       dupes "does dupe_resolver still repath issues?"
+# Options may come before or after the slug; `--` ends them, so task text
+# that starts with a dash needs it.
 #
 # The slug names the findings file: letters, digits, dot, dash or underscore,
 # at most 80 characters.
@@ -61,22 +63,30 @@ die() { printf 'agent_review: %s\n' "$1" >&2; exit "${2:-2}"; }
 
 usage() { awk 'NR>1 && /^set -euo/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; }
 
+# Options are parsed wherever they appear, because a flag after the slug used
+# to become task text: `dupes --dry-run "..."` ran a real, paid review.
+POSITIONAL=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --model)         MODEL="${2:?--model needs a value}"; shift 2 ;;
-        --base)          BASE_REF="${2:?--base needs a value}"; shift 2 ;;
-        --out-dir)       OUT_DIR="${2:?--out-dir needs a value}"; shift 2 ;;
-        --worktree-root) WT_ROOT="${2:?--worktree-root needs a value}"; shift 2 ;;
+        --model|--base|--out-dir|--worktree-root)
+            [ $# -ge 2 ] || die "$1 needs a value"
+            case "$1" in
+                --model)         MODEL=$2 ;;
+                --base)          BASE_REF=$2 ;;
+                --out-dir)       OUT_DIR=$2 ;;
+                --worktree-root) WT_ROOT=$2 ;;
+            esac
+            shift 2 ;;
         --keep)          KEEP=1; shift ;;
         --dry-run)       DRY_RUN=1; shift ;;
         -h|--help)       usage; exit 0 ;;
-        --)              shift; break ;;
+        --)              shift; POSITIONAL+=("$@"); break ;;
         -*)              die "unknown option: $1" ;;
-        *)               break ;;
+        *)               POSITIONAL+=("$1"); shift ;;
     esac
 done
 
-SLUG="${1:-}"
+SLUG="${POSITIONAL[0]:-}"
 [ -n "$SLUG" ] || { usage; die "a slug is required"; }
 # The slug names both the worktree directory and the findings file. Refuse
 # anything that cannot be one short path component before a directory or a
@@ -87,8 +97,7 @@ case "$SLUG" in
         die "the slug must be letters, digits, dot, dash or underscore, and not start with a dot: '$SLUG'" ;;
 esac
 [ "${#SLUG}" -le 80 ] || die "the slug must be 80 characters or fewer: '$SLUG'"
-shift || true
-TASK="$*"
+TASK="${POSITIONAL[*]:1}"
 [ -n "$TASK" ] || die "say what to review"
 
 REPO=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git worktree"

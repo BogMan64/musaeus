@@ -247,6 +247,51 @@ def test_a_relative_out_dir_is_resolved_against_the_repository(tmp_path, repo):
     assert not (sub / "docs").exists(), "a stray tree was created under the working directory"
 
 
+def test_a_flag_after_the_slug_is_still_parsed(tmp_path, repo):
+    """`dupes --dry-run "..."` must print the plan, not run a paid review."""
+    path, base, _ = repo
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    marker = tmp_path / "reviewer-was-called"
+    stub = stub_dir / "opencode"
+    stub.write_text(f"#!/usr/bin/env bash\ntouch '{marker}'\necho hi\n", encoding="utf-8")
+    stub.chmod(0o755)
+    out = tmp_path / "findings"
+
+    env = dict(os.environ)
+    env["PATH"] = f"{stub_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--out-dir", str(out), "slot", "--dry-run", "task"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert "model" in done.stdout
+    assert not marker.exists(), "the reviewer was called despite --dry-run"
+    assert not out.exists() and not (tmp_path / "worktrees").exists(), "a dry run created a directory"
+
+
+def test_a_missing_option_value_exits_two(tmp_path, repo):
+    path, _, _ = repo
+    for flag in ("--model", "--base", "--out-dir", "--worktree-root"):
+        done = subprocess.run(
+            ["bash", str(SCRIPT), flag],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        assert done.returncode == 2, (flag, done.returncode)
+        assert done.stderr.startswith("agent_review: "), (flag, done.stderr)
+        assert f"{flag} needs a value" in done.stderr, (flag, done.stderr)
+
+
 def test_a_worktree_root_inside_the_repository_is_refused(tmp_path, repo):
     path, base, _ = repo
     before = git(path, "worktree", "list").stdout

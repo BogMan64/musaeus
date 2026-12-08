@@ -115,7 +115,8 @@ scripts/agent_review.sh --out-dir docs/reviews dupes "keep this one with the bra
 
 Set `OPENCODE_REVIEW_MODEL` to change the default model. The slug names the
 findings file: letters, digits, dot, dash or underscore, at most 80
-characters.
+characters. Options may appear before or after the slug; `--` ends them, so
+task text that starts with a dash needs it.
 
 Run the script from inside the worktree you want reviewed: the repository is
 whichever one contains the current directory. A relative `--out-dir` is taken
