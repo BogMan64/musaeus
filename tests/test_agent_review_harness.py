@@ -247,6 +247,93 @@ def test_a_relative_out_dir_is_resolved_against_the_repository(tmp_path, repo):
     assert not (sub / "docs").exists(), "a stray tree was created under the working directory"
 
 
+def test_a_flag_shaped_value_is_not_swallowed(tmp_path, repo):
+    """`--model --dry-run` must not take the flag as a model and run a review."""
+    path, base, _ = repo
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    marker = tmp_path / "reviewer-was-called"
+    stub = stub_dir / "opencode"
+    stub.write_text(f"#!/usr/bin/env bash\ntouch '{marker}'\necho hi\n", encoding="utf-8")
+    stub.chmod(0o755)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{stub_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--model", "--dry-run", "slot", "task"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 2, done.stdout
+    assert "needs a value" in done.stderr
+    assert not marker.exists(), "the reviewer was called with '--dry-run' as its model"
+    assert not (tmp_path / "worktrees").exists(), "a refused run created a directory"
+
+
+def test_missing_opencode_is_caught_before_the_snapshot(tmp_path, repo):
+    path, base, _ = repo
+    before = git(path, "count-objects", "-v").stdout.splitlines()[0]
+    env = dict(os.environ)
+    env["PATH"] = "/usr/bin:/bin"  # git and bash, but no opencode
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "slot", "task"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    after = git(path, "count-objects", "-v").stdout.splitlines()[0]
+
+    assert done.returncode == 2, done.stdout
+    assert "opencode is not on PATH" in done.stderr
+    assert after == before, "the run wrote a snapshot before noticing the reviewer was missing"
+
+
+def test_an_out_dir_under_the_worktree_leaves_nothing(tmp_path, repo):
+    """Fit out-dir inside the worktree path and `git worktree add` fails."""
+    path, base, _ = repo
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "opencode"
+    stub.write_text("#!/usr/bin/env bash\necho hi\n", encoding="utf-8")
+    stub.chmod(0o755)
+    # Pin the timestamp so the dry run and the real run name one worktree.
+    clock = bin_dir / "date"
+    clock.write_text("#!/usr/bin/env bash\nprintf '2026-01-01-000000\\n'\n", encoding="utf-8")
+    clock.chmod(0o755)
+    wt_root = tmp_path / "worktrees"
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    plan = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--worktree-root", str(wt_root),
+         "--dry-run", "slot", "task"],
+        cwd=path, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert plan.returncode == 0, plan.stderr
+    wt = Path(next(line.split(":", 1)[1].strip() for line in plan.stdout.splitlines()
+                   if line.startswith("worktree")))
+
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--worktree-root", str(wt_root),
+         "--out-dir", str(wt / "reports"), "slot", "task"],
+        cwd=path, env=env, capture_output=True, text=True, timeout=120,
+    )
+
+    assert done.returncode == 1, done.stdout
+    assert "git worktree add failed" in done.stderr
+    assert not wt.exists(), "the failed run left its worktree directory"
+    assert not wt_root.exists(), "the failed run left its worktree root"
+
+
 def test_a_flag_after_the_slug_is_still_parsed(tmp_path, repo):
     """`dupes --dry-run "..."` must print the plan, not run a paid review."""
     path, base, _ = repo

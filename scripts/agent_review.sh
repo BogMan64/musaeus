@@ -19,6 +19,7 @@
 #   scripts/agent_review.sh <slug> [task text...]
 #   scripts/agent_review.sh --base HEAD~3 --model glm-failover/glm-5.2 \
 #       dupes "does dupe_resolver still repath issues?"
+#   scripts/agent_review.sh dupes --dry-run "does dupe_resolver still repath?"
 # Options may come before or after the slug; `--` ends them, so task text
 # that starts with a dash needs it.
 #
@@ -70,6 +71,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --model|--base|--out-dir|--worktree-root)
             [ $# -ge 2 ] || die "$1 needs a value"
+            case "$2" in
+                --*) die "$1 needs a value (got the option '$2')" ;;
+            esac
             case "$1" in
                 --model)         MODEL=$2 ;;
                 --base)          BASE_REF=$2 ;;
@@ -173,6 +177,12 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # Built here and not earlier: --dry-run must create nothing in the repository.
+# Missing reviewer is checked before the snapshot: the check used to sit
+# after it, so a dirty tree plus `--base` wrote a commit that nothing refers
+# to before exiting.
+command -v opencode >/dev/null \
+    || die "opencode is not on PATH (run with --dry-run to see the plan)"
+
 # `git stash create` snapshots tracked changes and deletions without touching
 # the working tree or the stash list; it cannot hold new files, so those are
 # copied in afterwards. It also always hangs the snapshot off HEAD, and a
@@ -202,8 +212,6 @@ fi
 # otherwise the base itself (BASE == HEAD and nothing to re-parent).
 REVIEW_COMMIT="${SNAP:-$BASE}"
 
-command -v opencode >/dev/null \
-    || die "opencode is not on PATH (run with --dry-run to see the plan)"
 [ ! -e "$WT" ] || die "a worktree already exists at $WT"
 # Both directories exist before the worktree does, so a bad --out-dir fails
 # while there is still nothing to clean up.
@@ -212,7 +220,7 @@ mkdir -p "$OUT_DIR" || { rmdir "$WT_ROOT" 2>/dev/null || true
     die "cannot create the findings directory: $OUT_DIR" 1; }
 
 git -C "$REPO" worktree add --detach --quiet "$WT" "$REVIEW_COMMIT" \
-    || { rmdir "$OUT_DIR" "$WT_ROOT" 2>/dev/null || true
+    || { rmdir "$OUT_DIR" "$WT" "$WT_ROOT" 2>/dev/null || true
          die "git worktree add failed: $WT" 1; }
 
 LIST=$(mktemp) BODY=$(mktemp) LOG=$(mktemp)
