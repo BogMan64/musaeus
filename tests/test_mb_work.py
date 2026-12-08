@@ -330,3 +330,65 @@ def test_a_live_bracket_stays_in_the_album_key():
 def test_a_bracket_inside_a_bracket_is_peeled_too(nested, plain):
     """CodeRabbit, review of #276: a live mark inside an edition bracket still counts."""
     assert mw.album_key(nested) == mw.album_key(plain)
+
+
+# ── every pair left alone is named, and the decision is unchanged ───────────
+
+
+@pytest.mark.parametrize(
+    ("b", "reason"),
+    [
+        (_row(2, "Song", duration=40.0), "a copy under half the other's length"),
+        (_row(2, "Song", duration=180.0, kept_by_person_at="2026-10-01"), "a copy kept by hand"),
+    ],
+)  # fmt: skip
+def test_a_pair_left_alone_is_named_with_its_reason(b, reason):
+    pairs, rejected = mw.song_decisions([_row(1, "Song"), b], set())
+    assert pairs == []
+    assert [(keeper["id"], loser["id"], why) for keeper, loser, why in rejected] == [(1, 2, reason)]
+
+
+def test_a_pair_already_grouped_is_named_too():
+    a, b = _row(1, "Song"), _row(2, "Song (Single Version)")
+    pairs, rejected = mw.song_decisions([a, b], {frozenset(("h1", "h2"))})
+    assert pairs == []
+    assert [why for _, _, why in rejected] == ["already in one duplicate group"]
+
+
+def test_the_preview_counts_what_it_leaves_alone(ctx):
+    """The guards are unchanged; the preview now says what they left alone.
+
+    Fails on the parent commit because the note names only the pairs it would
+    stage, so a copy under half the other's length disappears silently.
+    """
+    ctx.conn.execute(
+        "UPDATE archive SET mb_work_ids = 'w1', mb_work_artist = 'The Police' "
+        "WHERE file_path IN ('/l/0.m4a', '/l/1.m4a')"
+    )
+    ctx.conn.execute("UPDATE archive SET duration = 40.0 WHERE file_path = '/l/1.m4a'")
+    ctx.conn.commit()
+
+    result = mw.MBWorkStage().dry_run(ctx)
+    note = " ".join(result.notes)
+
+    assert "1 pair(s) left alone" in note, note
+    assert "a copy under half the other's length: 1" in note, note
+
+
+def test_the_run_note_counts_what_it_leaves_alone(ctx, monkeypatch):
+    answers = {
+        "rec-studio": (["w1"], "The Police", set()),
+        "rec-live": (["w1"], "The Police", set()),
+    }
+    monkeypatch.setattr(mw, "recording_works", lambda rec: answers[rec])
+    monkeypatch.setattr(mw, "_MB_RATE_S", 0)
+    ctx.conn.execute("UPDATE archive SET duration = 40.0 WHERE file_path = '/l/1.m4a'")
+    ctx.conn.commit()
+
+    result = mw.MBWorkStage().execute(ctx)
+    note = " ".join(result.notes)
+
+    assert "1 pair(s) left alone" in note, note
+    assert "a copy under half the other's length: 1" in note, note
+    # And nothing was staged, exactly as before.
+    assert ctx.conn.execute("SELECT COUNT(*) FROM duplicates").fetchone()[0] == 0

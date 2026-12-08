@@ -62,6 +62,13 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Changed
 
+- `mb-work` now counts and names every pair of one song it leaves alone, in
+  the preview and in the run's note: a copy under half the other's length, a
+  copy kept by hand, a pair already grouped, the same audio, no audio
+  identity. The guards and the keep rule are unchanged -- only the silence
+  is gone, so Grey can see what MusicBrainz found and the rules protected
+  without opening the database (Grey, 2026-12-08).
+
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to

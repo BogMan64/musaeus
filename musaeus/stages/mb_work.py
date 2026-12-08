@@ -14,6 +14,8 @@ Left alone (Grey, 2026-11-01, "leave them"):
   - a pair whose losing copy a person kept by hand;
   - a copy under half the other's length: a 48 s instrumental is not the song;
   - a pair already in one duplicate group: kept together, or listed for a person.
+Each pair left alone is counted and named with its reason in the preview and
+in the run's note; the guards themselves are unchanged (Grey, 2026-12-08).
 The SAME works, not one shared: "Everybody Has A Dream" holds a reprise of "The
 Stranger", and "Tune-Up - When Lights Are Low" two tunes.
 
@@ -131,8 +133,52 @@ def live_albums(data: dict) -> set[str]:
     return live - studio - {""}
 
 
-def same_song_pairs(rows: list[dict], grouped: set[frozenset[str]]) -> list[tuple[dict, dict, str]]:
-    """(keeper, loser, works) for each copy to stage against the keeper of its song.
+#: Why a copy of one song is not staged against its keeper. These guards are
+#: unchanged; the string is only reported, so Grey can see what was left alone
+#: instead of it passing silently (Grey, 2026-12-08).
+_REJECT_NO_HASH = "no audio identity"
+_REJECT_SAME_HASH = "the same audio (EXACT finds it)"
+_REJECT_HALF = "a copy under half the other's length"
+_REJECT_GROUPED = "already in one duplicate group"
+_REJECT_KEPT = "a copy kept by hand"
+_REJECT_LINKED = "linked only through a copy left alone"
+
+_REJECT_ORDER = (
+    _REJECT_HALF,
+    _REJECT_KEPT,
+    _REJECT_GROUPED,
+    _REJECT_SAME_HASH,
+    _REJECT_NO_HASH,
+    _REJECT_LINKED,
+)
+
+
+def _pair_reason(a: dict, b: dict, grouped: set[frozenset[str]]) -> str | None:
+    """Why *a* and *b* are not staged against each other, or None when they are."""
+    if not a["audio_hash"] or not b["audio_hash"]:
+        return _REJECT_NO_HASH
+    if a["audio_hash"] == b["audio_hash"]:
+        return _REJECT_SAME_HASH
+    da, db = float(a.get("duration") or 0), float(b.get("duration") or 0)
+    if min(da, db) <= 0 or 2 * min(da, db) < max(da, db):
+        return _REJECT_HALF
+    if frozenset((a["audio_hash"], b["audio_hash"])) in grouped:
+        return _REJECT_GROUPED
+    return None
+
+
+def rejected_summary(rejected: list[tuple[dict, dict, str]]) -> str:
+    """A stable count by reason: "a copy kept by hand: 2; ..."."""
+    counts: dict[str, int] = defaultdict(int)
+    for _, _, reason in rejected:
+        counts[reason] += 1
+    return "; ".join(f"{reason}: {counts[reason]}" for reason in _REJECT_ORDER if counts[reason])
+
+
+def song_decisions(
+    rows: list[dict], grouped: set[frozenset[str]]
+) -> tuple[list[tuple[dict, dict, str]], list[tuple[dict, dict, str]]]:
+    """(pairs to stage, pairs left alone with the reason) for each song's copies.
 
     *rows* are catalogue rows with mb_work_ids; *grouped* the audio pairs already in
     one duplicate group. Copies linked by staged pairs are one song to the resolver,
@@ -140,12 +186,18 @@ def same_song_pairs(rows: list[dict], grouped: set[frozenset[str]]) -> list[tupl
     never loses, not even through a third copy (2026-11-01, Lynyrd Skynyrd: two pairs
     sharing "Introduction - Workin' For MCA" moved the kept "One More From The Road"
     take). The keeper is the keep rule's among the copies that may lose.
+
+    The second list is the same guards as before, said out loud: a copy under half
+    the other's length, a copy kept by hand, a pair already grouped, the same audio,
+    no audio identity, or a copy linked only through one of those. Nothing about
+    which copy moves changes.
     """
     by_song: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in rows:
         if r.get("mb_work_ids") and r.get("mb_work_artist"):
             by_song[(r["mb_work_artist"].casefold(), r["mb_work_ids"])].append(r)
-    pairs = []
+    pairs: list[tuple[dict, dict, str]] = []
+    rejected: list[tuple[dict, dict, str]] = []
     for (_, works), members in by_song.items():
         # The copies each one is linked to by a pair, through any number of others.
         linked = {i: {i} for i in range(len(members))}
@@ -153,41 +205,63 @@ def same_song_pairs(rows: list[dict], grouped: set[frozenset[str]]) -> list[tupl
         for i, a in enumerate(members):
             for j in range(i + 1, len(members)):
                 b = members[j]
-                if not a["audio_hash"] or not b["audio_hash"] or a["audio_hash"] == b["audio_hash"]:
-                    continue  # no audio identity, or one recording twice (EXACT finds that)
-                da, db = float(a.get("duration") or 0), float(b.get("duration") or 0)
-                if min(da, db) <= 0 or 2 * min(da, db) < max(da, db):
-                    continue
+                reason = _pair_reason(a, b, grouped)
+                if reason in (_REJECT_NO_HASH, _REJECT_SAME_HASH, _REJECT_HALF):
+                    continue  # no audio identity, one recording twice, or not the song
                 # A pair already grouped is not staged again, but it still links its
                 # copies: a second run before the resolver must rank 1, 2 and 3 as
                 # the resolver will, not stage 2/3 apart (CodeRabbit, review of #274).
-                if frozenset((a["audio_hash"], b["audio_hash"])) not in grouped:
+                if reason is None:
                     fit.add(frozenset((a["audio_hash"], b["audio_hash"])))
                 joined = linked[i] | linked[j]
                 for k in joined:
                     linked[k] = joined
         songs = {id(s): [dict(members[k]) for k in sorted(s)] for s in linked.values()}
+        # A copy that never linked is still a copy of this song by MusicBrainz's
+        # work -- an instrumental at 48 s, the same audio again. Say why it was
+        # left alone instead of letting it disappear from the count.
+        in_a_group = {m["id"] for copies in songs.values() if len(copies) >= 2 for m in copies}
+        whole_song = [dict(m) for m in members]
+        _rank(whole_song)
+        reference = whole_song[0]
+        for m in whole_song:
+            if m["id"] in in_a_group or m["id"] == reference["id"]:
+                continue
+            rejected.append((reference, m, _pair_reason(reference, m, grouped) or _REJECT_LINKED))
         for copies in songs.values():
             if len(copies) < 2:
                 continue
+            all_copies = list(copies)
             _rank(copies)
             # A copy kept by hand is the keeper or is left out (Grey, 2026-11-01).
             if not copies[0].get("kept_by_person_at"):
                 copies = [m for m in copies if not m.get("kept_by_person_at")]
                 _rank(copies)
             keeper = copies[0]
+            seen = {keeper["id"]}
             # Only a pair that passes on its own: a link through a copy left out
             # (kept by hand, 160 s between 100 s and 250 s) is no link (CodeRabbit,
             # review of #274). Nor a link through a copy that moves: staging 160/250
             # too would let the resolver rank all three and move the 250 s copy
             # against one under half its length, the pair Grey's guard leaves alone.
-            pairs += [
-                (keeper, m, works)
-                for m in copies[1:]
-                if not m.get("kept_by_person_at")
-                and frozenset((keeper["audio_hash"], m["audio_hash"])) in fit
-            ]
-    return pairs
+            for m in copies[1:]:
+                seen.add(m["id"])
+                if m.get("kept_by_person_at"):
+                    rejected.append((keeper, m, _REJECT_KEPT))
+                elif frozenset((keeper["audio_hash"], m["audio_hash"])) in fit:
+                    pairs.append((keeper, m, works))
+                else:
+                    rejected.append((keeper, m, _pair_reason(keeper, m, grouped) or _REJECT_LINKED))
+            # Copies the kept-by-hand filter removed are still worth reporting.
+            for m in all_copies:
+                if m["id"] not in seen:
+                    rejected.append((keeper, m, _REJECT_KEPT))
+    return pairs, rejected
+
+
+def same_song_pairs(rows: list[dict], grouped: set[frozenset[str]]) -> list[tuple[dict, dict, str]]:
+    """Just the pairs to stage; see song_decisions for the ones left alone."""
+    return song_decisions(rows, grouped)[0]
 
 
 def _grouped(conn) -> set[frozenset[str]]:
@@ -219,7 +293,9 @@ class MBWorkStage(BaseStage):
             "AND COALESCE(mb_work_checked_at, '') = '' ORDER BY id"
         ).fetchall()
 
-    def _pairs(self, ctx: RunContext) -> list[tuple[dict, dict, str]]:
+    def _decisions(
+        self, ctx: RunContext
+    ) -> tuple[list[tuple[dict, dict, str]], list[tuple[dict, dict, str]]]:
         rows = [
             dict(r)
             for r in ctx.conn.execute(
@@ -227,15 +303,18 @@ class MBWorkStage(BaseStage):
                 "AND COALESCE(mb_work_ids, '') <> ''"
             )
         ]
-        return same_song_pairs(rows, _grouped(ctx.conn))
+        return song_decisions(rows, _grouped(ctx.conn))
 
     def dry_run(self, ctx: RunContext) -> StageResult:
         result = self._make_result(dry_run=True)
-        asks, pairs = self._to_ask(ctx), self._pairs(ctx)
+        asks = self._to_ask(ctx)
+        pairs, rejected = self._decisions(ctx)
         result.files_processed = len(asks)
         result.notes.append(
             f"{len(asks)} recording(s) to ask MusicBrainz about (no lookup in a preview); "
-            f"{len(pairs)} pair(s) of one song would be staged from what is known"
+            f"{len(pairs)} pair(s) of one song would be staged from what is known; "
+            f"{len(rejected)} pair(s) left alone"
+            + (f" ({rejected_summary(rejected)})" if rejected else "")
         )
         ctx.record_stage(result)
         return result
@@ -280,7 +359,7 @@ class MBWorkStage(BaseStage):
         ctx.conn.commit()
 
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        pairs = self._pairs(ctx)
+        pairs, rejected = self._decisions(ctx)
         for keeper, loser, song_works in pairs:
             group_id = f"work_{uuid.uuid4().hex[:8]}"
             for member in (keeper, loser):
@@ -304,6 +383,11 @@ class MBWorkStage(BaseStage):
             f"asked {result.files_processed - unavailable}; {len(pairs)} pair(s) of one song "
             "staged for the resolver (moved to REVIEW next run)"
             + (f"; {unavailable} not reachable (asked again next run)" if unavailable else "")
+            + (
+                f"; {len(rejected)} pair(s) left alone ({rejected_summary(rejected)})"
+                if rejected
+                else ""
+            )
         )
         ctx.record_stage(result)
         return result
