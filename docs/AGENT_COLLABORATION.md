@@ -11,8 +11,8 @@ under its own heading.
 
 ## C — the reviewer gets its own worktree
 
-`scripts/agent_review.sh` creates a throwaway worktree at the commit under
-review, outside the repository:
+`scripts/agent_review.sh` creates a throwaway worktree outside the
+repository, at the commit under review **with the uncommitted work copied in**:
 
 ```
 ~/.local/share/musaeus/agent-reviews/MUSAEUS-review-<slug>-<stamp>
@@ -22,6 +22,14 @@ The reviewer runs there. It cannot reach the files being edited here, and
 anything it writes is destroyed when the worktree is removed at the end of
 the run. There is no lock to forget and no coordination protocol to get
 wrong: the files it can see are not the files that matter.
+
+Copying the uncommitted work is not a convenience. A worktree at `HEAD`
+alone shows the last commit, so a review of a dirty tree comes back
+confident and about code that is not on screen — and nothing in the report
+says so. `git stash create` supplies the tracked changes and deletions
+without touching the working tree or the stash list; new files are copied
+in on top, because a stash cannot hold them. If a snapshot cannot be made,
+the script stops rather than reviewing an older tree.
 
 `--keep` leaves the worktree in place when you want to see what it did.
 
@@ -94,6 +102,11 @@ Set `OPENCODE_REVIEW_MODEL` to change the default model.
   pipeline's only AI use is one HTTP request (`musaeus/freebuff_api.py`), and
   a subprocess running an interactive coding agent would be a far worse
   dependency than that.
+- **It cannot make a bad review good, only visible.** A reviewer that
+  crashes, prints nothing or hangs (`REVIEW_TIMEOUT`, 600 s) is written into
+  the findings file as such; a worktree it fails to remove prints a warning
+  with the path. It cannot tell you a report is wrong but confident — that
+  is still what the review brief is for.
 
 ## The one thing not verified here
 

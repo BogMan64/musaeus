@@ -121,9 +121,10 @@ and whether it was verified by running something or only read.
 
 A second agent (opencode) may be asked for a review. It does not run in this
 tree. `scripts/agent_review.sh <slug> "<what to look at>"` gives it a
-throwaway worktree at the commit under review, calls it one shot, and writes
-the report to `docs/reviews/<date>-<slug>.md`. It advises; the agent editing
-here acts. Anything it writes dies with its worktree.
+throwaway worktree at the commit under review **plus your uncommitted
+changes**, calls it one shot, and writes the report to
+`docs/reviews/<date>-<slug>.md`. It advises; the agent editing here acts.
+Anything it writes dies with its worktree.
 
 Never let two agents edit one file: the worktree is the separation, `git
 merge` is the reconciliation, and one agent commits. See
