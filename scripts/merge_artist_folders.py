@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -111,6 +112,27 @@ def plan_moves(cfg: MusicConfig, pairs: list[tuple[str, str]]) -> list[dict]:
     return moves
 
 
+def write_undo_script(path: Path, moves: list[dict], stamp: str) -> None:
+    """Write the bash undo script for *moves*.
+
+    Every path is shell-quoted. `repr()` is not a shell quote: a path with
+    both an apostrophe and a metacharacter is repr'd in double quotes, so
+    bash expands it (security pass, S-01).
+    """
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write(
+            f"#!/bin/bash\n# Undo the artist-folder merge of {stamp}.\n"
+            f"# Moves every file back to where it came from.\nset -e\n"
+        )
+        for m in moves:
+            parent = shlex.quote(str(Path(m["src"]).parent))
+            fh.write(
+                f"mkdir -p {parent}\nmv -n {shlex.quote(str(m['dst']))} "
+                f"{shlex.quote(str(m['src']))}\n"
+            )
+    path.chmod(0o755)
+
+
 def main() -> int:
     # RETIRED 2026-10-08 (review of #87, findings 1 and 14). The code below is
     # kept for reference only; it predates the masters (ALAC-Archival) layout.
@@ -167,15 +189,7 @@ def main() -> int:
         w = csv.DictWriter(fh, fieldnames=list(moves[0].keys()))
         w.writeheader()
         w.writerows(moves)
-    with undo.open("w", encoding="utf-8") as fh:
-        fh.write(
-            f"#!/bin/bash\n# Undo the artist-folder merge of {stamp}.\n"
-            f"# Moves every file back to where it came from.\nset -e\n"
-        )
-        for m in doable:
-            parent = repr(str(Path(m["src"]).parent))
-            fh.write(f"mkdir -p {parent}\nmv -n {m['dst']!r} {m['src']!r}\n")
-    undo.chmod(0o755)
+    write_undo_script(undo, doable, stamp)
     print(f"\n  manifest -> {manifest}\n  undo     -> {undo}")
 
     conn = sqlite3.connect(str(cfg.db_path), timeout=120)
