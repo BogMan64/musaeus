@@ -20,6 +20,9 @@
 #   scripts/agent_review.sh --base HEAD~3 --model glm-failover/glm-5.2 \
 #       dupes "does dupe_resolver still repath issues?"
 #
+# The slug names the findings file: letters, digits, dot, dash or underscore,
+# at most 80 characters.
+#
 # Run it from inside the worktree you want reviewed: the repository is
 # whichever one contains the current directory, not the script's own.
 #
@@ -28,9 +31,11 @@
 #                       else glm-failover/glm-5.2)
 #   --base REF          commit to start from (default HEAD)
 #   --out-dir DIR       findings directory (default <worktree-root>/findings;
-#                       docs/reviews keeps a review with the branch)
+#                       docs/reviews keeps a review with the branch; a
+#                       relative path is taken from the repository root)
 #   --worktree-root DIR where the throwaway worktree is made (default
-#                       ~/.local/share/musaeus/agent-reviews)
+#                       ~/.local/share/musaeus/agent-reviews); must resolve
+#                       outside the repository
 #   --keep              leave the worktree in place, for inspection
 #   --dry-run           print the plan and the prompt, run nothing
 #   -h, --help          this text
@@ -89,6 +94,22 @@ TASK="$*"
 REPO=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git worktree"
 BASE=$(git -C "$REPO" rev-parse --verify --quiet "${BASE_REF}^{commit}") \
     || die "cannot resolve ${BASE_REF} to a commit"
+
+# The worktree root must be absolute and outside the repository: a relative
+# one lands inside the checkout, where copying the untracked files over it
+# makes tar read its own output. Compare resolved paths, or a symlink into
+# the repository would pass a string check.
+case "$WT_ROOT" in
+    /*) ;;
+    *)  WT_ROOT="$PWD/$WT_ROOT" ;;
+esac
+WT_ROOT=$(realpath -m -- "$WT_ROOT") \
+    || die "cannot resolve the worktree root: $WT_ROOT" 1
+REPO_REAL=$(realpath -m -- "$REPO") \
+    || die "cannot resolve the repository path: $REPO" 1
+case "$WT_ROOT/" in
+    "$REPO_REAL"/*) die "the worktree root must be outside the repository: $WT_ROOT" ;;
+esac
 HEAD_SHA=$(git -C "$REPO" rev-parse --verify HEAD 2>/dev/null) \
     || die "this repository has no commit to review" 1
 
@@ -175,11 +196,15 @@ REVIEW_COMMIT="${SNAP:-$BASE}"
 command -v opencode >/dev/null \
     || die "opencode is not on PATH (run with --dry-run to see the plan)"
 [ ! -e "$WT" ] || die "a worktree already exists at $WT"
-mkdir -p "$WT_ROOT"
+# Both directories exist before the worktree does, so a bad --out-dir fails
+# while there is still nothing to clean up.
+mkdir -p "$WT_ROOT" || die "cannot create the worktree root: $WT_ROOT" 1
+mkdir -p "$OUT_DIR" || { rmdir "$WT_ROOT" 2>/dev/null || true
+    die "cannot create the findings directory: $OUT_DIR" 1; }
 
 git -C "$REPO" worktree add --detach --quiet "$WT" "$REVIEW_COMMIT" \
-    || { rmdir "$WT_ROOT" 2>/dev/null || true; die "git worktree add failed" 1; }
-mkdir -p "$OUT_DIR"
+    || { rmdir "$OUT_DIR" "$WT_ROOT" 2>/dev/null || true
+         die "git worktree add failed: $WT" 1; }
 
 LIST=$(mktemp) BODY=$(mktemp) LOG=$(mktemp)
 cleanup() {

@@ -247,6 +247,71 @@ def test_a_relative_out_dir_is_resolved_against_the_repository(tmp_path, repo):
     assert not (sub / "docs").exists(), "a stray tree was created under the working directory"
 
 
+def test_a_worktree_root_inside_the_repository_is_refused(tmp_path, repo):
+    path, base, _ = repo
+    before = git(path, "worktree", "list").stdout
+
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--worktree-root", str(path / "wt"), "slot", "x"],
+        cwd=path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 2, done.stdout
+    assert "outside the repository" in done.stderr
+    assert git(path, "worktree", "list").stdout == before, "a worktree was registered anyway"
+
+
+def test_a_symlinked_worktree_root_inside_the_repository_is_refused(tmp_path, repo):
+    path, base, _ = repo
+    link = tmp_path / "link"
+    link.symlink_to(path, target_is_directory=True)
+    before = git(path, "worktree", "list").stdout
+
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--worktree-root", str(link / "wt"), "slot", "x"],
+        cwd=path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 2, done.stdout
+    assert "outside the repository" in done.stderr
+    assert git(path, "worktree", "list").stdout == before, "a worktree was registered anyway"
+    assert not (path / "wt").exists(), "the refused root was created through the symlink"
+
+
+def test_an_out_dir_that_is_a_file_fails_before_a_worktree_exists(tmp_path, repo):
+    path, base, _ = repo
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    stub = stub_dir / "opencode"
+    stub.write_text(STUB, encoding="utf-8")
+    stub.chmod(0o755)
+    blocker = tmp_path / "findings"
+    blocker.write_text("not a directory\n", encoding="utf-8")
+    before = git(path, "worktree", "list").stdout
+
+    env = dict(os.environ)
+    env["PATH"] = f"{stub_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--out-dir", str(blocker), "slot", "x"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 1, done.stdout
+    assert "findings directory" in done.stderr
+    assert git(path, "worktree", "list").stdout == before, "a worktree was registered anyway"
+
+
 def test_dry_run_creates_nothing_in_the_repository(tmp_path, repo):
     path, base, _ = repo
     before = git(path, "count-objects", "-v").stdout

@@ -75,7 +75,8 @@ changing anything.
 
 It lives outside the repository on purpose. A review is advice about a
 moment; one committed file per run would grow `docs/` the way
-`docs/reconstruction/` already grew — 670 files across 34 checkouts. When a
+`docs/reconstruction/` already grew — 442 files across the 34 registered
+checkouts, 13 of them in the main one. When a
 finding deserves to live with the branch, copy it in deliberately:
 `--out-dir docs/reviews`. `docs/REVIEW_BRIEF.md` is the brief, not the
 record.
@@ -112,11 +113,16 @@ scripts/agent_review.sh --dry-run anything "show me the plan first"
 scripts/agent_review.sh --out-dir docs/reviews dupes "keep this one with the branch"
 ```
 
-Set `OPENCODE_REVIEW_MODEL` to change the default model. Run the script from
-inside the worktree you want reviewed: the repository is whichever one
-contains the current directory. A relative `--out-dir` is taken relative to
-that repository, so `--out-dir docs/reviews` means the repo's `docs/reviews`
-from anywhere inside it.
+Set `OPENCODE_REVIEW_MODEL` to change the default model. The slug names the
+findings file: letters, digits, dot, dash or underscore, at most 80
+characters.
+
+Run the script from inside the worktree you want reviewed: the repository is
+whichever one contains the current directory. A relative `--out-dir` is taken
+relative to that repository, so `--out-dir docs/reviews` means the repo's
+`docs/reviews` from anywhere inside it. `--worktree-root` must resolve outside
+the repository, or the review copy would be written into the tree it is
+copying from.
 
 ## Where each agent's documents live
 
@@ -153,12 +159,16 @@ of; a pointer cannot drift.
   with the path. It cannot tell you a report is wrong but confident — that
   is still what the review brief is for.
 
-## The one thing not verified here
+## The one real run so far
 
 On 2026-12-08 `opencode run` against the local Ollama model returned nothing
 at all and logged HTTP 500 after 110 s (4k context, agent prompt overran it).
 That run produced an empty findings file rather than a silent success, which
-is the behaviour this script exists to guarantee. Whether opencode's
-non-interactive mode prints usable text on a *cloud* provider has not been
-verified from this session — run `scripts/agent_review.sh --dry-run`, then a
-real one, before relying on the review.
+is the behaviour this script exists to guarantee.
+
+The same day, `--model freellmapi/auto:coding` over the two S-01/S-02 fixes
+produced a 2,840-byte report in about 70 seconds. It was plausible and named
+the changed functions correctly, but it claimed the tests had been run
+without showing any output, and it did not mark findings verified or read as
+`docs/REVIEW_BRIEF.md` asks. Treat a report as advice until you have checked
+its claims: the harness records what was said, not whether it was true.
