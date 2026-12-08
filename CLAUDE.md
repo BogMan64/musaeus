@@ -116,3 +116,15 @@ Before reviewing, read `docs/REVIEW_BRIEF.md`. It says what to look for (two
 things that must agree, quietly ceasing to), what is already known and must
 not be re-reported, and how to report: two locations, a concrete failure,
 and whether it was verified by running something or only read.
+
+## Two agents on this repository
+
+A second agent (opencode) may be asked for a review. It does not run in this
+tree. `scripts/agent_review.sh <slug> "<what to look at>"` gives it a
+throwaway worktree at the commit under review, calls it one shot, and writes
+the report to `docs/reviews/<date>-<slug>.md`. It advises; the agent editing
+here acts. Anything it writes dies with its worktree.
+
+Never let two agents edit one file: the worktree is the separation, `git
+merge` is the reconciliation, and one agent commits. See
+`docs/AGENT_COLLABORATION.md` for why, and for what it does not do.

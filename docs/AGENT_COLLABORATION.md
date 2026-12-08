@@ -1,0 +1,106 @@
+# Two agents, one repository
+
+Grey runs a second coding agent (opencode) alongside the Freebuff one. Both
+are competent and neither can see the other's working tree, so the danger is
+not bad code — it is two editors on one file, and a half-applied change that
+looks applied. This note is the rule that keeps them apart.
+
+It is three rules. Two of them are mechanics and one is a contract.
+CodeRabbit — which reviews pull requests, not worktrees — is the fourth tier,
+under its own heading.
+
+## C — the reviewer gets its own worktree
+
+`scripts/agent_review.sh` creates a throwaway worktree at the commit under
+review, outside the repository:
+
+```
+~/.local/share/musaeus/agent-reviews/MUSAEUS-review-<slug>-<stamp>
+```
+
+The reviewer runs there. It cannot reach the files being edited here, and
+anything it writes is destroyed when the worktree is removed at the end of
+the run. There is no lock to forget and no coordination protocol to get
+wrong: the files it can see are not the files that matter.
+
+`--keep` leaves the worktree in place when you want to see what it did.
+
+## A — it is called as a command, not as a peer
+
+`opencode run --model <id> "<prompt>"` is one shot and non-interactive. Its
+stdout is the only thing that comes back. It advises; the editing agent acts.
+That is what "submissive" means here — subordination by interface, not by
+conversation.
+
+The prompt it is given says, before anything else: do not modify, create or
+delete any file. That is a request. The worktree is the guarantee.
+
+## B — the advice lands in a file
+
+Every run writes `docs/reviews/<date>-<stamp>-<slug>.md`:
+
+| field | why |
+|---|---|
+| model, base commit | the report is only meaningful for the code it saw |
+| reviewer exit status | a crash and a clean review must not look alike |
+| task | what was actually asked |
+| report | the findings, verbatim |
+
+A conversation between two agents is unlogged and dies with the session. A
+file survives, can be diffed, and is the thing the next reader — human or
+agent — reads before changing anything. This is the same convention as
+`docs/REVIEW_BRIEF.md` and `docs/HEALTH_ISSUES.md`.
+
+## CodeRabbit — the hourly tier
+
+CodeRabbit reviews pull requests. There is no CLI for it on this machine and
+none is needed: it is the PR-boundary reviewer, and `.coderabbit.yaml`
+already sets the discipline the quota requires.
+
+- `auto_incremental_review: false` — one review per pull request, not one per
+  push. The plan allows one PR review per rolling hour, and a push made during
+  a review supersedes that review and still spends the allowance.
+- To look again after a fix: ask `@coderabbitai review`. Asking costs nothing
+  when the allowance is there, and on this plan the opening review can be
+  skipped for the limit, so ask for that too rather than assuming it ran.
+
+So the order is: the author's own checks, opencode for the fast loop
+(unlimited), then CodeRabbit once per PR. Finish the branch, push once, then
+ask. Its findings belong in `docs/reviews/` with the rest — a review nobody
+wrote down is a review that gets re-reported next week.
+
+Six pull requests (#362–#367) merged on 2026-12-05, so the hourly allowance
+samples; it was never going to gate every merge, and that is fine as long as
+nobody treats a quiet PR as a reviewed one.
+
+## Using it
+
+```bash
+scripts/agent_review.sh dupes "does dupe_resolver still repath issues?"
+scripts/agent_review.sh --model glm-failover/glm-5.2 --base HEAD~3 \
+    replay "check the repath order against docs/REVIEW_BRIEF.md"
+scripts/agent_review.sh --dry-run anything "show me the plan first"
+```
+
+Set `OPENCODE_REVIEW_MODEL` to change the default model.
+
+## What it does not do
+
+- **It does not merge.** A review is advice; the edit and the commit stay
+  with one agent in one worktree.
+- **It does not stop the reviewer from being wrong.** It stops it from being
+  wrong *in your files*.
+- **It is not part of the pipeline.** Nothing in `musaeus/` may call it. The
+  pipeline's only AI use is one HTTP request (`musaeus/freebuff_api.py`), and
+  a subprocess running an interactive coding agent would be a far worse
+  dependency than that.
+
+## The one thing not verified here
+
+On 2026-12-08 `opencode run` against the local Ollama model returned nothing
+at all and logged HTTP 500 after 110 s (4k context, agent prompt overran it).
+That run produced an empty findings file rather than a silent success, which
+is the behaviour this script exists to guarantee. Whether opencode's
+non-interactive mode prints usable text on a *cloud* provider has not been
+verified from this session — run `scripts/agent_review.sh --dry-run`, then a
+real one, before relying on the review.
