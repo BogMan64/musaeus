@@ -165,8 +165,7 @@ def _row(ctx, path: Path):
 
 def test_a_file_past_the_hold_goes_with_its_row_and_its_records_stay(ctx, past_the_hold):
     cfg = ctx.config
-    song = _held(ctx, cfg.dupes_quarantine_dir, "Hey Jude.flac", "DUPE_REVIEW", "h1")
-    _keeper(ctx, "h1", "k1")
+    song = _held(ctx, cfg.quarantine / "denied", "Hey Jude.flac", "QUARANTINED", "h1")
     manifest = song.parents[1] / "tribute_manifest.csv"
     manifest.write_text("source,destination\n", encoding="utf-8")
 
@@ -183,13 +182,12 @@ def test_a_file_past_the_hold_goes_with_its_row_and_its_records_stay(ctx, past_t
 @pytest.mark.parametrize(
     ("place", "status"),
     [
-        (lambda c: c.dupes_quarantine_dir, "DUPE_REVIEW"),
         # A legacy tribute hold keeps expiring until it is empty (2026-12-06).
         (lambda c: c.tribute_review_dir, "TRIBUTE_REVIEW"),
         (lambda c: c.quarantine / "denied", "QUARANTINED"),
         (lambda c: c.quarantine / "corrupted", "QUARANTINED"),
     ],
-    ids=["dupes", "tribute", "denied", "corrupted"],
+    ids=["tribute", "denied", "corrupted"],
 )
 def test_every_held_folder_is_covered_and_nothing_goes_early(ctx, monkeypatch, place, status):
     song = _held(ctx, place(ctx.config), "song.flac", status, "h1")
@@ -213,49 +211,11 @@ def test_a_damaged_file_is_not_denied_so_its_replacement_can_arrive(ctx, past_th
     assert not _denied(ctx, "h1")
 
 
-@pytest.mark.parametrize(
-    "keeper_status",
-    ["DUPE_REVIEW", "GHOST"],
-    ids=["keeper set aside too", "keeper gone"],
-)
-def test_a_dupe_loser_whose_keeper_left_the_library_is_the_last_copy(
-    ctx, past_the_hold, keeper_status
-):
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
-    _keeper(ctx, "h1", "k1", keeper_status)
-
-    result = HoldExpiryStage().run(ctx)
-
-    assert song.exists() and _row(ctx, song)
-    assert result.files_skipped == 1
-    assert any("left the library" in n for n in result.notes)
-
-
-def test_a_keeper_row_with_no_file_does_not_prove_a_copy_survives(ctx, past_the_hold):
-    """Audit only reports a CATALOGUED row whose file has gone (CodeRabbit, #286)."""
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
-    _keeper(ctx, "h1", "k1").unlink()
-
-    HoldExpiryStage().run(ctx)
-
-    assert song.exists() and _row(ctx, song)
-
-
-def test_a_dupe_loser_goes_when_its_keeper_has_moved_since(ctx, past_the_hold):
-    """`duplicates` still has the keeper's INBOX path; only its audio is current."""
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
-    _keeper(ctx, "h1", "k1")
-
-    HoldExpiryStage().run(ctx)
-
-    assert not song.exists()
-
-
 def test_audio_another_row_carries_is_not_denied(ctx, past_the_hold):
     """An exact copy shares its audio with the survivor; denying it would
     refuse the survivor on the next rebuild."""
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "shared")
-    _keeper(ctx, "shared", "shared")
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "shared")
+    _held(ctx, ctx.config.alac_library, "master.flac", "CATALOGUED", "shared")
 
     HoldExpiryStage().run(ctx)
 
@@ -311,7 +271,7 @@ def test_a_keep_list_saved_by_a_windows_editor_still_keeps_its_files(ctx, past_t
 
 
 def test_a_file_no_held_row_vouches_for_stays(ctx, past_the_hold):
-    folder = ctx.config.dupes_quarantine_dir
+    folder = ctx.config.quarantine / "denied"
     stray = folder / "stray.flac"
     folder.mkdir(parents=True, exist_ok=True)
     stray.write_bytes(b"audio")
@@ -323,46 +283,25 @@ def test_a_file_no_held_row_vouches_for_stays(ctx, past_the_hold):
     assert result.files_skipped == 2
 
 
-def test_the_same_hold_under_two_names_is_counted_once(ctx, past_the_hold, monkeypatch):
-    """MUSAEUS_QUARANTINE may point at REVIEW.
-
-    Then today's duplicate hold and the legacy one are the same folder, and
-    scanning both listed one file twice in a preview and reported the file it
-    had just deleted as kept past the hold (CodeRabbit, #368).
-    """
-    monkeypatch.setattr(ctx.config, "quarantine", ctx.config.vault_root / "REVIEW")
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
-    _keeper(ctx, "h1", "k1")
-
-    preview = HoldExpiryStage().dry_run(ctx)
-    assert preview.files_processed == 1 and preview.files_changed == 1
-
-    result = HoldExpiryStage().run(ctx)
-
-    assert not song.exists()
-    assert result.files_changed == 1 and result.files_skipped == 0
-
-
 def test_a_quarantine_nested_in_the_legacy_hold_is_scanned_once(ctx, past_the_hold, monkeypatch):
     """MUSAEUS_QUARANTINE may point inside REVIEW.
 
     The legacy scan then reaches every file under the nested quarantine too.
     Each path must be handled once, and a damaged file under the nested
-    `corrupted/` must keep the damaged rules -- a duplicate loser's audio is
-    denied, a damaged file's is not (CodeRabbit, #368).
+    `corrupted/` must keep the damaged rules -- an ordinary denied file's
+    audio is denied, a damaged file's is not (CodeRabbit, #368).
     """
     nested = ctx.config.vault_root / "REVIEW" / "DUPES_MOVED" / "Q"
     monkeypatch.setattr(ctx.config, "quarantine", nested)
-    dupe = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
+    denied = _held(ctx, nested / "denied", "song.flac", "QUARANTINED", "h1")
     damaged = _held(ctx, nested / "corrupted", "bad.flac", "QUARANTINED", "h2")
-    _keeper(ctx, "h1", "k1")
 
     preview = HoldExpiryStage().dry_run(ctx)
     assert preview.files_processed == 2 and preview.files_changed == 2
 
     result = HoldExpiryStage().run(ctx)
 
-    assert not dupe.exists() and not damaged.exists()
+    assert not denied.exists() and not damaged.exists()
     assert result.files_changed == 2 and result.files_skipped == 0
     assert _denied(ctx, "h1")
     assert not _denied(ctx, "h2"), "a damaged file must not be denied"
@@ -444,21 +383,8 @@ def test_a_file_that_will_not_delete_keeps_its_row(ctx, past_the_hold, monkeypat
 # the run says why. Nothing is deleted on a hash nobody could check.
 
 
-def test_a_keeper_path_holding_another_recording_is_not_a_keeper_in_the_library(ctx, past_the_hold):
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
-    keeper = _keeper(ctx, "h1", "k1")
-    _write_tone(keeper, "h2")  # the keeper's path now holds a different recording
-
-    result = HoldExpiryStage().run(ctx)
-
-    assert song.exists() and _row(ctx, song), "the only copy was deleted"
-    assert result.files_skipped == 1
-    assert any("left the library" in n for n in result.notes), result.notes
-
-
 def test_a_held_file_that_is_no_longer_its_recording_is_not_unlinked(ctx, past_the_hold):
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
-    _keeper(ctx, "h1", "k1")
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
     _write_tone(song, "h2")  # the held path now holds a different recording
 
     result = HoldExpiryStage().run(ctx)
@@ -468,8 +394,7 @@ def test_a_held_file_that_is_no_longer_its_recording_is_not_unlinked(ctx, past_t
 
 
 def test_a_held_file_that_cannot_be_decoded_is_kept_and_said_so(ctx, past_the_hold):
-    song = _held(ctx, ctx.config.dupes_quarantine_dir, "song.flac", "DUPE_REVIEW", "h1")
-    _keeper(ctx, "h1", "k1")
+    song = _held(ctx, ctx.config.quarantine / "denied", "song.flac", "QUARANTINED", "h1")
     song.write_bytes(b"not audio at all")
 
     result = HoldExpiryStage().run(ctx)
@@ -654,11 +579,11 @@ def test_a_held_symlink_does_not_deny_its_master(ctx, past_the_hold):
     shared = _tone_name_hash("shared")
     master = ctx.config.alac_library / "master.flac"
     _write_tone(master, "shared")
-    held = ctx.config.dupes_quarantine_dir / "2026-11-05" / "Some Artist" / "link.flac"
+    held = ctx.config.quarantine / "denied" / "2026-11-05" / "link.flac"
     held.parent.mkdir(parents=True, exist_ok=True)
     held.symlink_to(master)
     upsert_archive(
-        ctx.conn, {"file_path": str(held), "status": "DUPE_REVIEW", "audio_hash": shared}
+        ctx.conn, {"file_path": str(held), "status": "QUARANTINED", "audio_hash": shared}
     )
     upsert_archive(
         ctx.conn, {"file_path": str(master), "status": "CATALOGUED", "audio_hash": shared}

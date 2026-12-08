@@ -240,49 +240,10 @@ class MusicConfig:
     # The hold is where a resolved-duplicate's losing copy waits, still a
     # MASTER file, so it cannot live in an edition (derived and disposable).
     #
-    # Grey, 2026-12-06: the top-level REVIEW/ folder is gone. He no longer
-    # wants a separate place to check MUSAEUS's decisions; duplicates now
-    # wait in QUARANTINE, and junk is recorded then deleted.
-
-    @property
-    def dupes_quarantine_dir(self) -> Path:
-        """Losing duplicates wait here until the hold expires.
-
-        Named for what it is, not for the old REVIEW/DUPES_MOVED case: the
-        path moved under QUARANTINE on 2026-12-06 (Grey), so the 30-day
-        hold in HoldExpiryStage is the one rule for everything held.
-
-        Lives OUTSIDE Libraries/: a held master cannot be rebuilt from
-        Curated.RAW.Files, so a wipe of Libraries/ must not reach it. The
-        path is derived from a configurable quarantine, so the invariant is
-        checked here rather than assumed (CodeRabbit, #368)."""
-        hold = self.quarantine / "DUPES_MOVED"
-        for disposable in (self.libraries, self.alac_archive, self.alac_library):
-            try:
-                hold.relative_to(disposable)
-            except ValueError:
-                # The same collision read from the other end: a library root
-                # inside the hold makes rebuild call every file under it a
-                # held duplicate, because the hold's status is checked first
-                # (CodeRabbit, #368).
-                try:
-                    disposable.relative_to(hold)
-                except ValueError:
-                    continue
-                raise ValueError(
-                    f"a library root is inside the duplicate hold: {disposable} "
-                    f"is under {hold}. Rebuild would file every file there as "
-                    "a held duplicate, so this is refused. Move "
-                    "MUSAEUS_QUARANTINE outside Libraries/, or point the "
-                    "library root elsewhere."
-                )
-            raise ValueError(
-                f"the duplicate hold resolves inside a disposable library tree: "
-                f"{hold} is under {disposable}. A held master cannot be rebuilt "
-                "from Curated.RAW.Files, so a Libraries/ wipe must not reach it. "
-                "Move MUSAEUS_QUARANTINE outside Libraries/."
-            )
-        return hold
+    # Grey, 2026-12-08: the duplicate hold is gone as well. A losing copy
+    # goes to the system trash (musaeus/trash.py); no stage deletes it and
+    # nothing is held under QUARANTINE/DUPES_MOVED any more. The properties
+    # below survive only to recognise trees earlier versions wrote.
 
     @property
     def legacy_dupes_review_dir(self) -> Path:
@@ -390,7 +351,6 @@ class MusicConfig:
             self.runs_root,
             self.meta_dir,
             self.alac_library,
-            self.dupes_quarantine_dir,
             self.db_history_dir,
             self.db_path.parent,
         ):

@@ -16,17 +16,16 @@ duplicate gets pulled out of the batch before any ffmpeg conversion or
 loudness measurement is wasted on a file that's about to be set aside
 anyway.
 
-Destination shape:
-    QUARANTINE/DUPES_MOVED/<YYYY-MM-DD>/<Artist>/<Album>/<Track>.ext
+Destination (Grey, 2026-12-08): the system trash, XDG
+    ${XDG_DATA_HOME:-~/.local/share}/Trash/files/<name>
+with a .trashinfo naming the original, so a file manager offers Restore.
+The old QUARANTINE/DUPES_MOVED hold, and the REVIEW folder before it, are
+gone; a loser is never deleted by a stage. The event name
+DUPE_MOVED_FOR_REVIEW is kept for history.
 
-(Grey moved it there on 2026-12-06, when the top-level REVIEW/ folder was
-removed. The event name DUPE_MOVED_FOR_REVIEW is kept for history, and the
-file is still reversible until the 30-day hold expires.)
-
-Same dated-batch-folder convention as Finalize's own output, same
-Artist/Album/Track naming (via organize.py's build_track_filename/
-sanitize_path_component -- identical helpers, so a resolved file that
-turns out NOT to be a duplicate after human review lands at exactly the
+A resolved file that turns out NOT to be a duplicate after human review
+restores from the trash to its original path, which is the path the
+manifest and restore script name.
 same path Finalize would have produced for it).
 
 Keeper selection:
@@ -87,12 +86,12 @@ import logging
 import os
 import re
 import shlex
-import shutil
 import stat
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import trash
 from ..brackets import CLOSE, OPEN, base_title
 from ..context import RunContext, StageResult
 from ..db import SET_ASIDE_STATUSES
@@ -101,13 +100,7 @@ from ..hasher import audio_hash
 from ..keep_rule import LENGTH_SLACK_S, keep_key
 from ..restore_script import PYTHON_RESTORE_HEADER, python_restore_call
 from .base import BaseStage
-from .organize import (
-    _remove_emptied_dirs,
-    build_track_filename,
-    destination_root,
-    sanitize_path_component,
-    unique_path,
-)
+from .organize import _remove_emptied_dirs, destination_root
 
 logger = logging.getLogger(__name__)
 
@@ -1167,10 +1160,11 @@ class _MoveLog:
 
 class DupeResolverStage(BaseStage):
     """
-    DupeResolver — physically relocate duplicate-group losers into
-    QUARANTINE/DUPES_MOVED/, mirroring the library's own Artist/Album/Track
-    shape. It does not delete; the loser waits there until the 30-day hold
-    either returns it or expires it.
+    DupeResolver — physically move duplicate-group losers to the system
+    trash (Grey, 2026-12-08: QUARANTINE/DUPES_MOVED is gone). It does not
+    delete: the trash offers Restore, and emptying it is the person's act,
+    not a stage's. The restore script and manifest are written to
+    RUNS/dupe-moves/<date>/ before each move.
     """
 
     def verify_effect(self, ctx: RunContext, result: StageResult) -> list[str]:
@@ -1218,32 +1212,20 @@ class DupeResolverStage(BaseStage):
         actions: list[dict[str, str]] = []
         moved: set[str] = set()
         reserved: set[Path] = set()
-        batch_date = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
-        review_dir = cfg.dupes_quarantine_dir
         # A catalogue row at the destination stops the real move (unique
         # file_path): shown as blocked (Codex review of #230, round 3).
         owned = {r[0] for r in conn.execute("SELECT file_path FROM archive")}
 
         def add(loser: dict, keeper: dict | None, group_id: str) -> None:
             source = Path(loser["file_path"])
-            if str(source) in moved or not source.exists() or source.is_relative_to(review_dir):
+            if str(source) in moved or not source.exists() or trash.is_trashed(source):
                 return
-            artist = sanitize_path_component(loser.get("artist") or "Unknown Artist")
-            album = sanitize_path_component(loser.get("album") or "Unsorted")
-            filename = build_track_filename(
-                loser.get("artist") or "Unknown Artist",
-                loser.get("title") or "Unknown Title",
-                source.suffix,
-            )
-            target = unique_path(
-                review_dir / batch_date / artist / album / filename,
-                exists=lambda path: path.exists() or path in reserved,
-            )
+            target = trash.plan(source, reserved=reserved).files_path
             reserved.add(target)
             moved.add(str(source))
             actions.append(
                 {
-                    "action": "blocked" if str(target) in owned else "move to QUARANTINE",
+                    "action": "blocked" if str(target) in owned else "move to trash",
                     "source": str(source),
                     "destination": str(target),
                     "reason": f"duplicate {loser.get('duplicate_type') or 'unknown'}; "
@@ -1333,7 +1315,7 @@ class DupeResolverStage(BaseStage):
                     add(loser, members[0], f"exacthash_{index:06d}")
         return (
             actions,
-            "current duplicate copies to move to QUARANTINE; later detections are unknown",
+            "current duplicate copies to move to the trash; later detections are unknown",
         )
 
     NAME = "dupe-resolver"
@@ -1349,19 +1331,6 @@ class DupeResolverStage(BaseStage):
         tiers = [ctx.alac_library] + ([Path(archive)] if archive is not None else [])
         return [*tiers, ctx.inbox, ctx.staging]
 
-    def _target_path(self, ctx: RunContext, member: dict, source: Path, batch_date: str) -> Path:
-        artist = member.get("artist") or "Unknown Artist"
-        album = member.get("album") or "Unsorted"
-        title = member.get("title") or "Unknown Title"
-
-        new_filename = build_track_filename(artist, title, source.suffix)
-        artist_safe = sanitize_path_component(artist)
-        album_safe = sanitize_path_component(album)
-
-        target_dir = ctx.config.dupes_quarantine_dir / batch_date / artist_safe / album_safe
-        candidate = target_dir / new_filename
-        return unique_path(candidate)
-
     def _write_manifest_and_restore_script(
         self, ctx: RunContext, batch_date: str, moves: list[dict]
     ) -> tuple[Path, Path]:
@@ -1376,7 +1345,7 @@ class DupeResolverStage(BaseStage):
         workable across thousands of rows.
         Returns (manifest_path, restore_script_path).
         """
-        log = _MoveLog(ctx.config.dupes_quarantine_dir / batch_date)
+        log = _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date)
         for m in moves:
             log.before_move(m["source"], m["destination"])
             log.after_move(m)
@@ -1428,7 +1397,7 @@ class DupeResolverStage(BaseStage):
         keeper = next(by_path[p] for p in kept if Path(p).exists())
         batch_date = _batch_date(ctx)
         moved: list[dict] = []
-        self._log = _MoveLog(ctx.config.dupes_quarantine_dir / batch_date)
+        self._log = _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date)
         self._move_losers(
             ctx,
             result,
@@ -1646,13 +1615,11 @@ class DupeResolverStage(BaseStage):
                 result.errors.append(f"{source}: file missing on disk")
                 continue
 
-            # Already set aside. Its target is its own path, which unique_path
-            # turns into " (2)" -- a rename of a file nobody asked to move,
-            # repeated on every run (2026-09-25, two Badfinger review copies).
-            # Close the group so it is not retried.
-            if source.is_relative_to(ctx.config.dupes_quarantine_dir):
+            # Already in the trash: moving it again would only rename it
+            # inside the trash. Close the group so it is not retried.
+            if trash.is_trashed(source):
                 result.files_skipped += 1
-                result.notes.append(f"[{dtype}] left {source.name}: already in the review folder")
+                result.notes.append(f"[{dtype}] left {source.name}: already in the trash")
                 if update_duplicates_table and not dry_run:
                     _mark(ctx, gids, source_key, "archive")
                 continue
@@ -1666,11 +1633,12 @@ class DupeResolverStage(BaseStage):
             # dedupe half-done. One bad path should cost one file, not the
             # stage. No rollback needed: nothing has been written yet.
             try:
-                target = self._target_path(ctx, loser, source, batch_date)
+                plan = trash.plan(source)
+                target = plan.files_path
             except OSError as exc:
                 result.files_errored += 1
-                result.errors.append(f"{source}: cannot build a target path: {exc}")
-                logger.warning("[dupe-resolver] target path failed %s: %s", source, exc)
+                result.errors.append(f"{source}: cannot build a trash path: {exc}")
+                logger.warning("[dupe-resolver] trash path failed %s: %s", source, exc)
                 continue
 
             if dry_run:
@@ -1704,10 +1672,9 @@ class DupeResolverStage(BaseStage):
                 (str(target), str(source)),
             )
             try:
-                target.parent.mkdir(parents=True, exist_ok=True)
                 if self._log is not None:
                     self._log.before_move(str(source), str(target))  # on disk first
-                shutil.move(str(source), str(target))
+                plan.execute()
             except OSError as exc:
                 # ROLLBACK TO does not release; without the RELEASE these
                 # accumulate on the transaction stack for the whole run.
@@ -1716,17 +1683,16 @@ class DupeResolverStage(BaseStage):
                 # not swallowed per-item.
                 ctx.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                 ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-                # shutil.move on another filesystem COPIES first, then
-                # unlinks the source. If the unlink fails, the copy is
-                # already at the target: left there, QUARANTINE holds a file
-                # no row accounts for while the source and its row are
-                # intact (CodeRabbit, #368). Only when the source is still
-                # present -- that is what proves the move did not finish. The
-                # restore line written before the move is conditional on the
-                # target, so it agrees with the copy going.
+                # A move to another filesystem COPIES first, then unlinks the
+                # source. If the unlink fails, the copy is already in the
+                # trash: left there, it is an orphan the trash does not account
+                # for while the source and its row are intact. Only when the
+                # source is still present -- that is what proves the move did
+                # not finish -- so the copy goes and its .trashinfo with it.
                 if source.exists() and target.exists():
                     try:
                         target.unlink()
+                        plan.info_path.unlink(missing_ok=True)
                     except OSError as cleanup_exc:
                         result.errors.append(
                             f"{target}: could not remove the unfinished move's copy: {cleanup_exc}"
@@ -1820,7 +1786,7 @@ class DupeResolverStage(BaseStage):
 
         batch_date = _batch_date(ctx)
         moved: list[dict] = []
-        self._log = None if dry_run else _MoveLog(ctx.config.dupes_quarantine_dir / batch_date)
+        self._log = None if dry_run else _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date)
         # Source-path -> group_id, accumulated across every group processed
         # in this _resolve() call. See _move_losers' docstring: a single
         # physical file often gets staged into more than one group, and

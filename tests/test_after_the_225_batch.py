@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from musaeus import cli
+from musaeus import cli, trash
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext, StageResult
 from musaeus.db import open_db, open_hash_index, record_finalized_hash, upsert_archive
@@ -219,13 +219,7 @@ def _badfinger(tmp_path: Path) -> tuple[RunContext, Path]:
     record_finalized_hash(ledger, "H", str(master))
     ledger.commit()
     ledger.close()
-    review = (
-        ctx.config.dupes_quarantine_dir
-        / "2026-09-25"
-        / "Badfinger"
-        / "B"
-        / "Badfinger - Baby Blue.m4a"
-    )
+    review = trash.files_dir() / "Badfinger - Baby Blue.m4a"
     _row(ctx, review, "DUPE_REVIEW", "H", artist="Badfinger", album="B", title="Baby Blue")
     return ctx, review
 
@@ -264,9 +258,10 @@ def test_review_the_resolver_never_moves_a_file_already_in_review(tmp_path):
         (str(review),),
     )
     ctx.conn.commit()
+    before = set(trash.files_dir().rglob("*"))
     DupeResolverStage().run(ctx)
     assert review.is_file()
-    assert not list(review.parent.glob("* (2).m4a"))
+    assert set(trash.files_dir().rglob("*")) == before, "a set-aside copy was renamed in the trash"
     pending = ctx.conn.execute(
         "SELECT COUNT(*) FROM duplicates WHERE status = 'pending'"
     ).fetchone()[0]

@@ -96,7 +96,7 @@ ALAC_ARCHIVE = _CFG.alac_archive
 # there would otherwise slip through. Verified empty on 2026-09-05; the
 # second entry costs nothing and stops that being load-bearing.
 DUPES_HOLDING_DIRS = (
-    _CFG.dupes_quarantine_dir,
+    _CFG.legacy_dupes_review_dir,
     _CFG.alac_library / "DUPES_MOVED_FOR_REVIEW",
 )
 

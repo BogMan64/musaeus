@@ -9,9 +9,8 @@ Two limits are deliberate:
 
 * It decides nothing about duplicates. The keep rule and the master swap are
   not part of this flow; `musaeus start` runs the same pipeline `musaeus run`
-  does, and the duplicate decision stays with dupe-resolver. Moving a loser
-  is being changed separately (to the system trash, not a QUARANTINE
-  folder); no part of that lives here.
+  does, and the duplicate decision stays with dupe-resolver. A loser is
+  moved to the system trash, never deleted; no part of that lives here.
 * The scope is remembered in settings.env (MUSAEUS_START_SCOPE), so the
   second run does not ask again. "archive+library" means the Lossless edition
   is rebuilt from the masters after the run; no other edition is touched.

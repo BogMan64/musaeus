@@ -1,7 +1,7 @@
 """
-Tests for DupeResolverStage — physically relocate duplicate-group losers
-into ALAC-Library/DUPES_MOVED_FOR_REVIEW/<date>/Artist/Album/Track,
-mirroring ALAC-Library's own shape, per Grey's explicit instruction.
+Tests for DupeResolverStage — physically move duplicate-group losers to the
+system trash (``musaeus/trash.py``), with a manifest and restore script under
+RUNS/dupe-moves/, per Grey's instruction of 2026-12-08.
 
 Uses real files on disk (not mocked): this stage's whole purpose is a
 real filesystem move, a real manifest, and a real restore script -- a
@@ -29,6 +29,32 @@ from musaeus.stages.dupe_resolver import (
 )
 
 _TEST_BATCH_DATE = "2026-01-15"
+
+
+def _trash() -> Path:
+    """Where a loser goes now: the XDG trash, under the redirected HOME."""
+    from musaeus import trash
+
+    return trash.files_dir()
+
+
+def _moved(ctx: RunContext, original: Path) -> Path:
+    """The path a loser was actually moved to, from its own move event."""
+    row = ctx.conn.execute(
+        "SELECT new_value FROM events WHERE old_value = ? "
+        "AND event_type = 'DUPE_MOVED_FOR_REVIEW' ORDER BY id DESC LIMIT 1",
+        (str(original),),
+    ).fetchone()
+    assert row is not None, f"no move event recorded for {original}"
+    target = Path(row["new_value"])
+    assert target.parent == _trash(), f"moved outside the trash: {target}"
+    return target
+
+
+def _move_log_dir(ctx: RunContext) -> Path:
+    """The manifest and restore script live beside the run records, not a hold."""
+    return ctx.config.runs_root / "dupe-moves" / _TEST_BATCH_DATE
+
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffmpeg")
 
@@ -173,11 +199,9 @@ class TestDupeResolverSameBatchGroup:
 
         assert plan.candidates == 1
         assert plan.actions[0]["source"] == str(low)
-        assert (
-            Path(plan.actions[0]["destination"])
-            .as_posix()
-            .endswith("Artist/Album/Artist - Title.m4a")
-        )
+        destination = Path(plan.actions[0]["destination"])
+        assert destination.parent == _trash(), "the plan names a place outside the trash"
+        assert destination.name.endswith("low.m4a")
         assert str(high) in plan.actions[0]["reason"]
         assert high.exists() and low.exists()
 
@@ -197,13 +221,7 @@ class TestDupeResolverSameBatchGroup:
         assert high.exists()  # keeper stays put
         assert not low.exists()  # loser moved out
 
-        target = (
-            ctx.config.dupes_quarantine_dir
-            / _TEST_BATCH_DATE
-            / "Artist"
-            / "Album"
-            / "Artist - Title.m4a"
-        )
+        target = _moved(ctx, low)
         assert target.exists()
 
         keep_status = ctx.conn.execute(
@@ -239,14 +257,14 @@ class TestDupeResolverSameBatchGroup:
         _stage_duplicate_pair(ctx, "dup_bad", bad_hi, bad_lo)
         _stage_duplicate_pair(ctx, "dup_good", good_hi, good_lo)
 
-        real = dr.DupeResolverStage._target_path
+        real = dr.trash.plan
 
-        def explode(self, ctx_, loser, source, batch_date):
+        def explode(source, reserved=None):
             if Path(source).name == "b_lo.m4a":
                 raise OSError(36, "File name too long")
-            return real(self, ctx_, loser, source, batch_date)
+            return real(source, reserved=reserved)
 
-        monkeypatch.setattr(dr.DupeResolverStage, "_target_path", explode)
+        monkeypatch.setattr(dr.trash, "plan", explode)
 
         result = DupeResolverStage().execute(ctx)
 
@@ -291,7 +309,8 @@ class TestDupeResolverSameBatchGroup:
                 raise OSError(28, "No space left on device")
             return real_move(src, dst)
 
-        monkeypatch.setattr("musaeus.stages.dupe_resolver.shutil.move", flaky)
+        # The move is trash.py's now: patch it there, not in the resolver.
+        monkeypatch.setattr("musaeus.trash.shutil.move", flaky)
         result = DupeResolverStage().execute(ctx)
 
         assert result.files_errored == 1
@@ -325,7 +344,7 @@ class TestDupeResolverSameBatchGroup:
 
         DupeResolverStage().execute(ctx)
 
-        review_dir = ctx.config.dupes_quarantine_dir / _TEST_BATCH_DATE
+        review_dir = _move_log_dir(ctx)
         manifests = list(review_dir.glob("moved_manifest_*.csv"))
         scripts = list(review_dir.glob("restore_*.sh"))
         python_scripts = list(review_dir.glob("restore_*.py"))
@@ -350,10 +369,10 @@ class TestDupeResolverSameBatchGroup:
         DupeResolverStage().execute(ctx)
         assert not low.exists()
 
-        review_dir = ctx.config.dupes_quarantine_dir / _TEST_BATCH_DATE
+        review_dir = _move_log_dir(ctx)
         restore_script = next(review_dir.glob("restore_*.sh"))
         python_restore_script = restore_script.with_suffix(".py")
-        moved_path = next(review_dir.rglob("*.m4a"))
+        moved_path = _moved(ctx, low)
 
         import subprocess
 
@@ -452,13 +471,7 @@ class TestDupeResolverArchiveRowFollowsFile:
 
         DupeResolverStage().execute(ctx)
 
-        target = (
-            ctx.config.dupes_quarantine_dir
-            / _TEST_BATCH_DATE
-            / "Artist"
-            / "Album"
-            / "Artist - Title.m4a"
-        )
+        target = _moved(ctx, low)
         row = ctx.conn.execute(
             "SELECT file_path, status FROM archive WHERE id = (SELECT id FROM archive WHERE file_path = ?)",
             (str(target),),
@@ -532,13 +545,7 @@ class TestDupeResolverCrossBatchGroup:
         assert result.success is True
         assert result.files_changed == 1
         assert not incoming.exists()
-        target = (
-            ctx.config.dupes_quarantine_dir
-            / _TEST_BATCH_DATE
-            / "New Artist"
-            / "New Album"
-            / "New Artist - New Title.m4a"
-        )
+        target = _moved(ctx, incoming)
         assert target.exists()
 
 
@@ -691,7 +698,7 @@ class TestDupeResolverManifestEnrichment:
         DupeResolverStage().execute(ctx)
 
         manifest = next(
-            (ctx.config.dupes_quarantine_dir / _TEST_BATCH_DATE).glob("moved_manifest_*.csv")
+            (_move_log_dir(ctx)).glob("moved_manifest_*.csv")
         )
         content = manifest.read_text(encoding="utf-8")
         header = content.splitlines()[0]
@@ -936,7 +943,8 @@ class TestDupeResolverLiveExactHashCluster:
                 "audio_hash": "already_handled_hash",
             },
         )
-        already_moved = ctx.config.dupes_quarantine_dir / "2026-01-14" / "old.m4a"
+        already_moved = _trash() / "old.m4a"
+        already_moved.parent.mkdir(parents=True, exist_ok=True)
         upsert_archive(
             ctx.conn,
             {
@@ -976,7 +984,7 @@ class TestDupeResolverDryRun:
         assert low.exists()  # nothing actually moved
         assert high.exists()
 
-        review_dir = ctx_dry.config.dupes_quarantine_dir / _TEST_BATCH_DATE
+        review_dir = _move_log_dir(ctx_dry)
         assert not review_dir.exists() or not list(review_dir.glob("*.csv"))
 
         status = ctx_dry.conn.execute(
@@ -1183,7 +1191,7 @@ class TestOrderingAndRelocation:
         def boom(*a, **k):
             raise OSError("disk full")
 
-        monkeypatch.setattr("musaeus.stages.dupe_resolver.shutil.move", boom)
+        monkeypatch.setattr("musaeus.trash.shutil.move", boom)
 
         DupeResolverStage().run(ctx)
 
@@ -1476,7 +1484,7 @@ class TestArrivalTwinOfARejectedCopy:
             ctx.conn.execute(
                 "UPDATE archive SET finalized_at = '2026-10-01' WHERE file_path = ?", (str(keeper),)
             )
-        rejected = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
+        rejected = _trash() / "lucy.m4a"
         rejected.parent.mkdir(parents=True, exist_ok=True)
         _tone(rejected, "h51")
         from musaeus.db import upsert_archive
@@ -1655,7 +1663,7 @@ class TestArrivalTwinOfARejectedCopy:
         """Codex review of #234, round 13 (reproduced): a review row whose file is gone
         still sent the arrival to review."""
         arrival, _ = self._scene(ctx, keeper_is_arrival=False)
-        (ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a").unlink()
+        (_trash() / "lucy.m4a").unlink()
         DupeResolverStage().execute(ctx)
         assert arrival.exists() and self._status(ctx, arrival)[0] == "CATALOGUED"
 
@@ -1730,7 +1738,7 @@ class TestArrivalTwinOfARejectedCopy:
         Oct 21 sheet then sent that very copy to review. The old keep made the twin
         rule step aside, and 7 rejected songs were kept again."""
         arrival, keeper = self._scene(ctx, keeper_is_arrival=False)
-        twin = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
+        twin = _trash() / "lucy.m4a"
         ctx.conn.execute(
             "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, status, "
             f"audio_hash, staged_at) VALUES ('oct2', ?, 'EXACT', 1.0, 'r', 'keep', '{_h('h51')}', '2026-10-02 14:30:57')",
@@ -1766,7 +1774,7 @@ class TestArrivalTwinOfARejectedCopy:
         """Codex review of #236 (reproduced): a later move of ANOTHER recording into the
         twin's review path made a newer keep look older than the rejection."""
         arrival, _ = self._scene(ctx, keeper_is_arrival=False)
-        twin = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
+        twin = _trash() / "lucy.m4a"
         ctx.conn.execute(
             "UPDATE duplicates SET staged_at = '2026-10-21 22:35:31' WHERE group_id = 'decided'"
         )
@@ -1794,7 +1802,7 @@ class TestArrivalTwinOfARejectedCopy:
         upsert_archive(ctx.conn, {"file_path": gone, "status": "CATALOGUED", "artist": "A", "album": "B",
                                   "title": "Song", "codec": "flac", "bitrate": 900_000,
                                   "size_bytes": 900, "audio_hash": _h("hx")})  # fmt: skip
-        aside = ctx.config.dupes_quarantine_dir / "2026-10-21" / "song.m4a"
+        aside = _trash() / "song.m4a"
         aside.parent.mkdir(parents=True, exist_ok=True)
         aside.write_bytes(b"X" * 100)
         upsert_archive(ctx.conn, {"file_path": str(aside), "status": "DUPE_REVIEW", "artist": "A",
@@ -1868,7 +1876,7 @@ class TestArrivalTwinOfARejectedCopy:
         """Codex review of #236, round 3 (reproduced): a decision grouped on Oct 2 moved
         the copy on Oct 21; a keep from Oct 10 looked newer than the "rejection"."""
         arrival, keeper = self._scene(ctx, keeper_is_arrival=False)
-        twin = ctx.config.dupes_quarantine_dir / "2026-10-21" / "lucy.m4a"
+        twin = _trash() / "lucy.m4a"
         was = str(ctx.inbox / "was" / "lucy.m4a")
         ctx.conn.execute(
             "UPDATE duplicates SET staged_at = '2026-10-02 10:00:00' WHERE group_id = 'decided'"
@@ -1916,7 +1924,7 @@ class TestThePersonsChoiceStands:
             "codec = 'alac', duration = 280.3 WHERE file_path = ?",
             (str(kept),),
         )
-        rejected = ctx.config.dupes_quarantine_dir / "2026-10-21" / "tide-edit.m4a"
+        rejected = _trash() / "tide-edit.m4a"
         rejected.parent.mkdir(parents=True, exist_ok=True)
         _tone(rejected, "hr")
         from musaeus.db import upsert_archive
@@ -2063,7 +2071,7 @@ class TestThePersonsChoiceStands:
         ctx.conn.execute(_SAME_TITLE_DECISION)  # the person chose between two "Remastered 2001"
         ctx.conn.execute("UPDATE archive SET title = 'The Tide Is High (Remastered 2001)' "
                          f"WHERE status = 'DUPE_REVIEW' AND audio_hash = '{_h('hr')}'")  # fmt: skip
-        other = ctx.config.dupes_quarantine_dir / "2026-10-01" / "other-edit.m4a"
+        other = _trash() / "other-edit.m4a"
         other.parent.mkdir(parents=True, exist_ok=True)
         other.write_bytes(b"X" * 300)
         upsert_archive(ctx.conn, {"file_path": str(other), "status": "DUPE_REVIEW", "artist": "Blondie",

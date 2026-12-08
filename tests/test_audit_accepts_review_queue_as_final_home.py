@@ -1,10 +1,11 @@
 """A held duplicate is finalized and legitimately placed -- not misplaced.
 
 DUPE_REVIEW rows carry finalized_at, so audit's "must live under a final
-root" check applies to them. The hold moved out of Libraries/ to
-vault_root/REVIEW on 2026-09-20, and when REVIEW/ was removed on
-2026-12-06 it moved again to QUARANTINE/DUPES_MOVED. Each move reported
-every held row misplaced until the new root was added.
+root" check applies to them. The hold has moved three times: out of
+Libraries/ to vault_root/REVIEW (2026-09-20), to QUARANTINE/DUPES_MOVED
+(2026-12-06), and now to the system trash (2026-12-08). A row keeps
+pointing at its trashed copy until the person empties the trash, so the
+trash is the current final root.
 """
 
 from pathlib import Path
@@ -20,7 +21,7 @@ def test_audit_counts_the_review_queues_among_its_final_roots():
         encoding="utf-8"
     )
     block = src.split("final_roots = [", 1)[1].split("]", 1)[0]
-    assert "dupes_quarantine_dir" in block, "held dupes would be reported misplaced"
+    assert "trash.files_dir()" in block, "trashed dupes would be reported misplaced"
     # A legacy REVIEW/TRIBUTE_REMOVED tree may still hold finalized rows
     # while it empties; they are legitimately placed until then.
     assert "tribute_review_dir" in block
@@ -41,6 +42,50 @@ def test_the_roots_are_config_derived_not_folder_names():
     )
     block = src.split("final_roots = [", 1)[1].split("]", 1)[0]
     assert "DUPES_MOVED" not in block, "name-based root reintroduced"
+
+
+def test_a_finalized_row_in_the_trash_is_accepted(tmp_path: Path, monkeypatch):
+    """The trash is the current final home for a duplicate's losing copy."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    from musaeus import trash
+
+    cfg = MusicConfig(
+        vault_root=tmp_path / "vault",
+        inbox=tmp_path / "vault" / "INBOX",
+        staging=tmp_path / "vault" / "STAGING",
+        quarantine=tmp_path / "vault" / "QUARANTINE",
+        runs_root=tmp_path / "vault" / "RUNS",
+        meta_dir=tmp_path / "vault" / "MetaData",
+        alac_library=tmp_path / "vault" / "ALAC-Library",
+        db_path=tmp_path / "vault" / "musaeus.db",
+    )
+    cfg.ensure_dirs()
+    ctx = RunContext.new(cfg, open_db(cfg.db_path), dry_run=False)
+
+    trashed = trash.files_dir() / "Song.m4a"
+    trashed.parent.mkdir(parents=True)
+    trashed.write_bytes(b"x")
+    audio_hash_val = "trashed-hash"
+    upsert_archive(
+        ctx.conn,
+        {"file_path": str(trashed), "status": "DUPE_REVIEW", "audio_hash": audio_hash_val},
+    )
+    ctx.conn.execute(
+        "UPDATE archive SET finalized_at = datetime('now') WHERE file_path = ?",
+        (str(trashed),),
+    )
+    ctx.conn.commit()
+    index = open_hash_index(cfg.hash_index_path)
+    try:
+        record_finalized_hash(index, audio_hash_val, str(trashed))
+        index.commit()
+    finally:
+        index.close()
+
+    result = AuditStage().execute(ctx)
+
+    assert not any("no final root" in e for e in result.errors), result.errors
+    assert result.success is True, result.errors
 
 
 def test_a_finalized_row_in_the_legacy_hold_is_accepted(tmp_path: Path):

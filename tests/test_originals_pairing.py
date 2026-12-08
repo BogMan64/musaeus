@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from musaeus import trash
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
@@ -421,7 +422,7 @@ def test_open_a_set_aside_members_row_is_closed_too(tmp_path):
     ctx = _ctx(tmp_path)
     a = _library(ctx, "The Rolling Stones - Brown Sugar.m4a")
     b = ctx.config.alac_archive / "Rock" / "Stones" / "SF" / a.name
-    held = ctx.config.dupes_quarantine_dir / "2026-09-26" / a.name
+    held = trash.files_dir() / a.name
     _row(ctx, a, "a", lufs=-9.0, bitrate=2_000_000, filed=True)
     _row(ctx, b, "b", lufs=-9.0, bitrate=1_000_000, filed=True)
     _row(ctx, held, "c", lufs=-9.0)

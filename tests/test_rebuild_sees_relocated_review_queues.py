@@ -29,11 +29,6 @@ def cfg(tmp_path) -> MusicConfig:
     )
 
 
-def test_a_file_in_the_dupes_queue_is_not_reported_catalogued(cfg):
-    p = cfg.dupes_quarantine_dir / "2026-09-20" / "Artist" / "Album" / "t.m4a"
-    assert _status_for(p, cfg.alac_library, cfg) == "DUPE_REVIEW"
-
-
 def test_a_file_in_the_legacy_hold_is_still_a_held_duplicate(cfg):
     """A REVIEW/DUPES_MOVED tree from before 2026-12-06 must not rebuild as
     live content while it waits to be emptied."""
@@ -68,12 +63,12 @@ def test_a_file_in_the_legacy_tribute_tree_is_still_tribute_review(cfg):
     assert _status_for(p, cfg.alac_library, cfg) == "TRIBUTE_REVIEW"
 
 
-def test_scan_walks_the_review_queues_when_they_sit_outside_the_library():
+def test_scan_walks_legacy_review_queues_but_not_the_retired_hold():
     src = (Path(__file__).resolve().parent.parent / "musaeus" / "rebuild_from_disk.py").read_text(
         encoding="utf-8"
     )
     assert "scan_roots" in src, "scan no longer walks extra roots"
-    assert "dupes_quarantine_dir" in src
+    assert "dupes_quarantine_dir" not in src, "the retired hold is still scanned"
     # An old REVIEW/TRIBUTE_REMOVED tree still has to be scanned until it
     # empties, or promote refuses the rows it holds.
     assert "tribute_review_dir" in src
@@ -98,7 +93,7 @@ def test_overlapping_hold_roots_scan_each_file_once(tmp_path):
     )
     cfg.alac_library.mkdir(parents=True)
     cfg.alac_archive.mkdir(parents=True)
-    held = cfg.dupes_quarantine_dir / "2026-12-06" / "Artist" / "Album" / "t.m4a"
+    held = cfg.legacy_dupes_review_dir / "2026-12-06" / "Artist" / "Album" / "t.m4a"
     held.parent.mkdir(parents=True)
     held.write_bytes(b"FAKE AUDIO")
 
@@ -116,11 +111,10 @@ def test_overlapping_hold_roots_scan_each_file_once(tmp_path):
 
 @pytest.mark.needs_symlinks
 def test_a_symlinked_hold_is_scanned_once_under_the_stored_spelling(tmp_path):
-    """REVIEW may be a symlink while MUSAEUS_QUARANTINE resolves.
+    """A legacy REVIEW may be a symlink whose target resolves elsewhere.
 
-    Both roots then reach one physical file under two spellings. A plain
-    set keeps both, inventing a second row; and a rebuild that stores the
-    other spelling makes missing_from_rebuild() report the live row as
+    The stored spelling goes through the link; a rebuild that stores the
+    resolved spelling makes missing_from_rebuild() report the live row as
     dropped. The catalogue's own spelling must survive (CodeRabbit, #368).
     """
     from musaeus.db import open_db, upsert_archive
@@ -141,11 +135,9 @@ def test_a_symlinked_hold_is_scanned_once_under_the_stored_spelling(tmp_path):
     )
     cfg.alac_library.mkdir(parents=True)
     cfg.alac_archive.mkdir(parents=True)
-    held = cfg.dupes_quarantine_dir / "2026-12-06" / "Artist" / "Album" / "t.m4a"
-    held.parent.mkdir(parents=True)
-    held.write_bytes(b"FAKE AUDIO")
     legacy = cfg.legacy_dupes_review_dir / "2026-12-06" / "Artist" / "Album" / "t.m4a"
-    assert legacy.samefile(held), "the fixture did not make two spellings"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"FAKE AUDIO")
 
     conn = open_db(cfg.db_path)
     try:
@@ -271,7 +263,7 @@ def test_a_held_symlink_entry_is_not_its_master(tmp_path):
     master = cfg.alac_archive / "Rock" / "Artist" / "Album" / "t.m4a"
     master.parent.mkdir(parents=True)
     master.write_bytes(b"FAKE AUDIO")
-    held = cfg.dupes_quarantine_dir / "2026-12-06" / "Artist" / "t.m4a"
+    held = cfg.legacy_dupes_review_dir / "2026-12-06" / "Artist" / "t.m4a"
     held.parent.mkdir(parents=True)
     held.symlink_to(master)
 

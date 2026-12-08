@@ -84,11 +84,10 @@ def _resolved_root(path: Path) -> Path:
 # Only files under the three folders Grey emptied; a held file missing from
 # anywhere else is not this incident and stays (CodeRabbit).
 #
-# This is the 2026-11-11 layout, not today's: the duplicate hold sat in
-# REVIEW/DUPES_MOVED then. CFG.dupes_quarantine_dir now points at
-# QUARANTINE/DUPES_MOVED (2026-12-06), so using it here would match none of
-# the rows this incident is about (CodeRabbit, #368). Each prefix is resolved
-# so a vault root that is itself a symlink still matches resolved entry paths.
+# This is the 2026-11-11 layout. The current duplicate hold is gone as well
+# (2026-12-08: losers go to the system trash), so these are historical trees
+# only. Each prefix is resolved so a vault root that is itself a symlink still
+# matches resolved entry paths.
 EMPTIED = tuple(
     str(_resolved_root(d)) + os.sep
     for d in (
@@ -106,42 +105,6 @@ class AmbiguousHold(Exception):
 def _inside(path: Path, root: Path) -> bool:
     """True when *path* is *root* or sits below it."""
     return path == root or root in path.parents
-
-
-def coincident_hold_note() -> str:
-    """Why this run cannot tell the incident's rows from today's, or "".
-
-    `MUSAEUS_QUARANTINE` may point at REVIEW. Then `dupes_quarantine_dir` is
-    `REVIEW/DUPES_MOVED` -- exactly the historical prefix -- and the exclusion
-    in `still_gone` would remove every row this script exists to close, while
-    dropping the exclusion would close today's hold with the incident's note.
-    There is no record that separates them, so refuse and say what to change
-    instead of guessing (CodeRabbit, #368).
-
-    Both sides are compared where they really live, so a symlink between the
-    two spellings is caught as the same folder rather than read as two
-    (CodeRabbit, #368).
-    """
-    current_hold = _resolved_entry(CFG.dupes_quarantine_dir)
-    # Not merely equal: a hold nested inside a historical root (for example
-    # MUSAEUS_QUARANTINE=vault/REVIEW/DUPES_MOVED/2026-11-01) is still
-    # indistinguishable, because the exclusion in still_gone removes rows
-    # under the nested prefix -- including incident rows that happen to sit
-    # there (CodeRabbit, #368). Only disjoint roots are safe.
-    historical = [_resolved_entry(e.rstrip(os.sep)) for e in EMPTIED[:2]]
-    overlapping = [h for h in historical if _inside(current_hold, h) or _inside(h, current_hold)]
-    if not overlapping:
-        return ""
-    return (
-        f"MUSAEUS_QUARANTINE puts today's duplicate hold at {CFG.dupes_quarantine_dir}, "
-        "inside the tree Grey emptied on 2026-11-11. An incident row and a "
-        "current hold row then share a path prefix, and changing the setting "
-        "does not rewrite the paths already recorded: the rows stay under the "
-        "historical prefix and would be closed with the incident's note. "
-        "Nothing was written. Identify or move the current hold's rows out of "
-        "that folder first, or close the incident's rows by hand after "
-        "listing them; then rerun."
-    )
 
 
 def backup(src: Path, name: str) -> Path:
@@ -168,10 +131,6 @@ def still_gone(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     When the two roots coincide there is no way to tell the rows apart, so
     this refuses rather than silently closing either set.
     """
-    note = coincident_hold_note()
-    if note:
-        raise AmbiguousHold(note)
-    current_hold = _resolved_entry(CFG.dupes_quarantine_dir)
     emptied = [_resolved_entry(e.rstrip(os.sep)) for e in EMPTIED]
     rows = conn.execute(
         "SELECT id, status, file_path, audio_hash, artist, title FROM archive "
@@ -182,11 +141,6 @@ def still_gone(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     for r in rows:
         entry = _resolved_entry(r["file_path"])
         if not any(_inside(entry, root) for root in emptied):
-            continue
-        # Today's hold may be reached through another spelling of the same
-        # folder, so compare where the row really lives, not its string
-        # (CodeRabbit, #368).
-        if _inside(entry, current_hold):
             continue
         if os.path.exists(r["file_path"]):
             continue
@@ -230,11 +184,6 @@ def main() -> int:
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
 
-    # The ambiguity is in the settings, not the database: refuse before any
-    # connection can create a file.
-    note = coincident_hold_note()
-    if note:
-        sys.exit(note)
 
     # sqlite3.connect() makes an empty database where none is: a missing ledger
     # would be created blank and the denies written into it (Codex on #322).

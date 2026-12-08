@@ -171,8 +171,8 @@ behind them are in `docs/reconstruction/MUSAEUS_PROJECT_SCOPE.md`.
 ├── INBOX/                       drop COPIES of new audio here
 ├── STAGING/                     working area during conversion
 ├── QUARANTINE/corrupted/        arrivals that do not decode
-├── REVIEW/DUPES_MOVED/<date>/   duplicate copies set aside, with a manifest
-│                                and a restore script
+│                                (duplicate losers go to the system trash,
+│                                 not the vault, with a manifest in RUNS/)
 ├── REVIEW/TRIBUTE_REMOVED/      karaoke and tribute copies set aside
 ├── RUNS/HANDOFFS/               a written report of each run: start here
 ├── RUNS/FAILURES/, LOGS/        detail for a failed stage; problem lists
@@ -243,10 +243,13 @@ copies the car edition to a USB stick.
   over a levelled copy, an arrangement or a remaster; the solo version over
   a guest version; then quality; then length. A copy you kept by hand is
   never replaced.
-- Losers move to `REVIEW/DUPES_MOVED/<date>/` with a manifest and a restore
-  script. `musaeus dedupe` lets you choose by hand instead.
-- **After 30 days in REVIEW or QUARANTINE a file is deleted** (the
-  `hold-expiry` stage, last in the default pipeline: a plain `musaeus run`.
+- Losers move to your system trash (Restore in your file manager), with a
+  manifest and restore script in `RUNS/dupe-moves/<date>/`. MUSAEUS never
+  deletes them. `musaeus dedupe` lets you choose by hand instead.
+- **After 30 days in a QUARANTINE hold (denied, corrupted, or a legacy
+  review folder) a file is deleted** (the `hold-expiry` stage, last in the
+  default pipeline: a plain `musaeus run`. Duplicate losers in the system
+  trash are never touched: emptying the trash is your act.
   The older `--full`, `--archive` and `--maintain` chains do not run it).
   What stays:
   - any held file whose name is in `MetaData/hold_keep.txt`. This is the

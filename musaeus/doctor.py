@@ -54,27 +54,18 @@ _AUDIO_SUFFIXES = frozenset({".m4a", ".flac", ".mp3", ".wav", ".aac", ".ogg"})
 
 
 def _dupes_hold(cfg) -> tuple[Path | None, str]:
-    """The duplicate hold and any problem with the setting: (path, why).
+    """There is no duplicate hold any more: (None, "").
 
-    ``why`` is "" when the setting is usable OR when the stand-in config has
-    no such key at all (tests pass SimpleNamespace objects).
-
-    Derived from config, not a literal folder name -- the hold moved out of
-    Libraries/ once already (2026-09-20), then under QUARANTINE (2026-12-06),
-    and a name-based exclusion silently stops matching when that happens.
-
-    `dupes_quarantine_dir` validates itself and raises ValueError when
-    MUSAEUS_QUARANTINE points inside a disposable library tree. Doctor is
-    read-only: it reports the bad setting and carries on rather than ending
-    in a traceback (CodeRabbit, #368).
-
-    Reached via getattr for the same reason the stranded-review check below
-    does: tests pass a stand-in config carrying only the keys they need.
+    Kept as the one place callers ask "is this path set aside?" -- the
+    duplicate resolver now moves losers to the user's system trash
+    (2026-12-08), and the legacy trees below are the only MUSAEUS folders
+    doctor still treats as review queues.
+    The duplicate losers go to the system trash now (2026-12-08), so there is
+    no hold left to check. The trash is shared with every other deletion on
+    the machine, which makes it the wrong place to look for stranded
+    MUSAEUS files; only the legacy trees below are scanned.
     """
-    try:
-        return getattr(cfg, "dupes_quarantine_dir", None), ""
-    except ValueError as exc:
-        return None, str(exc)
+    return None, ""
 
 
 def _resolved(path: Path) -> Path:

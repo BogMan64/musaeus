@@ -261,7 +261,6 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
     location = _physical(path)
     if cfg is not None:
         for review_dir, status in (
-            (cfg.dupes_quarantine_dir, "DUPE_REVIEW"),
             # A tree from before 2026-12-06 still on disk, until it empties.
             (cfg.legacy_dupes_review_dir, "DUPE_REVIEW"),
             # TRIBUTE_REVIEW is no longer written, but an old tree may still
@@ -353,7 +352,6 @@ def scan_and_rebuild(
     # silently loses every file awaiting the hold's expiry.
     scan_roots = [lib]
     for review_dir in (
-        cfg.dupes_quarantine_dir,
         cfg.legacy_dupes_review_dir,
         cfg.tribute_review_dir,
     ):

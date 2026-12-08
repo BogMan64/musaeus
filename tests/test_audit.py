@@ -135,11 +135,10 @@ class TestAuditOrphanFile:
         assert result.success is False
         assert any("no matching finalized row" in e for e in result.errors)
 
-    def test_dupes_quarantine_dir_excluded_from_orphan_scan(self, ctx):
-        """Files under DUPES_MOVED_FOR_REVIEW are a separate mechanism,
-        not expected to have a normal finalized archive row -- must not
-        be flagged as orphans."""
-        held = ctx.config.dupes_quarantine_dir / "EXACT" / "group1" / "loser.m4a"
+    def test_a_set_aside_tree_is_excluded_from_the_orphan_scan(self, ctx):
+        """Files in a legacy hold are a separate mechanism, not expected to
+        have a normal finalized archive row -- they must not be orphans."""
+        held = ctx.config.legacy_dupes_review_dir / "EXACT" / "group1" / "loser.m4a"
         _gen_audio(held)
 
         result = AuditStage().execute(ctx)
@@ -245,7 +244,9 @@ class TestAuditHashIndexSurvivesPostFinalizeMove:
 
         # Simulate DupeResolverStage quarantining this row: file physically
         # moved, archive.file_path updated, hash index left untouched.
-        quarantined_path = ctx.config.dupes_quarantine_dir / "EXACT" / "group1" / "Track.m4a"
+        from musaeus import trash
+
+        quarantined_path = trash.files_dir() / "Track.m4a"
         quarantined_path.parent.mkdir(parents=True, exist_ok=True)
         original_path.rename(quarantined_path)
         ctx.conn.execute(
@@ -318,6 +319,8 @@ class TestTheLosslessEditionFolder:
 
     def test_a_row_pointing_into_the_edition_is_reported(self, ctx):
         # The retired bake's drift: a row repointed at its -18 copy.
+        # A final root must exist or audit has nothing to compare against.
+        ctx.config.alac_archive.mkdir(parents=True, exist_ok=True)
         path = ctx.alac_library / "Rock/Artist/Album/Track.m4a"
         _gen_audio(path)
         upsert_archive(

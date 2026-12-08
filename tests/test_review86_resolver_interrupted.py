@@ -62,7 +62,7 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
         _dup(ctx, f"near_{n}aaaaaaa", lose)
         pairs.append((keep, lose))
 
-    real_move, calls = dupe_resolver.shutil.move, []
+    real_move, calls = dupe_resolver.trash.shutil.move, []
 
     def killed_on_the_second(src, dst):
         calls.append(src)
@@ -70,12 +70,12 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
             raise KeyboardInterrupt  # the run is killed mid-way
         return real_move(src, dst)
 
-    dupe_resolver.shutil.move = killed_on_the_second
+    dupe_resolver.trash.shutil.move = killed_on_the_second
     try:
         with pytest.raises(KeyboardInterrupt):
             DupeResolverStage().run(ctx)
     finally:
-        dupe_resolver.shutil.move = real_move
+        dupe_resolver.trash.shutil.move = real_move
 
     # The second move: the first group's commits by luck (its savepoint was the
     # outermost transaction); after it the keeper mark opens one, and every
@@ -88,7 +88,7 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
         "AND (file_path = ? OR status = 'DUPE_REVIEW')", (str(moved_from),)).fetchone()  # fmt: skip
     assert status == "DUPE_REVIEW" and Path(path).exists(), "the moved file's row rolled back"
 
-    scripts = list(ctx.config.dupes_quarantine_dir.rglob("restore_*.sh"))
+    scripts = list((ctx.config.runs_root / "dupe-moves").rglob("restore_*.sh"))
     assert scripts, "no restore script for the moves already made"
     if os.name == "nt":
         command = [sys.executable, str(scripts[0].with_suffix(".py"))]

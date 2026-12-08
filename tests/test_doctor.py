@@ -47,6 +47,13 @@ class TestSongKey:
         assert song_key(None, None) == ("", "")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_trash(tmp_path, monkeypatch):
+    """Doctor reads the user's trash now (2026-12-08); a test must not read
+    the real one, or an unrelated deleted file changes the report."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
+
 @pytest.fixture
 def vault(tmp_path: Path):
     lib = tmp_path / "ALAC-Library"
@@ -79,6 +86,8 @@ def vault(tmp_path: Path):
         alac_library=lib,
         hash_index_path=tmp_path / "hash_index.db",
         vault_root=tmp_path,
+        legacy_dupes_review_dir=tmp_path / "REVIEW" / "DUPES_MOVED",
+        tribute_review_dir=tmp_path / "TRIBUTE_REMOVED",
     )
 
 
@@ -155,7 +164,7 @@ class TestDiagnose:
         row nothing reported: 1,955 of them on 2026-11-11."""
         _add(vault, "kept.m4a", artist="Al Green", title="Call Me")
         _add(
-            vault, "loser.m4a", artist="Al Green", title="Call Me", status="DUPE_REVIEW",
+            vault, "loser.m4a", artist="Al Green", title="Call Me", status="QUARANTINED",
             on_disk=False,
         )  # fmt: skip
         found = [f for f in diagnose(vault).findings if f.check == "held rows with a missing file"]
@@ -796,26 +805,6 @@ class TestAuthoritiesAgree:
         assert _finding(diagnose(vault), "authorities agree").level == "ok"
 
 
-def test_an_unsafe_hold_setting_is_reported_not_a_crash(vault):
-    """`dupes_quarantine_dir` raises when MUSAEUS_QUARANTINE is inside a
-    library tree. Doctor must still print its report (CodeRabbit, #368)."""
-    from musaeus.config import MusicConfig
-
-    cfg = MusicConfig(
-        vault_root=vault.vault_root,
-        inbox=vault.vault_root / "INBOX",
-        staging=vault.vault_root / "STAGING",
-        quarantine=vault.vault_root / "Libraries" / "Q",
-        runs_root=vault.vault_root / "RUNS",
-        meta_dir=vault.vault_root / "MetaData",
-        alac_library=vault.alac_library,
-        db_path=vault.db_path,
-    )
-    f = _finding(diagnose(cfg), "duplicate hold setting")
-    assert f.level == "fail"
-    assert "outside Libraries/" in f.detail
-
-
 class TestReviewFoldersWithNoRow:
     """The 19 GB that "library files with no row: 0" could not see.
 
@@ -826,20 +815,21 @@ class TestReviewFoldersWithNoRow:
     as "nothing on disk is unaccounted for".
     """
 
-    def _review_dirs(self, vault, tmp_path):
-        d = tmp_path / "QUARANTINE" / "DUPES_MOVED"
+    def _review_dirs(self, vault, tmp_path, monkeypatch):
+        # The system trash is shared with every other deletion, so it is not
+        # a review queue; only the legacy tree is scanned.
+        d = tmp_path / "REVIEW" / "DUPES_MOVED"
         d.mkdir(parents=True)
-        vault.dupes_quarantine_dir = d
         return d
 
-    def test_a_stranded_file_is_reported(self, vault, tmp_path):
-        d = self._review_dirs(vault, tmp_path)
+    def test_a_stranded_file_is_reported(self, vault, tmp_path, monkeypatch):
+        d = self._review_dirs(vault, tmp_path, monkeypatch)
         (d / "Unknown Artist - Unknown Title (312).m4a").write_bytes(b"x")
         f = _finding(diagnose(vault), "review folders with no row")
         assert f.level == "warn" and f.count == 1
 
-    def test_a_file_that_still_has_a_row_is_not_stranded(self, vault, tmp_path):
-        d = self._review_dirs(vault, tmp_path)
+    def test_a_file_that_still_has_a_row_is_not_stranded(self, vault, tmp_path, monkeypatch):
+        d = self._review_dirs(vault, tmp_path, monkeypatch)
         p = d / "held.m4a"
         p.write_bytes(b"x")
         conn = sqlite3.connect(vault.db_path)
@@ -905,8 +895,8 @@ class TestReviewFoldersWithNoRow:
         f = _finding(diagnose(vault), "review folders with no row")
         assert f.level == "warn" and f.count == 1
 
-    def test_a_non_audio_file_is_not_a_stranded_recording(self, vault, tmp_path):
-        d = self._review_dirs(vault, tmp_path)
+    def test_a_non_audio_file_is_not_a_stranded_recording(self, vault, tmp_path, monkeypatch):
+        d = self._review_dirs(vault, tmp_path, monkeypatch)
         (d / "notes.csv").write_bytes(b"x")
         (d / "rerun.sh").write_bytes(b"x")
         assert _finding(diagnose(vault), "review folders with no row").level == "ok"
@@ -1039,7 +1029,7 @@ class TestTheDenyListIsAnAuthorityToo:
 
 
 @pytest.mark.needs_symlinks
-def test_an_untracked_symlink_in_the_hold_is_still_stranded(vault, tmp_path):
+def test_an_untracked_symlink_in_the_hold_is_still_stranded(vault, tmp_path, monkeypatch):
     """A held symlink to a tracked master is its own entry with no row.
 
     Resolving the final component made it identical to the master, so the
@@ -1049,9 +1039,8 @@ def test_an_untracked_symlink_in_the_hold_is_still_stranded(vault, tmp_path):
     master = tmp_path / "ALAC-Library" / "Rock" / "Artist" / "master.m4a"
     master.parent.mkdir(parents=True)
     master.write_bytes(b"x")
-    hold = tmp_path / "QUARANTINE" / "DUPES_MOVED"
+    hold = tmp_path / "REVIEW" / "DUPES_MOVED"
     hold.mkdir(parents=True)
-    vault.dupes_quarantine_dir = hold
     (hold / "held.m4a").symlink_to(master)
 
     conn = sqlite3.connect(vault.db_path)

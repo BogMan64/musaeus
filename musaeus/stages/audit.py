@@ -39,10 +39,9 @@ via investigation, not assumed):
 Directories deliberately excluded from the disk-side scan:
   _history/    -- DB snapshots + the hash index database itself, not
                   audio content
-  DUPES_MOVED_FOR_REVIEW/ -- resolved-duplicate holding area; files here
-                  are legitimately not represented by a normal
-                  "finalized" archive row (that mechanism is separate,
-                  still being designed -- see project notes)
+  Trash/files/  -- the user's system trash, where a resolved-duplicate
+                  loser goes (2026-12-08). It is a legitimate final home
+                  for a DUPE_REVIEW row, not a MUSAEUS review queue.
 
 Exit contract: result.success is False if ANY mismatch is found in any
 of the three checks above. The caller (the eventual db-snapshot-and-wipe
@@ -56,6 +55,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .. import trash
 from ..config import AUDIO_EXTENSIONS
 from ..context import RunContext, StageResult
 from ..db import open_hash_index
@@ -203,10 +203,10 @@ class AuditStage(BaseStage):
         # at its master, so a genre correction must be able to refile it.) A gate
         # that fails 10,423 times for correct state is the crying-wolf half
         # of SOP 4.27, and it blocks the DB-wipe workflow it exists to guard.
-        # The quarantine is a legitimate final home too. A resolved
-        # duplicate's losing copy waits there under the 30-day hold. It is
-        # listed explicitly rather than by folder name so it follows if it
-        # moves again.
+        # The system trash is a legitimate final home too: a resolved
+        # duplicate's losing copy goes there (Grey, 2026-12-08), and its row
+        # keeps pointing at it until the person empties the trash. Listed
+        # explicitly so it follows if the XDG location changes.
         # Not ALAC_Library. It holds the Lossless edition -- copies no row
         # may point at (Grey, 2026-09-25). A row there is the retired
         # bake's drift, a copy posing as a master, and it must fail here.
@@ -214,7 +214,7 @@ class AuditStage(BaseStage):
             r.resolve()
             for r in (
                 ctx.config.alac_archive,
-                ctx.config.dupes_quarantine_dir,
+                trash.files_dir(),
                 # Holds from before 2026-12-06 still on disk: their rows are
                 # legitimately placed until those trees are emptied.
                 ctx.config.legacy_dupes_review_dir,
@@ -237,7 +237,7 @@ class AuditStage(BaseStage):
                 if not any(_is_within(resolved, root) for root in final_roots):
                     problems.append(
                         f"DB says finalized but file is under no final root "
-                        f"(not ALAC-Archival, not the duplicate hold): {row['file_path']}"
+                        f"(not ALAC-Archival, not the trash): {row['file_path']}"
                     )
 
         if finalized_rows and not any(

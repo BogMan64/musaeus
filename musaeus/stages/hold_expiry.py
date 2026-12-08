@@ -13,8 +13,9 @@ aside 6 of 112 tribute songs, and a dupe rule once took Synchronicity I (#270).
 
 What it deletes
 ---------------
-Audio older than HOLD_DAYS in QUARANTINE/DUPES_MOVED,
-QUARANTINE/denied and QUARANTINE/corrupted, with its row. Manifests and
+Audio older than HOLD_DAYS in QUARANTINE/denied and QUARANTINE/corrupted,
+with its row. Duplicate losers are not here any more: they go to the system
+trash (Grey, 2026-12-08), where emptying is the person's act. Manifests and
 restore scripts stay: they are small, and they are the record of what went.
 
 QUARANTINE/corrupted is the one folder whose normal content cannot decode:
@@ -27,8 +28,7 @@ not record, is a replacement and is refused.
 
 What it refuses, however old
 ----------------------------
-A file no held row points at: nothing says what it is. A dupe loser whose
-keeper has left the library: it may be the last copy. A tribute song on
+A file no held row points at: nothing says what it is. A tribute song on
 tribute_keep.tsv: Grey said keep, and only the file has yet to move back. A
 file named in MetaData/hold_keep.txt: Grey said stay (2026-11-05, the 34 denied
 files with no proof of another copy).
@@ -64,7 +64,7 @@ HOLD_DAYS = 30
 
 KEEP_FILENAME = "hold_keep.txt"
 
-_HELD_STATUSES = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
+_HELD_STATUSES = ("TRIBUTE_REVIEW", "QUARANTINED")
 
 
 def _kept_files(meta_dir: Path) -> set[str]:
@@ -180,8 +180,6 @@ class HoldExpiryStage(BaseStage):
             if damaged and problem == _UNDECODABLE:
                 return ""
             return problem
-        if row["status"] == "DUPE_REVIEW" and not keeper_in_library(ctx.conn, row["audio_hash"]):
-            return "the copy kept over it has left the library"
         if row["status"] == "TRIBUTE_REVIEW" and _song_key(row["artist"], row["title"]) in kept:
             return "it is on tribute_keep.tsv"
         return ""
@@ -228,22 +226,15 @@ class HoldExpiryStage(BaseStage):
         result = self._make_result(dry_run=dry_run)
         cfg = ctx.config
         corrupted = cfg.quarantine / "corrupted"
-        # dict.fromkeys: MUSAEUS_QUARANTINE may point at REVIEW, which makes
-        # today's duplicate hold and the legacy one the same folder. Scanning
-        # it twice listed one file twice in a preview, and a real run reported
-        # the file it had just deleted as "kept past the hold" (CodeRabbit,
-        # #368). Both roots stay when they differ.
+        # dict.fromkeys: the quarantine roots can coincide, and scanning one
+        # twice listed a file twice in a preview (CodeRabbit, #368).
         #
-        # corrupted first: it can sit inside another root (a quarantine under
-        # REVIEW), and a damaged file must keep the damaged rules -- not be
-        # treated as a duplicate loser whose audio is denied.
+        # corrupted first: a damaged file must keep the damaged rules -- not
+        # be treated as a duplicate loser whose audio is denied.
         roots = tuple(
             dict.fromkeys(
                 (
                     corrupted,
-                    cfg.dupes_quarantine_dir,
-                    # Holds from before 2026-12-06 keep expiring until they empty.
-                    cfg.legacy_dupes_review_dir,
                     cfg.tribute_review_dir,
                     cfg.quarantine / "denied",
                 )

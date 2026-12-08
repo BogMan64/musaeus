@@ -27,7 +27,7 @@ INBOX/song.flac
          corrupt       decoded once; a damaged file goes to QUARANTINE/corrupted
          normalize ... names, artist spelling, genre settled from your rule files
   Act 2  neardupe      same artist and title as a song already held?
-         dupe-resolver the keep rule picks one; losers move to REVIEW/DUPES_MOVED
+         dupe-resolver the keep rule picks one; losers move to the system trash
   Act 3  canonicalize  FLAC -> ALAC (lossy -> AAC), written to STAGING, verified
          finalize      moved to Libraries/ALAC-Archival/<Genre>/<Artist>/<Album>/
          forge         loudness measured; ReplayGain tags written

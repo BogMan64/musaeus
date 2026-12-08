@@ -2085,7 +2085,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # dupe-resolver
     dupe_resolver_p = sub.add_parser(
         "dupe-resolver",
-        help="Physically relocate duplicate-group losers to DUPES_MOVED_FOR_REVIEW/",
+        help="Physically move duplicate-group losers to the system trash (Restore in Files)",
     )
     dupe_resolver_p.add_argument(
         "--dry-run", action="store_true", help="Report moves, no files written"
