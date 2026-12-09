@@ -599,6 +599,7 @@ def test_a_copy_does_not_replace_a_file_that_took_the_name(
     assert raised is not None, "the copy did not refuse the taken name"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows rename already refuses an existing name")
 def test_a_filesystem_without_hard_links_refuses_rather_than_replaces(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
