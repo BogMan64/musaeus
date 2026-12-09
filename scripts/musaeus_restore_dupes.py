@@ -4,10 +4,10 @@ MUSAEUS — Selective Duplicate-Move Restore
 
 DupeResolver's own restore_<timestamp>.sh (written alongside every
 moved_manifest_<timestamp>.csv in RUNS/dupe-moves/<date>/) is
-all-or-nothing: running it reverses every move in that batch. This tool works off the SAME manifest CSV but restores only the
-rows matching a specific --group (or --file substring), for when you
-disagree with one grouping and want to revert just that, not the whole
-night's batch.
+all-or-nothing: running it reverses every move in that batch. This tool
+works off the SAME manifest CSV but restores only the rows matching a
+specific --group (or --file substring), for when you disagree with one
+grouping and want to revert just that, not the whole night's batch.
 
 Usage:
     # List every group_id in a manifest, with counts
@@ -166,8 +166,11 @@ def main() -> int:
             continue
         # The trash spec makes Restore remove its .trashinfo; a leftover would
         # keep naming a file that is back and push the next same-named move to
-        # "<name>.1".
-        trash.forget(dst_path)
+        # "<name>.1". Only for a file that came FROM the trash: a manifest from
+        # before 2026-12-08 names a review folder, and a same-named file in the
+        # trash must keep the record that makes its Restore work.
+        if trash.is_trashed(dst_path):
+            trash.forget(dst_path)
         print("    ✓ restored")
 
     if args.execute:

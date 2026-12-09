@@ -171,10 +171,10 @@ behind them are in `docs/reconstruction/MUSAEUS_PROJECT_SCOPE.md`.
 ├── INBOX/                       drop COPIES of new audio here
 ├── STAGING/                     working area during conversion
 ├── QUARANTINE/corrupted/        arrivals that do not decode
-│                                (duplicate losers go to the system trash,
-│                                 not the vault, with a manifest in RUNS/)
 ├── REVIEW/TRIBUTE_REMOVED/      legacy: tribute copies set aside by old runs
 ├── RUNS/HANDOFFS/               a written report of each run: start here
+├── RUNS/dupe-moves/<date>/      manifest and restore script for duplicates
+│                                moved to the system trash (not the vault)
 ├── RUNS/FAILURES/, LOGS/        detail for a failed stage; problem lists
 ├── MetaData/                    your rule files; TuneMyMusic.csv (wanted list)
 ├── Libraries/

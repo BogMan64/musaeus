@@ -60,6 +60,10 @@ def test_a_finalized_row_in_the_trash_is_accepted(tmp_path: Path, monkeypatch):
         db_path=tmp_path / "vault" / "musaeus.db",
     )
     cfg.ensure_dirs()
+    # The final-root check only runs when at least one root exists (a fresh
+    # vault has none). Create one, so a missing trash root is a failure here
+    # and not a check that never ran.
+    cfg.alac_archive.mkdir(parents=True)
     ctx = RunContext.new(cfg, open_db(cfg.db_path), dry_run=False)
 
     trashed = trash.files_dir() / "Song.m4a"

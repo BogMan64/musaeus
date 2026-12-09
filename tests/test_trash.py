@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 from pathlib import Path
 from urllib.parse import quote
 
@@ -146,8 +147,6 @@ def test_a_copy_that_cannot_finish_is_removed_from_the_trash(
 
 def test_the_trash_directories_are_private(home: Path) -> None:
     """0700: another local user must not be able to list the trash."""
-    import stat
-
     source = _source(home)
     trash.move(source)
 
@@ -171,6 +170,42 @@ def test_a_cross_device_move_copies_through_a_part_name(home: Path, monkeypatch)
     assert destination.read_bytes() == b"audio"
     assert not source.exists()
     assert not list(trash.files_dir().glob("*.part")), "a .part file stayed in the trash"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot fsync a directory")
+def test_a_cross_device_copy_makes_the_entry_durable_before_dropping_the_source(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A power loss must not leave neither a source nor a durable trash entry."""
+    source = _source(home)
+    real_rename, real_fsync, real_unlink = os.rename, os.fsync, os.unlink
+    events: list[tuple[str, bool]] = []
+
+    def cross_device(src, dst):
+        if Path(src) == source:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(src, dst)
+
+    def spy_fsync(fd: int) -> None:
+        events.append(("fsync", stat.S_ISDIR(os.fstat(fd).st_mode)))
+        real_fsync(fd)
+
+    def spy_unlink(target) -> None:
+        events.append(("unlink", str(target) == str(source)))
+        real_unlink(target)
+
+    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash.os, "fsync", spy_fsync)
+    monkeypatch.setattr(trash.os, "unlink", spy_unlink)
+    trash.move(source)
+
+    # The rename of the .part name is durable only once the directory that
+    # holds it is on disk, and the source goes after that.
+    directory_syncs = [i for i, (what, is_dir) in enumerate(events) if what == "fsync" and is_dir]
+    dropped = [i for i, (what, is_source) in enumerate(events) if what == "unlink" and is_source]
+    assert directory_syncs, "the trash directory was never fsynced"
+    assert dropped, "the source was never unlinked, so the move did not finish"
+    assert directory_syncs[-1] < dropped[-1], "the source went before its trash entry was durable"
 
 
 def test_forget_removes_the_record_so_the_name_is_free_again(home: Path) -> None:

@@ -98,6 +98,22 @@ def _unique_name(name: str, reserved: set[Path] | None = None) -> str:
     return f"{stem}.{index}{suffix}"
 
 
+def _fsync_dir(path: Path) -> None:
+    """Make a completed rename in *path* durable.
+
+    Windows cannot open a directory for this (os.open on one raises
+    Permission denied), so the call is skipped there; the copy is still
+    fsynced before the rename.
+    """
+    if os.name == "nt":
+        return
+    dir_fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def _move(source: Path, destination: Path) -> None:
     """Rename when possible; copy via a .part name when crossing filesystems.
 
@@ -126,11 +142,7 @@ def _move(source: Path, destination: Path) -> None:
         # The rename is durable only once the directory that holds it is. The
         # source is unlinked below, so without this a power loss can leave
         # neither a source nor a durable trash entry.
-        dir_fd = os.open(destination.parent, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        _fsync_dir(destination.parent)
     except OSError:
         with suppress(OSError):
             part.unlink()
@@ -151,7 +163,7 @@ class TrashPlan:
 
     @property
     def info_path(self) -> Path:
-        return info_dir() / f"{self.name}.trashinfo"
+        return info_path_for(self.files_path)
 
     def execute(self) -> Path:
         """Record the original, then move the file. Returns its trash path."""
