@@ -32,6 +32,12 @@ services:
       # "disk I/O error", or a corrupted DB. A named volume is real ext4
       # inside the Docker VM, where WAL behaves.
       - musaeus-state:/state
+
+      # The system trash. A duplicate loser is MOVED here, not deleted, and
+      # `docker compose run --rm` removes the container: without this volume
+      # the loser and its .trashinfo would go with it. Restore from the
+      # volume (see docs/TESTING_ON_YOUR_OWN_FILES.md).
+      - musaeus-trash:/home/musaeus/.local/share/Trash
     environment:
       MUSAEUS_VAULT_ROOT: /vault
       MUSAEUS_DB_PATH: /state/musaeus.db
@@ -48,3 +54,4 @@ services:
 
 volumes:
   musaeus-state:
+  musaeus-trash:

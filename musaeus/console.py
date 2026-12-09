@@ -819,8 +819,9 @@ class Console:
         print()
 
         opts = [
-            "Soft reset  — re-queue processed files, KEEPS quarantine/dupe/ghost decisions",
-            "Soft reset (including decisions) — also re-queues QUARANTINED, DUPE_REVIEW, GHOST",
+            "Soft reset  — re-queue processed files, KEEPS quarantine/dupe/ghost/deleted decisions",
+            "Soft reset (including decisions) — also re-queues "
+            "QUARANTINED, DUPE_REVIEW, GHOST, DELETED",
             "Hard reset  — delete the entire database (true blank slate, irreversible)",
             "Back",
         ]
@@ -853,15 +854,20 @@ class Console:
                 #
                 # Sentinel was fixed 2026-08-31 to make GHOST a one-way door;
                 # an unfiltered reset walked straight back through it.
-                protected = ("QUARANTINED", "DUPE_REVIEW", "GHOST")
+                #
+                # DELETED is a judgement too, and now the tombstone
+                # TributeQuarantine leaves for junk it removed: resetting it
+                # to PENDING clears the hash and doctor stops counting an
+                # intentional removal (CodeRabbit, #368).
+                protected = ("QUARANTINED", "DUPE_REVIEW", "GHOST", "DELETED")
                 where = "status != 'PENDING'"
                 if not include_decisions:
-                    where += " AND status NOT IN ('QUARANTINED','DUPE_REVIEW','GHOST')"
+                    where += " AND status NOT IN ('QUARANTINED','DUPE_REVIEW','GHOST','DELETED')"
 
                 count = conn.execute(f"SELECT COUNT(*) FROM archive WHERE {where}").fetchone()[0]
                 kept = conn.execute(
                     "SELECT status, COUNT(*) FROM archive "
-                    "WHERE status IN ('QUARANTINED','DUPE_REVIEW','GHOST') "
+                    "WHERE status IN ('QUARANTINED','DUPE_REVIEW','GHOST','DELETED') "
                     "GROUP BY status ORDER BY status"
                 ).fetchall()
                 kept_total = sum(r[1] for r in kept)

@@ -19,7 +19,8 @@ worth surfacing; they just no longer act on their own.
 
 from __future__ import annotations
 
-from musaeus.stages.deny_list import _ADVISORY_REASONS, _is_advisory
+from musaeus.db import ADVISORY_REASONS
+from musaeus.stages.deny_list import _is_advisory
 
 _BACKFILL = "absent from the library at the 2026-08-24 backfill; cause unrecorded"
 
@@ -52,4 +53,31 @@ def test_advisory_list_is_exact_not_substring() -> None:
     """Matching loosely would let a longer reason that merely contains the
     advisory text slip through unenforced."""
     assert _is_advisory(_BACKFILL + " and deliberately purged") is False
-    assert _BACKFILL in _ADVISORY_REASONS
+    assert _BACKFILL in ADVISORY_REASONS
+
+
+def test_a_padded_advisory_reason_is_promoted_by_a_real_deletion(tmp_path) -> None:
+    """DenyList trims before classifying, so promotion must trim too.
+
+    A padded advisory entry was enforced as advisory and then survived a real
+    deletion: the audio it removed could pass the list again (CodeRabbit,
+    #368).
+    """
+    from musaeus.db import (
+        deny_hash,
+        ensure_deny_list,
+        lookup_denied_hash,
+        open_hash_index,
+    )
+
+    conn = open_hash_index(tmp_path / "hash_index.db")
+    try:
+        ensure_deny_list(conn)
+        deny_hash(conn, "a" * 64, f"  {_BACKFILL}  ")
+        deny_hash(conn, "a" * 64, "junk deleted (karaoke)", replace_advisory=True)
+        entry = lookup_denied_hash(conn, "a" * 64)
+    finally:
+        conn.close()
+
+    assert entry is not None
+    assert entry["reason"] == "junk deleted (karaoke)"

@@ -350,7 +350,9 @@ def test_a_copy_already_moved_to_review_is_not_a_pair_to_decide(tmp_path, monkey
     monkeypatch.setattr(acoustid_mod, "_fpcalc", lambda p: (200.0, "FP-" + Path(p).name))
     monkeypatch.setattr(acoustid_mod, "_acousticid_lookup", lambda *a, **k: ("rec-1", 0.97))
     ctx = _ctx(tmp_path)
-    moved = ctx.config.dupes_review_dir / "Tom Jones - It's Not Unusual.m4a"
+    from musaeus import trash
+
+    moved = trash.files_dir() / "Tom Jones - It's Not Unusual.m4a"
     moved.parent.mkdir(parents=True, exist_ok=True)
     moved.write_bytes(b"audio")
     upsert_archive(

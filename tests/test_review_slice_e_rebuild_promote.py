@@ -18,6 +18,7 @@ import contextlib
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -25,7 +26,12 @@ from musaeus import cli, rebuild_from_disk
 from musaeus.config import MusicConfig
 from musaeus.db import open_db, upsert_archive
 from musaeus.masters_lock import EXIT_BUSY, masters_lock
-from musaeus.rebuild_from_disk import create_rebuild_table, promote
+from musaeus.rebuild_from_disk import (
+    PromoteRefused,
+    create_rebuild_table,
+    missing_from_rebuild,
+    promote,
+)
 
 
 def _rebuilt(conn, *rows):
@@ -136,6 +142,48 @@ def test_rows_the_scan_cannot_see_survive_a_promote(conn):
         if path != "/m/back.m4a":
             assert got.get(path) == (status, "Kept"), f"{path} was dropped or changed"
     assert got["/m/back.m4a"] == ("CATALOGUED", None)
+
+
+def test_a_duplicate_held_in_the_system_trash_survives_a_promote(conn, tmp_path):
+    """A duplicate loser is in the system trash now, outside every scan root.
+
+    The rebuild cannot see it, but the row is the only record that the copy
+    is held there: promote must neither refuse it as a lost master nor drop
+    it (CodeRabbit, #369).
+    """
+    trashed = str(tmp_path / "Trash" / "files" / "b (2).m4a")
+    Path(trashed).parent.mkdir(parents=True)
+    Path(trashed).write_bytes(b"held")
+    upsert_archive(conn, {"file_path": trashed, "status": "DUPE_REVIEW", "artist": "Held"})
+    conn.commit()
+    _rebuilt(conn, "/m/a.m4a", "/m/b.m4a")
+
+    assert trashed not in missing_from_rebuild(conn), "the trash is not a lost master"
+    promote(conn)  # must not refuse; nothing is missing
+
+    got = {
+        r[0]: (r[1], r[2]) for r in conn.execute("SELECT file_path, status, artist FROM archive")
+    }
+    assert got[trashed] == ("DUPE_REVIEW", "Held"), "the row the trash holds was dropped"
+
+
+def test_a_duplicate_row_whose_trash_is_empty_blocks_a_promote(conn, tmp_path):
+    """The row outlived the copy: the refusal still applies.
+
+    The row names a path the trash no longer holds, so nothing on disk can
+    restore the copy. promote must refuse it as missing, and
+    --accept-missing must drop it (CodeRabbit, #369).
+    """
+    gone = str(tmp_path / "Trash" / "files" / "emptied.m4a")
+    upsert_archive(conn, {"file_path": gone, "status": "DUPE_REVIEW"})
+    conn.commit()
+    _rebuilt(conn, "/m/a.m4a", "/m/b.m4a")
+
+    assert gone in missing_from_rebuild(conn)
+    with pytest.raises(PromoteRefused):
+        promote(conn)
+    promote(conn, accept_missing=True)
+    assert gone not in _paths(conn)
 
 
 # ── The command ───────────────────────────────────────────────────────────────

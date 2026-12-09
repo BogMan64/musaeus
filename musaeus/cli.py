@@ -13,6 +13,8 @@ Pipeline commands:
     run --full       Older short chain: catalogue + Normalize → Forge → Tagger
                      (no duplicates, no filing)
     run --maintain   Run the maintenance pipeline (Ghost→Health→Normalize→Enrich→MBEnrich→NearDupe)
+    start            Guided first run: setup if needed, preflight, the inbox,
+                     archival-only or archival+Lossless, summary, one confirm
     dry-run          Preview the default pipeline without any mutations
     ingest           Run Ingest stage only
     sentinel         Run Sentinel stage only
@@ -21,7 +23,7 @@ Pipeline commands:
     canonicalize     Lossless→ALAC / sub-lossless→AAC, both as .m4a (Act 3)
     finalize         Move canonicalized files INBOX → ALAC-Library (Act 3)
     audit            Check every filed row against the disk and the hash index (Act 3)
-    dupe-resolver    Physically relocate duplicate losers to review folder (Act 2)
+    dupe-resolver    Physically move duplicate losers to the system trash (Act 2)
     cross-dupe       Flag files already in ALAC-Library from a prior batch (Act 2)
     deep-scan        Decode-verify masters for silent truncation (idle-only)
     edition          Preview what would go into an edition (lossless/car/
@@ -130,7 +132,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import AUDIO_EXTENSIONS, VaultRootMissing, get_config
-from .context import RunContext, elision, head_with_remainder
+from .context import RunContext, StageResult, elision, head_with_remainder
 from .db import open_db, snapshot_db_before_wipe
 from .handoff import act_of, problem_summary, write_act_handoff, write_handoff_doc
 from .run_records import RunLog, count_problems, filed_this_run, write_problems_tsv
@@ -2064,6 +2066,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # ── setup wizard ──────────────────────────────────────────────────────────
     sub.add_parser("setup", help="Run the setup wizard (paths + API keys)")
+    sub.add_parser(
+        "start",
+        help="Guided run: preflight, the inbox, archival-only or archival+Lossless, "
+        "then a summary and one confirm",
+    )
     sub.add_parser("reset", help="Wipe DB for a fresh start (confirms before deleting)")
 
     # ── individual stages ─────────────────────────────────────────────────────
@@ -2080,7 +2087,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # dupe-resolver
     dupe_resolver_p = sub.add_parser(
         "dupe-resolver",
-        help="Physically relocate duplicate-group losers to DUPES_MOVED_FOR_REVIEW/",
+        help="Physically move duplicate-group losers to the system trash (Restore in Files)",
     )
     dupe_resolver_p.add_argument(
         "--dry-run", action="store_true", help="Report moves, no files written"
@@ -2774,6 +2781,73 @@ def _pipeline_for_run(args) -> tuple[list, dict]:
     return pipeline, run_stash
 
 
+# ── musaeus start ─────────────────────────────────────────────────────────────
+
+
+class _StartPreflight(PreflightStage):
+    """Preflight that remembers its blocking FAILs for `musaeus start`.
+
+    The runner discards stage instances, and a lone preflight is report-only
+    (exit 0 even with FAILs), so the flow needs its own way to ask "would the
+    pipeline be stopped before it changes a file?" -- the same
+    blocking_failures / stops_the_run rule `musaeus run` uses.
+    """
+
+    blocking: list[str] = []
+
+    def _report(self, ctx: RunContext, dry_run: bool) -> StageResult:
+        result = super()._report(ctx, dry_run)
+        type(self).blocking = list(self.blocking_failures)
+        return result
+
+
+def _start_preflight() -> tuple[int, list[str]]:
+    _StartPreflight.blocking = []
+    code = _run_pipeline([_StartPreflight], dry_run=False)
+    return code, list(_StartPreflight.blocking)
+
+
+def _start_pipeline() -> int:
+    """The same stages `musaeus run` uses, without asking preflight's questions."""
+    import os
+
+    os.environ["MUSAEUS_START"] = "1"
+    return _run_pipeline(DEFAULT_PIPELINE, dry_run=False, stash={"various_artists_no_mb": True})
+
+
+def _start_build_lossless() -> int:
+    """Refresh ALAC_Library from the masters, after the run.
+
+    A separate process, as the console starts it. In-process, the build's
+    re-exec under systemd-inhibit would replay `musaeus start` and ask the
+    startup questions again (CodeRabbit, #369).
+    """
+    import subprocess
+
+    return subprocess.run(
+        [sys.executable, "-m", "musaeus.cli", "edition-build", "lossless"],
+        check=False,
+    ).returncode
+
+
+def _cmd_start() -> int:
+    """The guided first run. Interactive only: it asks, so it needs a terminal."""
+    if not sys.stdin.isatty():
+        print(
+            "ERROR: musaeus start asks questions, so it needs a terminal. "
+            "Use 'musaeus run' for cron, pipes or scripts.",
+            file=sys.stderr,
+        )
+        return 2
+    from .start import run_start
+
+    return run_start(
+        preflight=_start_preflight,
+        run_pipeline=_start_pipeline,
+        build_lossless=_start_build_lossless,
+    )
+
+
 def main() -> None:
     from . import utf8_stdio
 
@@ -2880,6 +2954,9 @@ def main() -> None:
         os.environ["MUSAEUS_PROGRESS"] = "1" if show_progress else "0"
 
         # ── pipeline commands ─────────────────────────────────────────────────
+
+        if command == "start":
+            sys.exit(_cmd_start())
 
         if command == "run":
             if getattr(args, "reset", False):

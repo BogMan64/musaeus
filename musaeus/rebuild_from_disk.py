@@ -71,10 +71,11 @@ _COMMIT_EVERY = 50
 # Directory names under ALAC-Library that carry a status other than the
 # ordinary "this is live library content" meaning.
 _STATUS_BY_DIR = {
-    # Current names (REVIEW/ lives outside Libraries/ since 2026-09-20).
+    # Names still present in historical paths and manifests. The live hold is
+    # matched through config before this table (see _status_for); these stay
+    # so an old tree still rebuilds with the right status.
     "DUPES_MOVED": "DUPE_REVIEW",
     "TRIBUTE_REMOVED": "TRIBUTE_REVIEW",
-    # Pre-move names, still present in historical paths and manifests.
     "DUPES_MOVED_FOR_REVIEW": "DUPE_REVIEW",
     "TRIBUTE_REMOVED_FOR_REVIEW": "TRIBUTE_REVIEW",
 }
@@ -208,6 +209,37 @@ def _read_all_tags(path: Path, known_duration: float | str | None = None) -> dic
     return out
 
 
+def _physical(path: Path) -> Path:
+    """The path with its parent directories resolved, keeping the entry name.
+
+    A symlinked REVIEW gives one file two spellings, so the directory chain
+    must be resolved. The LAST component is deliberately not followed: a
+    symlink filed as a duplicate is its own directory entry with its own
+    archive row, and collapsing it into its target would drop that row and
+    make missing_from_rebuild() report the master as dropped (CodeRabbit,
+    #368).
+    """
+    try:
+        return path.parent.resolve() / path.name
+    except (OSError, RuntimeError):
+        # A link loop above the file: keep the spelling rather than drop it.
+        return path
+
+
+def _root(path: Path) -> Path:
+    """The directory a configured root really is, link and all.
+
+    Roots are directories, so the final component must be followed too: a
+    symlinked REVIEW is the same folder as its target, and a file resolved
+    through its parent no longer sits under the link's spelling (CodeRabbit,
+    #368).
+    """
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
 def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) -> str:
     """Infer status from where the file actually sits.
 
@@ -216,23 +248,33 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
     Anything else under the library is live content, which by definition
     reached Finalize.
 
-    Since 2026-09-20 those queues live OUTSIDE Libraries/, so they are checked
-    against the configured review directories FIRST. Without that, a review
-    file falls through `relative_to(alac_library)` -> ValueError and would be
-    reported CATALOGUED -- a wrong answer in the dangerous direction.
+    Since 2026-09-20 those queues live OUTSIDE Libraries/, and since
+    2026-12-06 the surviving one sits under QUARANTINE, so they are checked
+    against the configured hold FIRST. Without that, a held file falls
+    through `relative_to(alac_library)` -> ValueError and would be reported
+    CATALOGUED -- a wrong answer in the dangerous direction.
+
+    Location is compared by resolved identity: a stored spelling may go
+    through a symlinked REVIEW, and a lexical compare then matches none of
+    the configured roots and calls a held file live (CodeRabbit, #368).
     """
+    location = _physical(path)
     if cfg is not None:
         for review_dir, status in (
-            (cfg.dupes_review_dir, "DUPE_REVIEW"),
+            # A tree from before 2026-12-06 still on disk, until it empties.
+            (cfg.legacy_dupes_review_dir, "DUPE_REVIEW"),
+            # TRIBUTE_REVIEW is no longer written, but an old tree may still
+            # hold rows until it empties. Rebuild must agree with promote:
+            # TRIBUTE_REVIEW is a rebuilt status, so its files are scanned.
             (cfg.tribute_review_dir, "TRIBUTE_REVIEW"),
         ):
             try:
-                path.relative_to(review_dir)
+                location.relative_to(_root(review_dir))
                 return status
             except ValueError:
                 pass
     try:
-        parts = path.relative_to(alac_library).parts
+        parts = location.relative_to(_root(alac_library)).parts
     except ValueError:
         return "CATALOGUED"
     for part in parts:
@@ -305,23 +347,46 @@ def scan_and_rebuild(
         summary["errors"].append(f"library not found: {lib}")
         return summary
 
-    # The review queues moved outside Libraries/ on 2026-09-20. Walk them
-    # explicitly, or a rebuild-from-disk silently loses every file awaiting
-    # Grey's judgement -- 1,831 of them at the time of the move.
+    # Legacy holds may still be on disk while they empty. Walk them
+    # explicitly, or a rebuild-from-disk silently loses their files.
     scan_roots = [lib]
-    for review_dir in (cfg.dupes_review_dir, cfg.tribute_review_dir):
+    for review_dir in (
+        cfg.legacy_dupes_review_dir,
+        cfg.tribute_review_dir,
+    ):
         try:
             review_dir.relative_to(lib)
         except ValueError:
             if review_dir.exists():
                 scan_roots.append(review_dir)
 
-    files = sorted(
-        p
-        for root in scan_roots
-        for p in root.rglob("*")
-        if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and "_history" not in p.parts
-    )
+    # A symlinked REVIEW gives one physical file two spellings:
+    # MUSAEUS_QUARANTINE resolves its hold, the legacy accessor keeps the
+    # link. Each spelling passes UNIQUE(file_path), so a plain set would
+    # insert two rows for one file. Key by resolved identity, and keep the
+    # spelling the live archive already stores: missing_from_rebuild()
+    # compares path strings, and promote() would otherwise refuse the row
+    # as dropped (CodeRabbit, #368).
+    stored_spelling: dict[Path, str] = {}
+    with contextlib.suppress(sqlite3.Error):
+        # A live row's spelling wins over a DELETED tombstone's. When a
+        # release re-arrives at the same physical entry under another
+        # parent-symlink spelling, the tombstone can have the lower id;
+        # keeping it would report the live row as missing on rebuild and
+        # drop what only that row carries (CodeRabbit, #368).
+        for stored, _status in conn.execute(
+            "SELECT file_path, status FROM archive ORDER BY (status = 'DELETED'), id"
+        ):
+            stored_spelling.setdefault(_physical(Path(stored)), stored)
+    found: dict[Path, Path] = {}
+    for root in scan_roots:
+        for p in root.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in AUDIO_EXTENSIONS or "_history" in p.parts:
+                continue
+            ident = _physical(p)
+            if ident not in found:
+                found[ident] = Path(stored_spelling[ident]) if ident in stored_spelling else p
+    files = sorted(found.values())
     if limit:
         files = files[:limit]
     summary["scanned"] = len(files)
@@ -447,14 +512,19 @@ def missing_from_rebuild(conn: sqlite3.Connection, table: str = "archive_rebuilt
     Review of slice E, finding 2: a partial rebuild (a folder or drive only
     partly there, files that failed to read) replaced the whole catalogue,
     and the rows it lacked were dropped without a word.
+
+    A DUPE_REVIEW row is not a lost master: since 2026-12-08 its file is in
+    the system trash, outside every root the scan walks, and the row is the
+    only record that the copy is held there. promote() carries those rows
+    over, so a promote is not refused for a duplicate the trash holds
+    (CodeRabbit, #369). One whose trash was emptied has no file at all, and
+    the refusal still applies: the row is a record of a copy that is gone.
     """
-    return [
-        r[0]
-        for r in conn.execute(
-            f"SELECT file_path FROM archive WHERE status IN {_REBUILT_SQL} "
-            f"AND file_path NOT IN (SELECT file_path FROM {table}) ORDER BY file_path"
-        )
-    ]
+    rows = conn.execute(
+        f"SELECT file_path, status FROM archive WHERE status IN {_REBUILT_SQL} "
+        f"AND file_path NOT IN (SELECT file_path FROM {table}) ORDER BY file_path"
+    ).fetchall()
+    return [path for path, status in rows if status != "DUPE_REVIEW" or not Path(path).exists()]
 
 
 def _backup_name(conn: sqlite3.Connection) -> str:
@@ -482,9 +552,11 @@ def promote(
       - It refuses (PromoteRefused) when live rows would be dropped because
         the rebuild lacks their file, unless *accept_missing*.
       - The rows the scan cannot see (any status outside REBUILT_STATUSES)
-        come across as they were, and so do the decisions only the row
-        records (_DECISIONS: the person's keeps, genre rulings): without the
-        keeps the next Act 2 would move copies Grey chose to keep.
+        come across as they were, and so does a DUPE_REVIEW row whose copy
+        the trash still holds -- the scan cannot walk the trash -- and so do
+        the decisions only the row records (_DECISIONS: the person's keeps,
+        genre rulings): without the keeps the next Act 2 would move copies
+        Grey chose to keep.
       - It is one transaction, holding the write lock from the start: a stop
         part way leaves `archive` as it was. Each step used to commit on its
         own, so a stop between the two renames left no `archive` table, and
@@ -515,14 +587,36 @@ def promote(
                     """
                 )
         shared = ", ".join(c for c in old_cols if c in new_cols and c != "id")
+        # A duplicate loser lives in the system trash now, outside every
+        # root the scan walks. The rebuild found no file to rebuild for it,
+        # so its row comes across as it is -- but only while the copy is
+        # still there. An emptied trash leaves a row with no file; carrying
+        # it would keep a path that cannot be restored (CodeRabbit, #369).
+        held = [
+            path
+            for (path,) in conn.execute(
+                f"SELECT file_path FROM archive WHERE status = 'DUPE_REVIEW' "
+                f"AND file_path NOT IN (SELECT file_path FROM {table})"
+            )
+            if Path(path).exists()
+        ]
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _trash_held (file_path TEXT PRIMARY KEY)")
+        conn.execute("DELETE FROM _trash_held")
+        conn.executemany(
+            "INSERT OR IGNORE INTO _trash_held (file_path) VALUES (?)",
+            [(path,) for path in held],
+        )
         carried = conn.execute(
             f"""
             INSERT INTO {table} ({shared})
             SELECT {shared} FROM archive
-             WHERE COALESCE(status, '') NOT IN {_REBUILT_SQL}
+             WHERE (COALESCE(status, '') NOT IN {_REBUILT_SQL}
+                    OR (status = 'DUPE_REVIEW'
+                        AND file_path IN (SELECT file_path FROM _trash_held)))
                AND file_path NOT IN (SELECT file_path FROM {table})
             """
         ).rowcount
+        conn.execute("DROP TABLE IF EXISTS _trash_held")
 
         # SQLite carries a table's INDEXES along with an ALTER TABLE RENAME, so
         # `idx_archive_hash/artist/status` follow the old table to the backup

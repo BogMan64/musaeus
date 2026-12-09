@@ -68,6 +68,12 @@ def _run(cfg, sheet, execute):
     return code, "\n".join(said)
 
 
+def _trash():
+    from musaeus import trash
+
+    return trash.files_dir()
+
+
 def _row(cfg, rid):
     conn = open_db(cfg.db_path)
     r = conn.execute(
@@ -95,8 +101,12 @@ def test_execute_moves_the_removed_copy_and_marks_the_kept_one(cfg, tmp_path):
     code, said = _run(cfg, _sheet(tmp_path, [("1", "KEEP", k, kp), ("1", "REMOVE?", r, rp)]), True)
     assert code == 0, said
     assert kp.exists() and not rp.exists()
-    assert len(list(cfg.dupes_review_dir.rglob("*.m4a"))) == 1, "not in review"
-    assert list(cfg.dupes_review_dir.rglob("restore_*.sh")), "no restore script"
+    conn = open_db(cfg.db_path)
+    moved = conn.execute("SELECT file_path FROM archive WHERE status = 'DUPE_REVIEW'").fetchone()
+    conn.close()
+    assert moved is not None and Path(moved[0]).is_file(), "the loser is not in the trash"
+    assert Path(moved[0]).parent == _trash()
+    assert list((cfg.runs_root / "dupe-moves").rglob("restore_*.sh")), "no restore script"
     (status, kept_mark), pending = _row(cfg, k)
     assert status == "CATALOGUED" and kept_mark and pending == 0
     assert _row(cfg, r)[0][0] == "DUPE_REVIEW"

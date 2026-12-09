@@ -747,7 +747,7 @@ class BitRotStage(BaseStage):
                     archive_root,
                     stored_pcm,
                     copies,
-                    ctx.config.vault_root / "REVIEW",
+                    ctx.config.quarantine,
                 )
             except Exception as exc:  # noqa: BLE001 -- one failed repair must not end the run
                 r = Repair(path_str, False, f"repair failed: {exc}")
@@ -758,7 +758,7 @@ class BitRotStage(BaseStage):
                     (file_hash(Path(path_str)), key),
                 )
                 ctx.log_event("BITROT_REPAIRED", file_path=path_str, new_value=r.detail,
-                              stage=self.NAME, note="damaged file set aside in REVIEW/BITROT_DAMAGED")  # fmt: skip
+                              stage=self.NAME, note=r.detail)  # fmt: skip
             else:
                 unrepaired.append(r)
                 ctx.log_event(

@@ -82,12 +82,22 @@ def _write_if_changed(path: Path, content: str) -> bool:
     return True
 
 
+def _one_line(value: str) -> str:
+    """Metadata as one M3U line.
+
+    An M3U record ends at a newline, so a value carrying one becomes a path
+    line of its own -- an entry outside the tree that _make_rel's relative-
+    path guard never sees (security pass, S-02).
+    """
+    return value.replace("\r", " ").replace("\n", " ")
+
+
 def _extinf_line(artist: str | None, title: str | None, source: str) -> str:
     """Build a #EXTINF:-1,Artist - Title line from DB metadata or filename."""
     if artist and title:
-        return f"#EXTINF:-1,{artist.strip()} - {title.strip()}"
+        return f"#EXTINF:-1,{_one_line(artist).strip()} - {_one_line(title).strip()}"
     # Fall back to filename stem
-    stem = Path(source).stem
+    stem = _one_line(Path(source).stem)
     if " - " in stem:
         parts = stem.split(" - ", 1)
         return f"#EXTINF:-1,{parts[0].strip()} - {parts[1].strip()}"

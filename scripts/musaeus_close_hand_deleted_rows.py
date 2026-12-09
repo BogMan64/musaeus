@@ -30,6 +30,12 @@ The first run (2026-11-11 18:17) counted a sibling row that the same run
 closed as a survivor, so two hashes (three copies each, all held) were not
 denied; they were denied by hand straight after and the check is fixed here.
 
+The EMPTIED boundary is the incident, not the calendar: Grey emptied the
+whole QUARANTINE and the two REVIEW trees on that day. A missing QUARANTINED
+row from a later event also matches, and this script cannot tell them apart
+from paths alone. The default dry run is the boundary -- read its list before
+--execute.
+
 Both databases are backed up first to _db_backups with the usual
 *_pre_<name>_<date>.db names. The row set and the deny decisions are worked out again after the
 backups, inside the write transaction, from the live database. Dry run by
@@ -59,11 +65,48 @@ BACKUPS = CFG.db_history_dir
 TAG = "hand_delete_close_20261111"
 HELD = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
 NOTE = "file removed by hand by Grey on 2026-11-11; row closed on Grey's instruction"
+
+
+def _resolved_entry(path: str | Path) -> Path:
+    """Where a stored path really lives: parent directories resolved, name kept.
+
+    A symlinked parent (`REVIEW` -> `QUARANTINE`, or an alias inside either)
+    gives one folder two spellings, and a row keeps the spelling it was filed
+    under. The final name is kept so an entry is never confused with the file
+    its own link points at (CodeRabbit, #368).
+    """
+    p = Path(path)
+    try:
+        return p.parent.resolve() / p.name
+    except (OSError, RuntimeError):  # a link loop: compare the stored path
+        return p
+
+
+def _resolved_root(path: Path) -> Path:
+    """A hold root, fully resolved so it matches resolved entry paths."""
+    return _resolved_entry(path)
+
+
 # Only files under the three folders Grey emptied; a held file missing from
 # anywhere else is not this incident and stays (CodeRabbit).
+#
+# This is the 2026-11-11 layout. The current duplicate hold is gone as well
+# (2026-12-08: losers go to the system trash), so these are historical trees
+# only. Each prefix is resolved so a vault root that is itself a symlink still
+# matches resolved entry paths.
 EMPTIED = tuple(
-    str(d) + os.sep for d in (CFG.dupes_review_dir, CFG.tribute_review_dir, CFG.quarantine)
+    str(_resolved_root(d)) + os.sep
+    for d in (
+        CFG.vault_root / "REVIEW" / "DUPES_MOVED",
+        CFG.tribute_review_dir,
+        CFG.quarantine,
+    )
 )
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """True when *path* is *root* or sits below it."""
+    return path == root or root in path.parents
 
 
 def backup(src: Path, name: str) -> Path:
@@ -76,15 +119,32 @@ def backup(src: Path, name: str) -> Path:
 
 
 def still_gone(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Held rows whose file is missing, read fresh from the live database."""
+    """Held rows whose file is missing, read fresh from the live database.
+
+    There is no current duplicate hold any more (2026-12-08: losers go to the
+    system trash), so every held row whose file is missing under the three
+    folders Grey emptied on 2026-11-11 is a candidate. The default is a dry
+    run: read the list before --execute.
+
+    Each row is placed by where it really lives (parent directories resolved,
+    final entry kept), so a row filed under another spelling of the same
+    folder is still recognised.
+    """
+    emptied = [_resolved_entry(e.rstrip(os.sep)) for e in EMPTIED]
     rows = conn.execute(
         "SELECT id, status, file_path, audio_hash, artist, title FROM archive "
         "WHERE status IN (?,?,?) ORDER BY id",
         HELD,
     ).fetchall()
-    return [
-        r for r in rows if r["file_path"].startswith(EMPTIED) and not os.path.exists(r["file_path"])
-    ]
+    current: list[sqlite3.Row] = []
+    for r in rows:
+        entry = _resolved_entry(r["file_path"])
+        if not any(_inside(entry, root) for root in emptied):
+            continue
+        if os.path.exists(r["file_path"]):
+            continue
+        current.append(r)
+    return current
 
 
 def plan_for(conn: sqlite3.Connection, closing: list[sqlite3.Row]) -> list[tuple]:
@@ -94,7 +154,7 @@ def plan_for(conn: sqlite3.Connection, closing: list[sqlite3.Row]) -> list[tuple
     for r in closing:
         h = r["audio_hash"]
         why = ""
-        if "/corrupted/" in r["file_path"]:
+        if "/corrupted/" in str(_resolved_entry(r["file_path"])):
             why = "corrupted: replacement wanted"
         elif not h:
             why = "no audio hash"
@@ -122,6 +182,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
+
 
     # sqlite3.connect() makes an empty database where none is: a missing ledger
     # would be created blank and the denies written into it (Codex on #322).

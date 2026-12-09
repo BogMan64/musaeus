@@ -20,6 +20,7 @@ from musaeus.wanted_list import (
     clean_title,
     extract_credited_artist,
     wanted_lines,
+    wanted_pairs,
 )
 
 
@@ -80,7 +81,7 @@ class TestCleanTitle:
 def conn() -> sqlite3.Connection:
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
-    c.execute("CREATE TABLE archive (artist TEXT, title TEXT, status TEXT)")
+    c.execute("CREATE TABLE archive (artist TEXT, title TEXT, status TEXT, file_path TEXT)")
     return c
 
 
@@ -152,3 +153,51 @@ class TestWantedLines:
 
     def test_missing_title_key_does_not_crash(self, conn):
         assert wanted_lines(conn, [{}]) == []
+
+    def test_pairs_keep_a_credited_artist_that_contains_the_delimiter(self, conn):
+        """The display line joins with " - ", so it cannot be split back.
+
+        A credited project called "AC - DC" would otherwise write artist
+        "AC" and title "DC - Song".
+        """
+        items = [{"title": "Back in Black [In the Style of AC - DC]"}]
+        assert wanted_pairs(conn, items) == [("AC - DC", "Back in Black")]
+
+    def test_a_one_shot_exclusion_iterator_survives_the_batch(self, conn):
+        """A generator would be consumed by the first check, letting a later
+        knock-off vouch for itself.
+
+        A real owner at the excluded path makes the bug visible: consume the
+        iterator on the first check and the second check finds the row and
+        drops its pair.
+        """
+        conn.execute(
+            "INSERT INTO archive (artist, title, status, file_path) VALUES (?,?,?,?)",
+            ("Steely Dan", "Midnight Cruiser", "CATALOGUED", "/lib/fake1.m4a"),
+        )
+        items = [
+            {"title": "Midnight Cruiser [In the Style of Steely Dan]"},
+            {"title": "Midnight Cruiser [In the Style of Steely Dan]"},
+        ]
+        excluded = (p for p in ("/lib/fake1.m4a",))
+        assert wanted_pairs(conn, items, exclude_paths=excluded) == [
+            ("Steely Dan", "Midnight Cruiser"),
+            ("Steely Dan", "Midnight Cruiser"),
+        ]
+
+    def test_a_batch_can_exclude_every_candidate_from_the_ownership_check(self, conn):
+        """The knock-off's own row must not make its original look owned."""
+        conn.execute(
+            "INSERT INTO archive (artist, title, status, file_path) VALUES (?,?,?,?)",
+            (
+                "Steely Dan Tribute Band",
+                "Midnight Cruiser [In the Style of Steely Dan]",
+                "CATALOGUED",
+                "/lib/fake.m4a",
+            ),
+        )
+        items = [{"title": "Midnight Cruiser [In the Style of Steely Dan]"}]
+        assert wanted_lines(conn, items) == []
+        assert wanted_lines(conn, items, exclude_paths={"/lib/fake.m4a"}) == [
+            "Steely Dan - Midnight Cruiser"
+        ]

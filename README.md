@@ -24,6 +24,7 @@ the successor to ORPHEUS.
 ## Quick start
 
 ```bash
+musaeus start                 # guided: setup if needed, preflight, inbox, archive/library
 musaeus setup                 # choose a vault folder; optional API keys
 cp ~/Downloads/*.flac /path/to/vault/INBOX/      # COPIES of your files
 musaeus preflight             # is everything it needs installed?
@@ -170,10 +171,10 @@ behind them are in `docs/reconstruction/MUSAEUS_PROJECT_SCOPE.md`.
 ├── INBOX/                       drop COPIES of new audio here
 ├── STAGING/                     working area during conversion
 ├── QUARANTINE/corrupted/        arrivals that do not decode
-├── REVIEW/DUPES_MOVED/<date>/   duplicate copies set aside, with a manifest
-│                                and a restore script
-├── REVIEW/TRIBUTE_REMOVED/      karaoke and tribute copies set aside
+├── REVIEW/TRIBUTE_REMOVED/      legacy: tribute copies set aside by old runs
 ├── RUNS/HANDOFFS/               a written report of each run: start here
+├── RUNS/dupe-moves/<date>/      manifest and restore script for duplicates
+│                                moved to the system trash (not the vault)
 ├── RUNS/FAILURES/, LOGS/        detail for a failed stage; problem lists
 ├── MetaData/                    your rule files; TuneMyMusic.csv (wanted list)
 ├── Libraries/
@@ -200,7 +201,7 @@ stage.
 | Part | Stages | What happens |
 |---|---|---|
 | **Act 1** intake | preflight, ingest, permissions, sentinel, deny-list, scholar, acoustid-name, health, corrupt, albumart, normalize, spellcheck, sanitize, artist-consolidate, various-artists-fix, tribute-quarantine, genre-validate | files are registered, hashed by their decoded audio, read for tags; damaged files go to QUARANTINE; names and genres are settled |
-| **Act 2** duplicates | cross-dupe, neardupe, dupe-resolver, classical-composer | copies of one recording are found; the keep rule picks one; the others move to REVIEW |
+| **Act 2** duplicates | cross-dupe, neardupe, dupe-resolver, classical-composer | copies of one recording are found; the keep rule picks one; the others move to the system trash |
 | **Act 3** library | canonicalize, finalize, bpm, forge, tagger, organize, audit | lossless → ALAC, lossy → AAC; the file becomes a master in `ALAC-Archival`; loudness is measured; tags and folders are set |
 | **Enrichment** | enrich, mb_enrich, acousticid, mb-work, album-fill, title-complete, identity-tag, hold-expiry | genres, MusicBrainz ids, missing albums; last, the 30-day hold |
 
@@ -242,17 +243,19 @@ copies the car edition to a USB stick.
   over a levelled copy, an arrangement or a remaster; the solo version over
   a guest version; then quality; then length. A copy you kept by hand is
   never replaced.
-- Losers move to `REVIEW/DUPES_MOVED/<date>/` with a manifest and a restore
-  script. `musaeus dedupe` lets you choose by hand instead.
-- **After 30 days in REVIEW or QUARANTINE a file is deleted** (the
-  `hold-expiry` stage, last in the default pipeline: a plain `musaeus run`.
-  The older `--full`, `--archive` and `--maintain` chains do not run it).
+- Losers move to your system trash (Restore in your file manager), with a
+  manifest and restore script in `RUNS/dupe-moves/<date>/`. MUSAEUS never
+  deletes them. `musaeus dedupe` lets you choose by hand instead.
+- **After 30 days in a held folder (QUARANTINE/denied, QUARANTINE/corrupted,
+  or a legacy REVIEW tree) a file is deleted** by the `hold-expiry` stage, last in the
+  default pipeline (a plain `musaeus run`; the older `--full`, `--archive`
+  and `--maintain` chains do not run it). Duplicate losers in the system
+  trash are never touched: emptying the trash is your act.
   What stays:
   - any held file whose name is in `MetaData/hold_keep.txt`. This is the
     only protection for a damaged or refused file in QUARANTINE;
   - a tribute copy whose song is in `MetaData/tribute_keep.tsv` (tribute
     copies only);
-  - a duplicate whose kept copy has left the library (duplicates only);
   - a file that no held row in the catalogue points at.
 - Most deleted audio goes on a deny list, so the same download is refused if
   it arrives again. Damaged files are not denied, so a good copy can still
@@ -288,7 +291,7 @@ options. The ones used most:
 
 | | |
 |---|---|
-| `setup`, `preflight`, `status`, `runs` | configure; check the machine; what is in the catalogue; past runs |
+| `start`, `setup`, `preflight`, `status`, `runs` | the guided first run; configure; check the machine; what is in the catalogue; past runs |
 | `run`, `plan` | the pipeline; a read-only preview |
 | `doctor`, `bitrot`, `deep-scan`, `health-report` | checks |
 | `dedupe`, `possible-dupes` | choose duplicates by hand; list pairs that may be one song |

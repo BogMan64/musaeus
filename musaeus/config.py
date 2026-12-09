@@ -237,30 +237,33 @@ class MusicConfig:
     # it survives a DB wipe between batches.
     #
     # Moved from alac_library to alac_archive 2026-08-31 with the masters.
-    # All three hold or describe MASTER files: two are review folders full
-    # of masters set aside rather than deleted, and the third is the
-    # re-sourcing list for masters that could not be archived losslessly.
-    # An edition is derived and disposable -- parking the only copy of a
-    # removed master inside one would lose it on the next rebuild.
+    # The old hold held resolved-duplicate losers, still MASTER files, so it
+    # could not live in an edition (derived and disposable).
+    #
+    # Grey, 2026-12-08: the duplicate hold is gone as well. A losing copy
+    # goes to the system trash (musaeus/trash.py); no stage deletes it and
+    # nothing is held under QUARANTINE/DUPES_MOVED any more. The properties
+    # below survive only to recognise trees earlier versions wrote.
 
     @property
-    def dupes_review_dir(self) -> Path:
-        """Losing duplicates land here, never deleted. ORPHEUS
-        LESSER_DUPES_MOVED_FOR_REVIEW convention.
+    def legacy_dupes_review_dir(self) -> Path:
+        """LEGACY, read-only: where versions before 2026-12-06 held duplicates.
 
-        Lives OUTSIDE Libraries/: a review queue is work awaiting Grey's
-        judgement and cannot be rebuilt from Curated.RAW.Files, so a wipe
-        of Libraries/ must not be able to reach it."""
+        Apollo installs that still have `REVIEW/DUPES_MOVED` must keep those
+        files expiring and their rows counted as a final home until the tree
+        is emptied. Nothing writes here; the three readers include it only
+        while it exists (CodeRabbit, #368)."""
         return self.vault_root / "REVIEW" / "DUPES_MOVED"
 
     @property
     def tribute_review_dir(self) -> Path:
-        """Quarantined tribute/karaoke/meditation tracks land here, never
-        deleted -- same reversible convention as dupes_review_dir. Reuses
-        the exact folder name the 2026-08-12 one-off tribute-removal
-        script already used (TRIBUTE_REMOVED_FOR_REVIEW), for consistency
-        with that precedent rather than introducing a second name for the
-        same concept."""
+        """LEGACY, read-only: where old runs moved tribute junk.
+
+        Nothing writes here any more -- the stage records the original a
+        knock-off names and then deletes the file (Grey, 2026-12-06). The
+        property survives so the one-off removal tool and old restore
+        scripts can still find what earlier versions set aside. It is not
+        created by ensure_dirs."""
         return self.vault_root / "REVIEW" / "TRIBUTE_REMOVED"
 
     @property
@@ -348,8 +351,6 @@ class MusicConfig:
             self.runs_root,
             self.meta_dir,
             self.alac_library,
-            self.dupes_review_dir,
-            self.tribute_review_dir,
             self.db_history_dir,
             self.db_path.parent,
         ):
@@ -384,6 +385,17 @@ def get_config() -> MusicConfig:
     if _cached_config is None:
         _cached_config = MusicConfig.from_env()
     return _cached_config
+
+
+def reset_config() -> None:
+    """Drop the cached MusicConfig so the next get_config() reads the settings.
+
+    `musaeus start` saves a new inbox and scope with remember(); without this
+    the pipeline would keep scanning the inbox the preflight loaded
+    (CodeRabbit, #369).
+    """
+    global _cached_config
+    _cached_config = None
 
 
 # Audio extensions recognised by Musaeus

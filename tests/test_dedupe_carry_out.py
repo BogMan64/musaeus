@@ -10,6 +10,7 @@ on its catalogue row, which the resolver never moves.
 
 from __future__ import annotations
 
+import errno
 import io
 import subprocess
 from pathlib import Path
@@ -111,6 +112,16 @@ def _console(ctx, monkeypatch, keys: str, carry_out=None) -> None:
     )
 
 
+def _trash():
+    from musaeus import trash
+
+    return trash.files_dir()
+
+
+def _log_root(ctx):
+    return ctx.config.runs_root / "dupe-moves"
+
+
 def _statuses(ctx) -> dict[str, str]:
     return {
         Path(p).name + "@" + g: s
@@ -128,8 +139,13 @@ def test_a_finished_set_moves_its_archived_copies_at_once(ctx, monkeypatch):
     studio, live = _pair(ctx)
     _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")  # keep the live copy, archive the studio one
     assert live.exists() and not studio.exists(), "not carried out at once"
-    assert len(list(ctx.config.dupes_review_dir.rglob("*.m4a"))) == 1, "not in review"
-    assert list((ctx.config.dupes_review_dir).rglob("restore_*.sh")), "no restore script"
+    archived = ctx.conn.execute(
+        "SELECT file_path FROM archive WHERE status = 'DUPE_REVIEW'"
+    ).fetchone()
+    assert archived is not None, "the loser has no DUPE_REVIEW row"
+    assert Path(archived["file_path"]).parent == _trash(), "not moved to the trash"
+    assert Path(archived["file_path"]).is_file()
+    assert list(_log_root(ctx).rglob("restore_*.sh")), "no restore script"
     assert _kept_mark(ctx, live)
     assert _statuses(ctx) == {"live.m4a@near_x": "keep", "studio.m4a@near_x": "archive"}
 
@@ -335,7 +351,7 @@ def test_two_carry_outs_keep_two_restore_scripts_and_finish_their_runs(ctx, monk
     _copy(ctx, "x.m4a", "near_y")
     _copy(ctx, "y.m4a", "near_y", album="Live at the Fillmore", codec="aac", rate=256_000)
     _console(ctx, monkeypatch, "2k\n1a\ny\n2k\n1a\ny\nq\n")
-    assert len(list(ctx.config.dupes_review_dir.rglob("restore_*.sh"))) == 2
+    assert len(list(_log_root(ctx).rglob("restore_*.sh"))) == 2
     starts, ends = (
         ctx.conn.execute("SELECT COUNT(*) FROM events WHERE event_type = ?", (e,)).fetchone()[0]
         for e in ("RUN_START", "RUN_END")
@@ -388,19 +404,19 @@ def test_the_longest_live_copy_is_kept_when_a_longer_one_is_set_aside(ctx):
 def test_a_partly_carried_out_set_counts_and_says_what_failed(ctx, monkeypatch, capsys):
     """One archived copy's move failed: the others did move, so it is not
     'Not carried out', and the set is not offered again."""
-    import shutil as _shutil
+    from musaeus import trash
 
     keep = _copy(ctx, "keep.m4a", "near_x")
     s1 = _copy(ctx, "s1.m4a", "near_x", album="Live at the Fillmore", codec="aac", rate=256_000)
     s2 = _copy(ctx, "s2.m4a", "near_x", album="Live at Leeds", codec="aac", rate=128_000)
-    real = _shutil.move
+    real = trash._move
 
-    def fails_for_s2(src, dst, *a, **k):
+    def fails_for_s2(src, dst):
         if str(src).endswith("s2.m4a"):
             raise OSError(5, "Input/output error")
-        return real(src, dst, *a, **k)
+        return real(src, dst)
 
-    monkeypatch.setattr("musaeus.stages.dupe_resolver.shutil.move", fails_for_s2)
+    monkeypatch.setattr("musaeus.trash._move", fails_for_s2)
     order = [Path(m["file_path"]).name for m in dedupe._set_members(ctx.conn, ["near_x"])]
     keys = "".join(f"{order.index(n) + 1}{a}\n" for n, a in (("keep.m4a", "k"), ("s1.m4a", "a"),
                                                             ("s2.m4a", "a"))) + "y\nq\n"  # fmt: skip
@@ -432,13 +448,52 @@ def test_a_double_tap_of_ctrl_c_still_finishes_the_carry_out(ctx, monkeypatch):
 def test_no_keep_is_recorded_when_nothing_could_be_moved(ctx, monkeypatch):
     studio, live = _pair(ctx)
 
-    def every_move_fails(src, dst, *a, **k):
+    def every_move_fails(src, dst):
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr("musaeus.stages.dupe_resolver.shutil.move", every_move_fails)
+    monkeypatch.setattr("musaeus.trash._move", every_move_fails)
     _console(ctx, monkeypatch, "2k\n1a\ny\ns\n")
     assert studio.exists() and not _kept_mark(ctx, live)
     assert set(_statuses(ctx).values()) == {"pending"}
+
+
+def test_a_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
+    """A move can copy first, then fail before the source is removed.
+
+    If the copy is already in the trash, it is a file no row accounts for
+    while the source and its row are intact (CodeRabbit, #368). The move
+    takes its own copy back; the caller must not, because the name may
+    belong to another file by the time it sees the error.
+    """
+    from musaeus import trash
+
+    studio, live = _pair(ctx)
+    before = {p for p in _trash().rglob("*") if p.is_file()} if _trash().exists() else set()
+    real_link, real_sync_dir = trash.os.link, trash._fsync_dir
+
+    def cross_device(src, dst, **kwargs):
+        if Path(src) == studio:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_link(src, dst, **kwargs)
+
+    def refuses_to_sync(path):
+        if Path(path) == trash.files_dir():
+            raise OSError(5, "Input/output error")
+        real_sync_dir(path)
+
+    monkeypatch.setattr(trash.os, "link", cross_device)
+    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash, "_fsync_dir", refuses_to_sync)
+
+    _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")
+
+    assert studio.exists(), "the source must still be there after a failed move"
+    after = {p for p in _trash().rglob("*") if p.is_file()}
+    assert after == before, "an untracked copy was left in the trash"
+    row = ctx.conn.execute(
+        "SELECT status, file_path FROM archive WHERE file_path = ?", (str(studio),)
+    ).fetchone()
+    assert row and row["status"] == "CATALOGUED" and row["file_path"] == str(studio)
 
 
 def test_a_reused_path_holding_another_song_joins_nothing(ctx):

@@ -1,9 +1,11 @@
-"""Write standalone, non-destructive Python restore scripts."""
+"""Write a standalone Python restore script for a duplicate move.
+
+A generated restore puts the file back and drops the ``.trashinfo`` that
+named it, as the trash spec's Restore does. The header cannot import
+musaeus: it is copied to RUNS/dupe-moves/ and run on its own, later.
+"""
 
 from __future__ import annotations
-
-from collections.abc import Iterable, Mapping
-from pathlib import Path
 
 PYTHON_RESTORE_HEADER = """#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -14,6 +16,21 @@ import shutil
 
 def display(path):
     return json.dumps(str(path))  # ASCII: an old Windows console cannot fail on it
+
+
+def forget_trash_info(path):
+    # Drop the .trashinfo a restore leaves behind, as the trash spec does.
+    # The info directory is next to files in every trash root, so the
+    # destination says which trash holds the record: the home trash, or the
+    # per-device trash a file from another disk went to.
+    path = Path(path)
+    if path.parent.name != "files":
+        return
+    info = path.parent.parent / "info" / (path.name + ".trashinfo")
+    try:
+        info.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def restore(source, destination):
@@ -27,6 +44,7 @@ def restore(source, destination):
         print(f\"skipped (destination missing): {display(destination_path)}\")
         return
     shutil.move(str(destination_path), str(source_path))
+    forget_trash_info(destination_path)
     print(f\"restored: {display(source_path)}\")
 
 """
@@ -37,10 +55,3 @@ def python_restore_call(source: str, destination: str) -> str:
     # repr, not json.dumps: JSON writes a character outside the BMP as two
     # escapes, which Python keeps as two lone surrogates (no such file).
     return f"restore({source!r}, {destination!r})\n"
-
-
-def write_python_restore_script(path: Path, moves: Iterable[Mapping[str, str]]) -> None:
-    """Write a complete Python restore script for ``moves``."""
-    lines = [PYTHON_RESTORE_HEADER]
-    lines.extend(python_restore_call(move["source"], move["destination"]) for move in moves)
-    path.write_text("".join(lines), encoding="utf-8")

@@ -39,10 +39,9 @@ via investigation, not assumed):
 Directories deliberately excluded from the disk-side scan:
   _history/    -- DB snapshots + the hash index database itself, not
                   audio content
-  DUPES_MOVED_FOR_REVIEW/ -- resolved-duplicate holding area; files here
-                  are legitimately not represented by a normal
-                  "finalized" archive row (that mechanism is separate,
-                  still being designed -- see project notes)
+  Trash/files/  -- the user's system trash, where a resolved-duplicate
+                  loser goes (2026-12-08). It is a legitimate final home
+                  for a DUPE_REVIEW row, not a MUSAEUS review queue.
 
 Exit contract: result.success is False if ANY mismatch is found in any
 of the three checks above. The caller (the eventual db-snapshot-and-wipe
@@ -56,6 +55,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .. import trash
 from ..config import AUDIO_EXTENSIONS
 from ..context import RunContext, StageResult
 from ..db import open_hash_index
@@ -66,7 +66,7 @@ logger = logging.getLogger(__name__)
 _EXCLUDED_SUBDIRS = frozenset(
     {
         "_history",
-        # Current names; the review queues moved outside Libraries/ 2026-09-20.
+        # Legacy names; the review queues moved outside Libraries/ 2026-09-20.
         "DUPES_MOVED",
         "TRIBUTE_REMOVED",
         # Pre-move names, kept so historical trees still exclude correctly.
@@ -203,11 +203,10 @@ class AuditStage(BaseStage):
         # at its master, so a genre correction must be able to refile it.) A gate
         # that fails 10,423 times for correct state is the crying-wolf half
         # of SOP 4.27, and it blocks the DB-wipe workflow it exists to guard.
-        # The review queues are a legitimate final home too. Until 2026-09-20
-        # they sat INSIDE ALAC-Archival and passed this check for free; moving
-        # them to vault_root/REVIEW made every held row look misplaced (198
-        # errors on the first run after the move). They are listed explicitly
-        # rather than by folder name so they follow if they move again.
+        # The system trash is a legitimate final home too: a resolved
+        # duplicate's losing copy goes there (Grey, 2026-12-08), and its row
+        # keeps pointing at it until the person empties the trash. Listed
+        # explicitly so it follows if the XDG location changes.
         # Not ALAC_Library. It holds the Lossless edition -- copies no row
         # may point at (Grey, 2026-09-25). A row there is the retired
         # bake's drift, a copy posing as a master, and it must fail here.
@@ -215,7 +214,13 @@ class AuditStage(BaseStage):
             r.resolve()
             for r in (
                 ctx.config.alac_archive,
-                ctx.config.dupes_review_dir,
+                trash.files_dir(),
+                # A vault file goes to a trash on the vault's disk: the row
+                # points there, so that trash is a final home too.
+                trash.files_dir_for(ctx.config.alac_archive),
+                # Holds from before 2026-12-06 still on disk: their rows are
+                # legitimately placed until those trees are emptied.
+                ctx.config.legacy_dupes_review_dir,
                 ctx.config.tribute_review_dir,
             )
             if r.exists()
@@ -232,10 +237,14 @@ class AuditStage(BaseStage):
 
             if final_roots:
                 resolved = db_path.resolve()
-                if not any(_is_within(resolved, root) for root in final_roots):
+                # Any device's trash, not only the archive's: a loser from a
+                # file on another disk went to a trash on that disk.
+                if not any(
+                    _is_within(resolved, root) for root in final_roots
+                ) and not trash.is_trashed(db_path):
                     problems.append(
                         f"DB says finalized but file is under no final root "
-                        f"(not ALAC-Archival, not a review folder): {row['file_path']}"
+                        f"(not ALAC-Archival, not the trash): {row['file_path']}"
                     )
 
         if finalized_rows and not any(
@@ -297,7 +306,7 @@ class AuditStage(BaseStage):
         # is documented (db.py) as "final ALAC-Library path at time of
         # finalize" -- an immutable historical snapshot, not something kept in
         # sync with archive.file_path afterward. A row finalized once and later
-        # moved by DupeResolverStage (into DUPES_MOVED_FOR_REVIEW, updating
+        # moved by DupeResolverStage (into the system trash, updating
         # archive.file_path) is expected to no longer match its finalize-time
         # snapshot; audio_hash is the stable identity across any such move
         # (dupe_resolver.py's own stated design), so that's what this check

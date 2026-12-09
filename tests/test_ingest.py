@@ -11,7 +11,7 @@ import pytest
 
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
-from musaeus.db import get_archive_count, open_db
+from musaeus.db import get_archive_count, open_db, upsert_archive
 from musaeus.stages.base import StageError
 from musaeus.stages.ingest import IngestStage, _scan_inbox
 
@@ -148,6 +148,89 @@ class TestIngestRun:
         assert r2.files_changed == 0  # nothing new
         assert r2.files_skipped == 3  # all known
         assert get_archive_count(conn2) == 3
+
+    def test_a_deleted_rows_path_does_not_block_a_new_recording(self, ctx):
+        """A DELETED row is history, not a claim on its old path.
+
+        Junk is now unlinked in place and keeps its row. If a later download
+        lands at the same path, intake must judge it (the deny list refuses
+        the same audio) rather than skip it by path alone.
+        """
+        path = ctx.inbox / "track01.flac"
+        upsert_archive(
+            ctx.conn,
+            {
+                "file_path": str(path),
+                "status": "DELETED",
+                "audio_hash": "old-recording",
+                "duration": 200.0,
+            },
+        )
+        ctx.conn.commit()
+
+        result = IngestStage().execute(ctx)
+
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash, duration FROM archive WHERE file_path = ?",
+            (str(path),),
+        ).fetchone()
+        assert row["status"] == "PENDING"
+        # The tombstone's identity must not describe the new recording.
+        assert row["audio_hash"] is None
+        assert row["duration"] is None
+        assert result.files_changed == 3
+
+    def test_a_failure_before_the_row_is_built_keeps_the_tombstone(self, ctx, monkeypatch):
+        """The replacement row is built before the tombstone is dropped.
+
+        _utc_mtime() reads the file a second time; a file that vanished in
+        between must not leave the DELETED row deleted with nothing put back
+        (CodeRabbit, #368).
+        """
+        path = ctx.inbox / "track01.flac"
+        upsert_archive(
+            ctx.conn,
+            {
+                "file_path": str(path),
+                "status": "DELETED",
+                "audio_hash": "old-recording",
+            },
+        )
+        ctx.conn.commit()
+
+        def gone(p):
+            raise OSError("file vanished")
+
+        monkeypatch.setattr("musaeus.stages.ingest._utc_mtime", gone)
+
+        result = IngestStage().execute(ctx)
+
+        assert result.files_errored >= 1
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()
+        assert row["status"] == "DELETED"
+        assert row["audio_hash"] == "old-recording"
+
+    def test_a_row_with_a_null_status_still_claims_its_path(self, ctx):
+        """`status` is nullable and an upsert that omits it writes NULL.
+
+        A NULL row is not DELETED, so the path is taken; spelling only
+        `status <> 'DELETED'` dropped it and intake judged a second file at the
+        same path as new (CodeRabbit, #368).
+        """
+        path = ctx.inbox / "track01.flac"
+        ctx.conn.execute("INSERT INTO archive (file_path, status) VALUES (?, NULL)", (str(path),))
+        ctx.conn.commit()
+
+        result = IngestStage().execute(ctx)
+
+        rows = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchall()
+        assert len(rows) == 1, "the NULL row was replaced by a second row"
+        assert rows[0]["status"] is None
+        assert result.files_changed == 2
 
     def test_status_is_pending(self, ctx):
         IngestStage().execute(ctx)

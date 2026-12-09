@@ -73,7 +73,7 @@ def test_rot_is_repaired_from_the_backup_and_reported(vault):
     good = _rot(master)
     BitRotStage().execute(ctx)
     assert audio_hash(master) == good
-    damaged = list((ctx.config.vault_root / "REVIEW" / "BITROT_DAMAGED").rglob("*.m4a"))
+    damaged = list((ctx.config.quarantine / "BITROT_DAMAGED").rglob("*.m4a"))
     assert len(damaged) == 1 and audio_hash(damaged[0]) != good  # set aside, not deleted
     assert len(sent) == 1 and len(sent[0][0]) == 1 and not sent[0][1]
     ev = ctx.conn.execute(
@@ -102,6 +102,113 @@ def test_a_master_musaeus_replaced_on_purpose_is_not_put_back(vault):
     assert audio_hash(master) == new_audio and sent == []
 
 
+def test_a_damaged_master_that_cannot_be_set_aside_is_still_restored(vault, monkeypatch):
+    """A cross-filesystem copy reads the master; an unreadable one cannot.
+
+    Failing to keep a copy of the damaged file must not block restoring the
+    good one -- the backup still holds the audio. The failed copy is cleaned
+    up, so no truncated file is left under QUARANTINE/BITROT_DAMAGED
+    (CodeRabbit, #368).
+    """
+    ctx, master, _, _ = vault
+    good = _rot(master)
+    real_copy = bitrot_repair.copy_to_new
+
+    def link_refused(src, dst):
+        raise OSError("cross-device link not permitted")
+
+    def copy_fails_for_the_aside(src, dst):
+        if "BITROT_DAMAGED" in str(dst):
+            Path(dst).write_bytes(b"partial")
+            raise OSError("Input/output error")
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(bitrot_repair.os, "link", link_refused)
+    monkeypatch.setattr(bitrot_repair, "copy_to_new", copy_fails_for_the_aside)
+
+    result = BitRotStage().execute(ctx)
+
+    assert audio_hash(master) == good, "the good copy was not restored"
+    assert result.success is True
+    assert not [p for p in (ctx.config.quarantine / "BITROT_DAMAGED").rglob("*") if p.is_file()], (
+        "partial file left"
+    )
+    repaired = ctx.conn.execute(
+        "SELECT new_value FROM events WHERE event_type = 'BITROT_REPAIRED'"
+    ).fetchone()
+    assert repaired and "could not be set aside" in repaired[0]
+    assert "unreadable" not in repaired[0], "a cause the code cannot know"
+
+
+def test_a_partial_aside_that_cannot_be_removed_still_restores_the_master(vault, monkeypatch):
+    """QUARANTINE can turn read-only while the copy is being written.
+
+    Then the partial file cannot be removed either. Cleanup is best effort:
+    it must not stop the verified backup replacing the damaged master
+    (CodeRabbit, #368).
+    """
+    ctx, master, _, _ = vault
+    good = _rot(master)
+    real_copy = bitrot_repair.copy_to_new
+
+    def link_refused(src, dst):
+        raise OSError("cross-device link not permitted")
+
+    def copy_fails_for_the_aside(src, dst):
+        if "BITROT_DAMAGED" in str(dst):
+            Path(dst).write_bytes(b"partial")
+            raise OSError("Input/output error")
+        return real_copy(src, dst)
+
+    real_unlink = Path.unlink
+
+    def unlink_refused(self, *args, **kwargs):
+        if "BITROT_DAMAGED" in str(self):
+            raise OSError("read-only filesystem")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(bitrot_repair.os, "link", link_refused)
+    monkeypatch.setattr(bitrot_repair, "copy_to_new", copy_fails_for_the_aside)
+    monkeypatch.setattr(Path, "unlink", unlink_refused)
+
+    result = BitRotStage().execute(ctx)
+
+    assert audio_hash(master) == good, "the good copy was not restored"
+    assert result.success is True
+    partial = [p for p in (ctx.config.quarantine / "BITROT_DAMAGED").rglob("*") if p.is_file()]
+    assert partial, "the test did not reproduce a partial that could not be removed"
+
+
+def test_a_read_only_aside_folder_does_not_block_the_restore(vault, monkeypatch):
+    """The aside used to live in the writable vault's REVIEW tree, so a
+    read-only or separately mounted QUARANTINE could never block a repair.
+
+    It can now: `_keep_aside` creates the day's folder under QUARANTINE. If
+    that fails, the aside is simply unsuccessful and the verified backup is
+    still put in place -- the master must not stay damaged over it
+    (CodeRabbit, #368).
+    """
+    ctx, master, _, _ = vault
+    good = _rot(master)
+    real_mkdir = Path.mkdir
+
+    def refuse_the_aside_folder(self, *args, **kwargs):
+        if "BITROT_DAMAGED" in str(self):
+            raise PermissionError("read-only quarantine")
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", refuse_the_aside_folder)
+
+    result = BitRotStage().execute(ctx)
+
+    assert audio_hash(master) == good, "the good copy was not restored"
+    assert result.success is True
+    repaired = ctx.conn.execute(
+        "SELECT new_value FROM events WHERE event_type = 'BITROT_REPAIRED'"
+    ).fetchone()
+    assert repaired and "could not be set aside" in repaired[0]
+
+
 def test_a_backup_that_rotted_too_is_never_used(vault):
     ctx, master, backups, sent = vault
     good = _rot(master)
@@ -123,3 +230,29 @@ def test_backup_copies_newest_first_and_an_unplugged_drive_is_skipped(tmp_path):
     assert [c.parent.name for c in copies] == [
         "2.-MUSAEUS_ALAC_Archive_20261006", "2.-MUSAEUS_ALAC_Archive_20260924", "USB2"
     ]  # fmt: skip
+
+
+def test_an_aside_claimed_by_another_writer_is_not_deleted(vault, monkeypatch):
+    """A name claimed between the check and the copy is not this repair's
+    (CodeRabbit, #369)."""
+    ctx, master, _, _ = vault
+    _rot(master)
+    real_copy = bitrot_repair.copy_to_new
+
+    def link_refused(src, dst):
+        raise OSError("cross-device link not permitted")
+
+    def claimed(src, dst):
+        if "BITROT_DAMAGED" in str(dst):
+            Path(dst).write_bytes(b"another writer's file")
+            raise FileExistsError(f"{dst} was claimed")
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(bitrot_repair.os, "link", link_refused)
+    monkeypatch.setattr(bitrot_repair, "copy_to_new", claimed)
+
+    result = BitRotStage().execute(ctx)
+
+    assert result.success is True
+    kept = [p for p in (ctx.config.quarantine / "BITROT_DAMAGED").rglob("*") if p.is_file()]
+    assert kept and kept[0].read_bytes() == b"another writer's file", "the aside was deleted"

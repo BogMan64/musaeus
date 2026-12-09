@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 
 from musaeus.stages.base import BaseStage
+from musaeus.stages.deny_list import DenyListStage
 from musaeus.stages.preflight import PreflightStage, stops_the_run
 
 FORCED = "disk free on the vault: 1.0 GB (< 50 GB -- critically low)"
@@ -309,3 +310,44 @@ def test_a_write_unsafe_fail_stops_even_beside_a_missing_tool():
     message = stop_message(stage)
     assert FORCED in message
     assert "fpcalc" not in message
+
+
+# ── DenyListStage.check_failed must stop the run before Scholar ──
+
+
+def test_a_deny_list_check_failed_stops_a_real_run():
+    """DenyListStage cannot read its index: Scholar would catalogue an
+    arrival the list might refuse, so the run stops before Scholar."""
+
+    stage = DenyListStage()
+    stage.check_failed = True
+
+    assert stops_the_run(stage, dry_run=False, more_stages=True) is True
+
+
+def test_a_deny_list_check_failed_does_not_stop_a_preview():
+    """A preview changes nothing, so a failed deny-list check is reported,
+    not fatal."""
+
+    stage = DenyListStage()
+    stage.check_failed = True
+
+    assert stops_the_run(stage, dry_run=True, more_stages=True) is False
+
+
+def test_a_deny_list_check_failed_does_not_stop_when_last():
+    """DenyListStage is the last stage: nothing after it to protect."""
+
+    stage = DenyListStage()
+    stage.check_failed = True
+
+    assert stops_the_run(stage, dry_run=False, more_stages=False) is False
+
+
+def test_a_deny_list_check_false_does_not_stop():
+    """A healthy deny-list check does not stop anything."""
+
+    stage = DenyListStage()
+    stage.check_failed = False
+
+    assert stops_the_run(stage, dry_run=False, more_stages=True) is False

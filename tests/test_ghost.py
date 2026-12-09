@@ -127,6 +127,31 @@ class TestGhostRun:
         ).fetchone()
         assert row["status"] == "CATALOGUED"
 
+    def test_a_deleted_tombstone_is_not_rewritten_as_a_ghost(self, ctx, tmp_path):
+        """A DELETED row is an intentional removal, not a missing file.
+
+        Ghost rewrites every missing row it is not told to leave alone.
+        Turning the tombstone into GHOST would erase the record doctor reads
+        for knock-off removals.
+        """
+        _insert_archive(ctx, str(tmp_path / "deleted.flac"), status="DELETED")
+
+        result = GhostStage().execute(ctx)
+
+        assert result.files_changed == 0
+        row = ctx.conn.execute(
+            "SELECT status FROM archive WHERE file_path=?",
+            (str(tmp_path / "deleted.flac"),),
+        ).fetchone()
+        assert row["status"] == "DELETED"
+
+    def test_a_deleted_tombstone_is_not_previewed_as_a_ghost(self, ctx_dry, tmp_path):
+        _insert_archive(ctx_dry, str(tmp_path / "deleted.flac"), status="DELETED")
+
+        result = GhostStage().execute(ctx_dry)
+
+        assert result.files_changed == 0
+
     def test_already_ghost_not_double_logged(self, ctx, tmp_path):
         """Files already GHOST should be skipped (not re-logged)."""
         _insert_archive(ctx, str(tmp_path / "old_ghost.flac"), status="GHOST")

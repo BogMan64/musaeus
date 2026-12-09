@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from musaeus.db import open_db
-from musaeus.stages.playlist import PlaylistStage
+from musaeus.stages.playlist import PlaylistStage, _extinf_line
 
 from .disposable_vault import make_disposable_vault
 
@@ -196,3 +196,51 @@ class TestAPlaylistAlreadyRight:
         ctx.finish()
         assert result.verified is False, result.verify_notes
         assert any("Rock.m3u8" in n for n in result.verify_notes), result.verify_notes
+
+
+def test_a_newline_in_metadata_cannot_add_a_path_line(tmp_path):
+    """S-02 (security pass): an M3U record ends at a newline. A title carrying
+    one wrote a second line, which a player reads as a path -- past the
+    relative-path guard above, which never sees it. CR is the same character
+    to every player that reads a playlist, so both fields carry one here."""
+    dv = make_disposable_vault(tmp_path)
+    track = dv.cfg.libraries / "ALAC_Library" / "Artist" / "Album" / "Track.m4a"
+    track.parent.mkdir(parents=True, exist_ok=True)
+    track.write_bytes(b"not really audio")
+
+    conn = open_db(dv.cfg.db_path)
+    _add(
+        conn,
+        file_path=track,
+        artist="Art\rPublic",
+        title="Song\n../../etc/passwd",
+        genre="Rock",
+        year="1966",
+    )
+    conn.commit()
+
+    from musaeus.context import RunContext
+
+    ctx = RunContext.new(dv.cfg, conn)
+    PlaylistStage().run(ctx)
+    ctx.finish()
+
+    playlist = dv.cfg.playlists / "Rock.m3u8"
+    lines = playlist.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3, lines  # header, one EXTINF, one relative path
+    assert lines[1].startswith("#EXTINF")
+    assert "Art Public - Song ../../etc/passwd" in lines[1]
+    assert _entries(playlist) == ["../ALAC_Library/Artist/Album/Track.m4a"]
+
+
+def test_the_filename_fallback_also_emits_one_line():
+    """The third site: a row with no tags builds its line from the file name.
+
+    No playlist is written here on purpose. `Path(source).stem` is one path
+    component, so a file name cannot smuggle a slashed path -- but it can
+    still carry a line break, which is all it takes to end the record early.
+    This pins the helper's contract on its own: whatever it is handed, one
+    line comes back.
+    """
+    line = _extinf_line(None, None, "/music/Artist/Evil\npasswd.m4a")
+    assert line == "#EXTINF:-1,Evil passwd"

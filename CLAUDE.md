@@ -1,5 +1,14 @@
 # Working on MUSAEUS
 
+## Grey's own rules come first
+
+`~/.config/opencode/rules.md` is Grey's rule file: dry run only unless he
+says "execute it" for that one command, never delete/move/rename a music
+file without his yes for that exact list, never touch the live music folder (`~/Music`),
+never write the live database, and ARCHIVE is `chattr +i` on purpose. It
+loads automatically into opencode; here it must be read. This file does not
+restate it — a second copy is the kind of drift it exists to prevent.
+
 ## Before you write a small helper, look for it here
 
 This codebase's most expensive recurring bug is not a hard one. It is
@@ -116,3 +125,22 @@ Before reviewing, read `docs/REVIEW_BRIEF.md`. It says what to look for (two
 things that must agree, quietly ceasing to), what is already known and must
 not be re-reported, and how to report: two locations, a concrete failure,
 and whether it was verified by running something or only read.
+
+## Two agents on this repository
+
+A second agent (opencode) may be asked for a review. It does not run in this
+tree. `scripts/agent_review.sh <slug> "<what to look at>"` gives it a
+throwaway worktree at the commit under review **plus your uncommitted
+changes**, calls it one shot, and writes the report to
+`~/.local/share/musaeus/agent-reviews/findings/<date>-<slug>.md` — outside
+the repo, so review runs do not become commits. Use `--out-dir docs/reviews`
+when a finding belongs with the branch. It advises; the agent editing here
+acts. Anything it writes inside its worktree dies with it (unless you pass
+`--keep`). A worktree is not a sandbox: the harness hashes this repository
+(tracked, untracked and the ignored root rules files) before and after the
+reviewer and records a "Repository changed" warning if it differs. A write
+outside the repository is not seen.
+
+Never let two agents edit one file: the worktree is the separation, `git
+merge` is the reconciliation, and one agent commits. See
+`docs/AGENT_COLLABORATION.md` for why, and for what it does not do.
