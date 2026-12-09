@@ -5,10 +5,9 @@ while someone is here to remember the syntax, and useless later -- the
 console is how this pipeline is actually driven, and an edition you cannot
 reach from it is an edition that does not get built.
 
-Selection only. It reports what WOULD be built and what it would cost,
-because the expensive half is the encode: the full Car edition is ~44
-hours, so "what would I get?" has to be answerable before committing to
-it rather than after.
+Selection. It reports what WOULD be built and what it would cost, because
+the expensive half is the encode. Car and iPhone also offer the build from
+here; Car asks for the word CAR (Grey, 2026-12-09).
 """
 
 from __future__ import annotations
@@ -79,8 +78,9 @@ class TestEditionMenu:
         _seed(cfg)
         con = _console(cfg)
         # iphone additionally prompts for a budget (blank is valid) and then
-        # offers to build. Declining that offer is what keeps this a preview,
-        # so the third answer is deliberately not "BUILD".
+        # offers to build; car likewise offers a build and then asks for the
+        # word CAR. Declining both is what keeps this a preview, so the third
+        # answer is deliberately not BUILD and not CAR.
         #
         # idx is the 0-based position _edition_menu indexes EDITIONS by; the
         # menu DISPLAYS it as idx + 1 and converts back. Tests drive the
@@ -94,11 +94,14 @@ class TestEditionMenu:
 
         out = capsys.readouterr().out
         assert name in out.lower() or EDITIONS[name].codec.upper() in out
-        # Lossless previews its build plan, the one selection for that
-        # edition (cloud review of #49); the others their selection.
-        expected = (
-            "Nothing has been baked or written yet" if name == "lossless" else "Selection only"
-        )
+        # Lossless and Car preview their build plan; iPhone its selection.
+        # Car's summary counts what the car build can make (cloud review of
+        # #53), so the plan is what proves the screen is the same one.
+        expected = {
+            "lossless": "Nothing has been baked or written yet",
+            "car": "Car edition — what a build would do",
+            "iphone": "Selection only",
+        }[name]
         assert expected in out
         assert before == after, "a preview must not create or remove files"
 
@@ -148,7 +151,7 @@ def test_the_car_screen_counts_what_the_car_build_would_make(cfg, monkeypatch, c
     conn.close()
     con = Console()
     con._config = cfg
-    answers = iter(["2"])  # Car
+    answers = iter(["2", "3"])  # Car, then Back
     monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
     con._edition_menu()
     out = capsys.readouterr().out

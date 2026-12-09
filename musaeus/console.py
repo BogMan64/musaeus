@@ -1351,12 +1351,17 @@ class Console:
     # ── Main menu ─────────────────────────────────────────────────────────────
 
     def _edition_menu(self) -> None:
-        """Preview an edition's selection. Shows what WOULD be built and
-        what it would cost; never encodes.
+        """Preview an edition's selection, and build the ones Grey allowed.
 
-        The expensive half of building an edition is the encode -- the full
-        Car edition is ~44 hours -- so the useful question is what you would
-        get, answered before committing to it rather than after.
+        The expensive half of building an edition is the encode, so the
+        useful question is what you would get -- answered before committing
+        to it rather than after. Lossless, Car and iPhone each show their own
+        plan first, and only a typed word starts the encode.
+
+        Car was preview-only until 2026-12-09: a ~44-hour job behind one
+        keystroke is a trap. Grey replaced the refusal with options, because
+        the ledger keeps every song's measurement, so only the first run
+        costs the full estimate. The screen now says which case this is.
         """
         from .editions import EDITIONS, select_edition
 
@@ -1415,7 +1420,11 @@ class Console:
                 # the preview, the time and the build cannot disagree.
                 plan, sel = self._iphone_plan(conn, budget)
             elif spec.name == "car":
+                # The build's own plan as well as its selection: the old Car
+                # screen counted tracks and could not say how long the job
+                # would take, which is the one thing a long build must say.
                 sel = self._car_selection(conn)
+                plan = self._car_plan(conn)
             else:
                 sel = select_edition(conn, spec, budget_bytes=budget)
         finally:
@@ -1441,26 +1450,18 @@ class Console:
                 "Lowest-priority genres are dropped first."
             )
 
+        if spec.name == "car":
+            # Grey, 2026-12-09: the ban on building the Car from the menu is
+            # replaced by options. The reason for the ban -- a ~44-hour job
+            # behind one keystroke -- is answered by a typed word, a free
+            # space check and the other-work check, not by withholding it.
+            self._car_build(plan, sel)
+            return
+
         _info("Selection only — nothing has been encoded or written yet.")
 
-        # The build is offered here for the iPhone edition and NOT for the
-        # others, and the asymmetry is the point.
-        #
-        # A budgeted iPhone edition is a few thousand tracks and a couple of
-        # hours. The Car edition is ~10,500 tracks and roughly 44 hours, and
-        # Lossless is a bake over the whole library. Putting a 44-hour job
-        # behind a single menu keystroke is how someone starts one by
-        # mis-typing, and this console is the friendlier of the two routes --
-        # so it is the likelier place for that to happen.
-        #
-        # Added 2026-09-09 on Grey's ruling. The preview above stays the
-        # default answer; building is a second, explicit decision.
-        if spec.name != "iphone":
-            _info(
-                "To build it: `musaeus edition-build car` (add --dry-run to see the plan). "
-                "It pauses while you use the machine."
-            )
-            return
+        # Only the iPhone reaches here: Lossless and Car build through their
+        # own screens above, each asking for its own word (BUILD / CAR).
 
         if not sel.included:
             _warn("Nothing selected — there is nothing to build.")
@@ -1527,6 +1528,139 @@ class Console:
             )
         finally:
             ledger.close()
+
+    def _car_plan(self, conn):
+        """What the Car build would do, read-only, from the build's own rules.
+
+        plan.hours() already discounts a song whose measurement the ledger
+        keeps for this recipe family (the car and the iPhone share it), so
+        the same screen reads ~44 h the first time and a fraction of that
+        afterwards. Nothing here writes: the plan is computed, not carried
+        out.
+        """
+        from . import edition_build as eb
+        from .edition_ledger import ledger_path, open_for_reading
+
+        cfg = self._config
+        assert cfg is not None
+        ledger = open_for_reading(ledger_path(cfg))
+        try:
+            return eb.make_plan(
+                conn,
+                ledger,
+                Path(cfg.alac_archive),
+                eb.CAR_KIND.root(cfg),
+                kind=eb.CAR_KIND,
+            )
+        finally:
+            ledger.close()
+
+    def _car_build(self, plan, sel) -> None:
+        """Show the Car plan, then build only on an explicit choice.
+
+        Grey, 2026-12-09: the screen the edition was refused from now shows
+        what it would cost and offers the build -- everything, or the first N
+        (the build records each copy as it lands, so the next run carries on).
+        Three things stop it before the word is asked: another MUSAEUS job
+        that could move the masters, not enough free space for what was
+        chosen, and nothing to do at all.
+        """
+        import subprocess
+
+        from . import edition_build as eb
+        from .cli import _limited
+
+        cfg = self._config
+        assert cfg is not None
+        root = eb.CAR_KIND.root(cfg)
+        free = eb.free_bytes(root)
+
+        _section("Car edition — what a build would do")
+        print(f"  From the masters: {cfg.alac_archive}")
+        print(f"  To              : {root}")
+        for line in eb.plan_lines(plan, workers=2, free=free):
+            print(line)
+        _info(f"  Measurements kept: {len(plan.measured):,} (those songs skip the measure pass)")
+
+        if not (plan.bake or plan.move or plan.retag or plan.remove or plan.adopt):
+            _ok("The Car edition is already up to date.")
+            return
+
+        busy = eb.pipeline_pids()
+        if busy:
+            _warn(
+                f"Other MUSAEUS work is running: {eb.describe_work(busy)}. "
+                "Masters can move under a build, so finish it first."
+            )
+            return
+
+        # default="2" is Back, not the first entry: a piped or exhausted
+        # stdin must not choose a build. Same idiom as the Misc menu.
+        choice = _choose(
+            "Car edition",
+            [
+                "Build everything",
+                "Build the first N now (resumable)",
+                "Back — build nothing",
+            ],
+            default="2",
+        )
+        try:
+            idx = int(choice)
+        except ValueError:
+            return
+        if idx == 2:
+            return
+
+        limit = None
+        if idx == 1:
+            if not plan.bake:
+                _info("Nothing to bake; the moves and re-tags run as one build.")
+            else:
+                raw = _prompt("How many tracks to bake now").strip()
+                try:
+                    limit = int(raw)
+                except ValueError:
+                    _warn(f"Not a number: {raw!r}. Nothing was built.")
+                    return
+                if limit < 1:
+                    _warn("A count of at least 1 is needed. Nothing was built.")
+                    return
+                if limit >= len(plan.bake):
+                    _info(f"Only {len(plan.bake):,} track(s) to bake; that is the whole build.")
+                    limit = None
+
+        need = eb.space_needed(plan if limit is None else _limited(plan, limit))
+        if need > free:
+            _warn(
+                f"Not enough free space: about {need / 1_000_000_000:.1f} GB needed, "
+                f"{free / 1_000_000_000:.1f} GB free."
+            )
+            return
+
+        if limit is None:
+            _warn(f"This will encode {len(plan.bake):,} track(s).")
+        else:
+            _warn(f"This will encode the first {limit:,} of {len(plan.bake):,} track(s).")
+        _info("It pauses while you use the machine, and a stopped build carries on next time.")
+        if _prompt("Type CAR to confirm").strip() != "CAR":
+            _info("Not built. The plan above is unchanged.")
+            return
+
+        cmd = [sys.executable, "-m", "musaeus.cli", "edition-build", "car"]
+        if limit is not None:
+            cmd += ["--limit", str(limit)]
+        _info("Running: " + " ".join(cmd[1:]))
+        _info("Ctrl-C stops it; finished copies are kept and skipped next time.")
+        try:
+            rc = subprocess.run(cmd).returncode
+        except KeyboardInterrupt:
+            _warn("Stopped. Finished copies are kept; re-run to continue.")
+            return
+        if rc == 0:
+            _ok("Car edition built.")
+        else:
+            _err(f"The builder exited {rc} — see the output above.")
 
     def _iphone_plan(self, conn, budget: int | None):
         """The iPhone build's plan and the selection behind it, read-only."""
