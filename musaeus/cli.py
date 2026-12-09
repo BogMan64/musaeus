@@ -132,7 +132,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import AUDIO_EXTENSIONS, VaultRootMissing, get_config
-from .context import RunContext, elision, head_with_remainder
+from .context import RunContext, StageResult, elision, head_with_remainder
 from .db import open_db, snapshot_db_before_wipe
 from .handoff import act_of, problem_summary, write_act_handoff, write_handoff_doc
 from .run_records import RunLog, count_problems, filed_this_run, write_problems_tsv
@@ -2795,8 +2795,8 @@ class _StartPreflight(PreflightStage):
 
     blocking: list[str] = []
 
-    def _report(self, ctx: object, dry_run: bool) -> object:
-        result = super()._report(ctx, dry_run)  # type: ignore[arg-type]
+    def _report(self, ctx: RunContext, dry_run: bool) -> StageResult:
+        result = super()._report(ctx, dry_run)
         type(self).blocking = list(self.blocking_failures)
         return result
 

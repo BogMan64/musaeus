@@ -168,7 +168,7 @@ def run_start(
     preflight: Callable[[], tuple[int, list[str]]],
     run_pipeline: Callable[[], int],
     build_lossless: Callable[[], int],
-    cfg: object | None = None,
+    cfg: MusicConfig | None = None,
 ) -> int:
     """Run the guided flow. Returns an exit code; 1 means nothing ran.
 

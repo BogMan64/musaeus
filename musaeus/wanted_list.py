@@ -272,7 +272,8 @@ def wanted_pairs(
 
     # Collect non-medley pairs to check in a single SQL statement.
     check: list[tuple[int, str, str]] = []  # (result index, credited, song)
-    result: list[tuple[str, str] | None] = []
+    # A medley entry holds one pair per song it names; anything else one pair.
+    result: list[tuple[str, str] | list[tuple[str, str]] | None] = []
     medley_items: list[tuple[int, str, list[str]]] = []  # (result index, artist, songs)
 
     for item in quarantined:
@@ -305,10 +306,12 @@ def wanted_pairs(
     for idx, artist, songs in medley_items:
         for song in songs:
             if artist and not already_owned(conn, artist, song, exclude_paths=exclude_paths):
-                if result[idx] is None:
-                    result[idx] = []
-                if isinstance(result[idx], list):
-                    result[idx].append((artist, song))
+                entry = result[idx]
+                if entry is None:
+                    entry = []
+                    result[idx] = entry
+                if isinstance(entry, list):
+                    entry.append((artist, song))
 
     # Flatten, preserving order.
     pairs: list[tuple[str, str]] = []
