@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -115,6 +116,7 @@ sys.path.insert(0, str(_REPO_ROOT))
 from musaeus.config import get_config  # noqa: E402
 from musaeus.fat_names import names_unsafe_on_fat  # noqa: E402  (one rule with doctor)
 from musaeus.hasher import file_hash  # noqa: E402
+from musaeus.publish import publish_new  # noqa: E402
 
 _SPEED_WINDOW = 5  # files of history before speed-drop detection kicks in
 _SPEED_DROP_THRESHOLD = 0.40  # current file's MB/s below 40% of rolling avg -> cooldown
@@ -814,6 +816,38 @@ def _hash_from_device(path: Path) -> str:
     return file_hash(path)
 
 
+def _publish_verified(part: Path, dst: Path, existed: bool) -> bool:
+    """Put the verified part at *dst*. False if a file took the name.
+
+    A name the plan found free is not a promise: a file can be dropped on the
+    stick while the copy runs. *existed* is that check, made when this copy
+    started: a stale copy of our own is replaced (a re-copy), while a new
+    name goes through publish_new and a file that took it is refused. A stick
+    is FAT32/exFAT, which has no hard links, so publish_new refuses there;
+    the name is then claimed with O_EXCL -- still a refusal if it is taken --
+    and the part goes over the claim. A crash between claim and rename leaves
+    an empty name, which the next sync sees as changed and copies again.
+    """
+    if existed:
+        os.replace(part, dst)
+        return True
+    try:
+        publish_new(part, dst)
+        return True
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        if exc.errno != errno.EOPNOTSUPP:
+            raise
+    try:
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    os.replace(part, dst)
+    return True
+
+
 def copy_with_verification(
     files: list[Path],
     source_root: Path,
@@ -838,6 +872,9 @@ def copy_with_verification(
     for src in files:
         rel = src.relative_to(source_root)
         dst = dest_root / rel
+        # The name was free when this copy started unless a stale copy of
+        # ours was there to replace.
+        existed = dst.exists()
 
         attempt = 0
         while True:
@@ -873,13 +910,17 @@ def copy_with_verification(
                 time.sleep(cooldown_seconds)
         recent_speeds.append(mbps)
 
-        if file_hash(src) != _hash_from_device(_part(dst)):
+        part = _part(dst)
+        if file_hash(src) != _hash_from_device(part):
             # The bad copy goes; whatever was at dst before stays untouched.
-            _part(dst).unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
             result.failed.append((str(src), "post-copy hash mismatch"))
             continue
 
-        os.replace(_part(dst), dst)
+        if not _publish_verified(part, dst, existed):
+            part.unlink(missing_ok=True)
+            result.failed.append((str(src), f"a file appeared at {dst.name}; it was not replaced"))
+            continue
         result.ok.append(str(src))
 
     return result
