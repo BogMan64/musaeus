@@ -62,6 +62,24 @@ def test_a_dangling_symlink_at_the_target_is_not_a_restore(tmp_path, monkeypatch
     assert moved.exists(), "the only copy was left where a 30-day hold deletes it"
 
 
+def test_a_restore_also_drops_the_trashinfo(tmp_path, monkeypatch, capsys):
+    """A leftover .trashinfo names a file that is back and blocks its name."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    moved = tmp_path / "Trash" / "files" / "Song.m4a"
+    moved.parent.mkdir(parents=True)
+    moved.write_bytes(b"the only copy")
+    info = tmp_path / "data" / "Trash" / "info" / "Song.m4a.trashinfo"
+    info.parent.mkdir(parents=True)
+    info.write_text("[Trash Info]\n", encoding="utf-8")
+    target = tmp_path / "ARCHIVE" / "A" / "Song.m4a"
+
+    rc = _run(monkeypatch, _manifest(tmp_path, moved, target))
+
+    assert rc == 0, capsys.readouterr().err
+    assert target.is_file()
+    assert not info.exists(), "the restored file left a .trashinfo naming it"
+
+
 def test_a_real_restore_still_reports_restored(tmp_path, monkeypatch, capsys):
     moved = tmp_path / "REVIEW" / "Song.m4a"
     moved.parent.mkdir(parents=True)

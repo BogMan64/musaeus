@@ -66,7 +66,7 @@ logger = logging.getLogger(__name__)
 _EXCLUDED_SUBDIRS = frozenset(
     {
         "_history",
-        # Current names; the review queues moved outside Libraries/ 2026-09-20.
+        # Legacy names; the review queues moved outside Libraries/ 2026-09-20.
         "DUPES_MOVED",
         "TRIBUTE_REMOVED",
         # Pre-move names, kept so historical trees still exclude correctly.
@@ -299,7 +299,7 @@ class AuditStage(BaseStage):
         # is documented (db.py) as "final ALAC-Library path at time of
         # finalize" -- an immutable historical snapshot, not something kept in
         # sync with archive.file_path afterward. A row finalized once and later
-        # moved by DupeResolverStage (into DUPES_MOVED_FOR_REVIEW, updating
+        # moved by DupeResolverStage (into the system trash, updating
         # archive.file_path) is expected to no longer match its finalize-time
         # snapshot; audio_hash is the stable identity across any such move
         # (dupe_resolver.py's own stated design), so that's what this check

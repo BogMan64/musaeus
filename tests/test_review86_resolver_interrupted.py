@@ -62,7 +62,7 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
         _dup(ctx, f"near_{n}aaaaaaa", lose)
         pairs.append((keep, lose))
 
-    real_move, calls = dupe_resolver.trash.shutil.move, []
+    real_move, calls = dupe_resolver.trash._move, []
 
     def killed_on_the_second(src, dst):
         calls.append(src)
@@ -70,12 +70,12 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
             raise KeyboardInterrupt  # the run is killed mid-way
         return real_move(src, dst)
 
-    dupe_resolver.trash.shutil.move = killed_on_the_second
+    dupe_resolver.trash._move = killed_on_the_second
     try:
         with pytest.raises(KeyboardInterrupt):
             DupeResolverStage().run(ctx)
     finally:
-        dupe_resolver.trash.shutil.move = real_move
+        dupe_resolver.trash._move = real_move
 
     # The second move: the first group's commits by luck (its savepoint was the
     # outermost transaction); after it the keeper mark opens one, and every

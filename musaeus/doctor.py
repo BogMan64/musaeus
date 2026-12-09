@@ -53,21 +53,6 @@ _NOISE_RE = re.compile(r"[^a-z0-9]")
 _AUDIO_SUFFIXES = frozenset({".m4a", ".flac", ".mp3", ".wav", ".aac", ".ogg"})
 
 
-def _dupes_hold(cfg) -> tuple[Path | None, str]:
-    """There is no duplicate hold any more: (None, "").
-
-    Kept as the one place callers ask "is this path set aside?" -- the
-    duplicate resolver now moves losers to the user's system trash
-    (2026-12-08), and the legacy trees below are the only MUSAEUS folders
-    doctor still treats as review queues.
-    The duplicate losers go to the system trash now (2026-12-08), so there is
-    no hold left to check. The trash is shared with every other deletion on
-    the machine, which makes it the wrong place to look for stranded
-    MUSAEUS files; only the legacy trees below are scanned.
-    """
-    return None, ""
-
-
 def _resolved(path: Path) -> Path:
     """The path with its parent directories resolved, keeping the entry name.
 
@@ -83,18 +68,6 @@ def _resolved(path: Path) -> Path:
         # A symlink loop above the file, or a path the OS refuses to resolve:
         # keep the spelling rather than abort a report over one entry.
         return path
-
-
-def _under_any(path: Path, cfg) -> bool:
-    """Is `path` inside the duplicate hold?"""
-    parent, _ = _dupes_hold(cfg)
-    if parent is None:
-        return False
-    try:
-        path.relative_to(parent)
-        return True
-    except ValueError:
-        return False
 
 
 def song_key(artist: str | None, title: str | None) -> tuple[str, str]:
@@ -266,10 +239,7 @@ def diagnose(cfg: MusicConfig) -> Report:
         for tier in (cfg.alac_library, getattr(cfg, "alac_archive", None))
         if tier is not None and Path(tier).exists()
         for p in Path(tier).rglob("*.m4a")
-        if not _under_any(p, cfg)
-        and "_history" not in p.parts
-        and str(p) not in known
-        and str(p) not in edition
+        if "_history" not in p.parts and str(p) not in known and str(p) not in edition
     ]
     rep.add(
         "warn" if orphans else "ok",
@@ -332,21 +302,13 @@ def diagnose(cfg: MusicConfig) -> Report:
     #     getattr, not attribute access: diagnose() is called in tests with a
     #     stand-in config that carries only the keys a given test needs, the
     #     same reason _authority_disagreements reaches for meta_dir that way.
-    hold, hold_problem = _dupes_hold(cfg)
-    if hold_problem:
-        rep.add(
-            "fail",
-            "duplicate hold setting",
-            "MUSAEUS_QUARANTINE resolves inside a library tree; a held master "
-            "cannot be rebuilt, so move it outside Libraries/",
-        )
+    # The shared system trash is NOT a review queue: every application's
+    # deletions live there, so scanning it reports other people's files as
+    # stranded MUSAEUS recordings. Only the legacy MUSAEUS trees are scanned.
     review_dirs = list(
         dict.fromkeys(
             d
             for d in (
-                hold,
-                # Trees from before 2026-12-06 may still hold untracked
-                # files while they empty; the library scan never visits them.
                 getattr(cfg, "legacy_dupes_review_dir", None),
                 getattr(cfg, "tribute_review_dir", None),
             )

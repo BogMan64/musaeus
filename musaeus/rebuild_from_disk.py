@@ -347,9 +347,8 @@ def scan_and_rebuild(
         summary["errors"].append(f"library not found: {lib}")
         return summary
 
-    # The duplicate hold moved outside Libraries/ on 2026-09-20 and under
-    # QUARANTINE on 2026-12-06. Walk it explicitly, or a rebuild-from-disk
-    # silently loses every file awaiting the hold's expiry.
+    # Legacy holds may still be on disk while they empty. Walk them
+    # explicitly, or a rebuild-from-disk silently loses their files.
     scan_roots = [lib]
     for review_dir in (
         cfg.legacy_dupes_review_dir,

@@ -38,6 +38,7 @@ SCOPES = (ARCHIVE_ONLY, ARCHIVE_AND_LIBRARY)
 
 # ── settings ──────────────────────────────────────────────────────────────────
 
+
 def _load_settings() -> dict[str, str]:
     """The settings.env contents, through the one parser that reads it.
 
@@ -74,6 +75,7 @@ def remember(updates: dict[str, str]) -> None:
 
 
 # ── prompts ───────────────────────────────────────────────────────────────────
+
 
 def _ask(prompt: str, default: str = "") -> str | None:
     """Input with a shown default; None means cancelled (EOF or Ctrl-C)."""
@@ -143,6 +145,7 @@ def count_inbox_audio(inbox: Path) -> int:
 
 
 # ── the flow ──────────────────────────────────────────────────────────────────
+
 
 def _summary(vault: object, inbox: Path, scope: str, waiting: int) -> None:
     writes = (

@@ -53,7 +53,9 @@ def _start(cfg, *, preflight=(0, []), run=0, build=0, calls=None):
     )
 
 
-def test_archival_only_runs_the_pipeline_and_remembers(tmp_path, settings_file, monkeypatch, capsys):
+def test_archival_only_runs_the_pipeline_and_remembers(
+    tmp_path, settings_file, monkeypatch, capsys
+):
     cfg = _cfg(tmp_path)
     (cfg.inbox / "song.flac").write_text("x", encoding="utf-8")
     settings_file.write_text("MUSAEUS_VAULT_ROOT=/vault\n", encoding="utf-8")
@@ -85,7 +87,9 @@ def test_archival_plus_library_builds_the_lossless_edition(tmp_path, settings_fi
     assert wizard._load_env(settings_file)["MUSAEUS_START_SCOPE"] == start.ARCHIVE_AND_LIBRARY
 
 
-def test_a_blocking_preflight_stops_before_any_question(tmp_path, settings_file, monkeypatch, capsys):
+def test_a_blocking_preflight_stops_before_any_question(
+    tmp_path, settings_file, monkeypatch, capsys
+):
     cfg = _cfg(tmp_path)
     _feed(monkeypatch, [])  # any input() here would raise StopIteration
 

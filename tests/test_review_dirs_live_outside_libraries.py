@@ -12,8 +12,6 @@ TuneMyMusic.csv is the precedent: it sat in Libraries/ALAC-Archival/ and the
 wipe took it. 305 rows came back off the NUC backup by luck, not design.
 """
 
-from pathlib import Path
-
 import pytest
 
 from musaeus.config import MusicConfig
@@ -53,28 +51,3 @@ def test_the_trash_lives_outside_the_vault_and_its_libraries(tmp_path, monkeypat
     for outside in (cfg.vault_root, cfg.libraries, cfg.alac_archive, cfg.alac_library):
         with pytest.raises(ValueError):
             trash.files_dir().relative_to(outside)
-
-
-def test_doctor_excludes_review_dirs_without_hardcoding_their_names():
-    """The exclusion must follow the folders if they move again.
-
-    Checks the whole exclusion path, not one expression: the config lookup
-    lives in the _under_any() helper, so asserting only against the orphan
-    comprehension would pass a name-based implementation hidden one call away.
-    """
-    src = (Path(__file__).resolve().parent.parent / "musaeus" / "doctor.py").read_text(
-        encoding="utf-8"
-    )
-
-    body = src.split("orphans = [", 1)[1].split("]", 1)[0]
-    assert "DUPES_MOVED_FOR_REVIEW" not in body, "name-based exclusion reintroduced"
-    assert "_under_any" in body, "orphan scan no longer routes through the helper"
-
-    helper = src.split("def _dupes_hold(", 1)[1].split("\ndef ", 1)[0]
-    assert "DUPES_MOVED_FOR_REVIEW" not in helper, "helper hardcodes the old name"
-    # 2026-12-08: losers go to the shared system trash. Doctor must not treat
-    # it as a MUSAEUS review queue -- other applications' deletions live there.
-    assert "trash.files_dir()" not in helper, "doctor scans the user's whole trash"
-    assert 'return None, ""' in helper, "a duplicate hold is still being reported"
-    under = src.split("def _under_any(", 1)[1].split("\ndef ", 1)[0]
-    assert "_dupes_hold" in under, "_under_any no longer follows the config lookup"

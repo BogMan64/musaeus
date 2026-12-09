@@ -237,8 +237,8 @@ class MusicConfig:
     # it survives a DB wipe between batches.
     #
     # Moved from alac_library to alac_archive 2026-08-31 with the masters.
-    # The hold is where a resolved-duplicate's losing copy waits, still a
-    # MASTER file, so it cannot live in an edition (derived and disposable).
+    # The old hold held resolved-duplicate losers, still MASTER files, so it
+    # could not live in an edition (derived and disposable).
     #
     # Grey, 2026-12-08: the duplicate hold is gone as well. A losing copy
     # goes to the system trash (musaeus/trash.py); no stage deletes it and

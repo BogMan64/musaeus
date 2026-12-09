@@ -2,11 +2,10 @@
 """
 MUSAEUS — DupeResolver Stage (end of Act 2)
 
-Physically relocates duplicate-group losers out of the batch and into a
-review folder that mirrors ALAC-Library's own shape exactly, per Grey's
-explicit instruction: "Same as Dedup folder, which should be the same
-as ALAC-Library. Artist folder, album folder, song tracks." Nothing is
-ever deleted -- this is a hold area for human review, not a resolution.
+Physically relocates duplicate-group losers out of the batch and into the
+system trash, per Grey's instruction of 2026-12-08. This stage never
+deletes: the trash offers Restore, and emptying it is the person's act,
+not a stage's.
 
 Runs at the END of Act 2 (after Sentinel/CrossDupe/NearDupe have all had
 a chance to flag everything they're going to flag for this batch), and
@@ -25,8 +24,8 @@ DUPE_MOVED_FOR_REVIEW is kept for history.
 
 A resolved file that turns out NOT to be a duplicate after human review
 restores from the trash to its original path, which is the path the
-manifest and restore script name.
-same path Finalize would have produced for it).
+manifest and restore script name (not the ALAC-Library path Finalize
+would have produced for it).
 
 Keeper selection:
   - EXACT / NEAR groups (multiple files WITHIN this batch): Grey's keep
@@ -1142,10 +1141,14 @@ class _MoveLog:
         assert self.restore_path is not None and self.python_restore_path is not None
         # shlex.quote: a path is data, never shell (review of #86, finding 4).
         src, dst = shlex.quote(source), shlex.quote(destination)
+        # The trash spec makes Restore remove its .trashinfo. A leftover keeps
+        # naming a file that is back, and pushes the next same-named move to
+        # "<name>.1"; remove it only after mv really moved the file.
+        info = '"${XDG_DATA_HOME:-$HOME/.local/share}/Trash/info/$(basename ' + dst + ').trashinfo"'
         self._append(
             self.restore_path,
             f"if [ -e {dst} ]; then mkdir -p {shlex.quote(os.path.dirname(source))}; "
-            f"mv -n {dst} {src}; fi\n",
+            f"mv -n {dst} {src}; [ -e {dst} ] || rm -f {info}; fi\n",
         )
         self._append(self.python_restore_path, python_restore_call(source, destination))
 

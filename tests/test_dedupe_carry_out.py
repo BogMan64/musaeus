@@ -403,19 +403,19 @@ def test_the_longest_live_copy_is_kept_when_a_longer_one_is_set_aside(ctx):
 def test_a_partly_carried_out_set_counts_and_says_what_failed(ctx, monkeypatch, capsys):
     """One archived copy's move failed: the others did move, so it is not
     'Not carried out', and the set is not offered again."""
-    import shutil as _shutil
+    from musaeus import trash
 
     keep = _copy(ctx, "keep.m4a", "near_x")
     s1 = _copy(ctx, "s1.m4a", "near_x", album="Live at the Fillmore", codec="aac", rate=256_000)
     s2 = _copy(ctx, "s2.m4a", "near_x", album="Live at Leeds", codec="aac", rate=128_000)
-    real = _shutil.move
+    real = trash._move
 
-    def fails_for_s2(src, dst, *a, **k):
+    def fails_for_s2(src, dst):
         if str(src).endswith("s2.m4a"):
             raise OSError(5, "Input/output error")
-        return real(src, dst, *a, **k)
+        return real(src, dst)
 
-    monkeypatch.setattr("musaeus.trash.shutil.move", fails_for_s2)
+    monkeypatch.setattr("musaeus.trash._move", fails_for_s2)
     order = [Path(m["file_path"]).name for m in dedupe._set_members(ctx.conn, ["near_x"])]
     keys = "".join(f"{order.index(n) + 1}{a}\n" for n, a in (("keep.m4a", "k"), ("s1.m4a", "a"),
                                                             ("s2.m4a", "a"))) + "y\nq\n"  # fmt: skip
@@ -447,33 +447,30 @@ def test_a_double_tap_of_ctrl_c_still_finishes_the_carry_out(ctx, monkeypatch):
 def test_no_keep_is_recorded_when_nothing_could_be_moved(ctx, monkeypatch):
     studio, live = _pair(ctx)
 
-    def every_move_fails(src, dst, *a, **k):
+    def every_move_fails(src, dst):
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr("musaeus.trash.shutil.move", every_move_fails)
+    monkeypatch.setattr("musaeus.trash._move", every_move_fails)
     _console(ctx, monkeypatch, "2k\n1a\ny\ns\n")
     assert studio.exists() and not _kept_mark(ctx, live)
     assert set(_statuses(ctx).values()) == {"pending"}
 
 
-def test_a_cross_device_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
-    """shutil.move copies first on another filesystem, then unlinks the source.
+def test_a_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
+    """A move can copy first, then fail before the source is removed.
 
-    If the unlink fails, the copy is already in the trash. Left there, it is a
-    file no row accounts for, while the source and its row are intact
-    (CodeRabbit, #368).
+    If the copy is already in the trash, it is a file no row accounts for
+    while the source and its row are intact (CodeRabbit, #368). The caller
+    must remove it and its .trashinfo.
     """
-    import shutil as _shutil
-
     studio, live = _pair(ctx)
     before = set(_trash().rglob("*")) if _trash().exists() else set()
-    real_copy = _shutil.copy2
 
-    def copy_then_fail(src, dst, *a, **k):
-        real_copy(src, dst)
+    def copy_then_fail(src, dst):
+        Path(dst).write_bytes(Path(src).read_bytes())
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr("musaeus.trash.shutil.move", copy_then_fail)
+    monkeypatch.setattr("musaeus.trash._move", copy_then_fail)
 
     _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")
 

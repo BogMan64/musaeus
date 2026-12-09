@@ -21,8 +21,10 @@ first, so a killed run still says where every file went.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -45,6 +47,21 @@ def files_dir() -> Path:
 
 def info_dir() -> Path:
     return trash_root() / "info"
+
+
+def info_path_for(trashed: Path) -> Path:
+    """The .trashinfo that describes a file already in the trash."""
+    return info_dir() / f"{Path(trashed).name}.trashinfo"
+
+
+def forget(trashed: Path) -> None:
+    """Drop the .trashinfo after a restore put the file back.
+
+    The trash spec's Restore does this. A leftover names a file that is no
+    longer in the trash, and ``_unique_name`` counts it, so the next move of
+    a same-named file becomes ``<name>.1`` for no reason.
+    """
+    info_path_for(trashed).unlink(missing_ok=True)
 
 
 def is_trashed(path: Path) -> bool:
@@ -81,6 +98,46 @@ def _unique_name(name: str, reserved: set[Path] | None = None) -> str:
     return f"{stem}.{index}{suffix}"
 
 
+def _move(source: Path, destination: Path) -> None:
+    """Rename when possible; copy via a .part name when crossing filesystems.
+
+    ``shutil.move`` copies straight to the final name, so a kill mid-copy
+    leaves a truncated file with a valid .trashinfo. The .part name means the
+    trash never contains a file that looks complete but is not; the source
+    stays until the copy is durable.
+    """
+    try:
+        os.rename(source, destination)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    part = destination.with_name(destination.name + ".part")
+    with suppress(OSError):
+        part.unlink()
+    try:
+        shutil.copy2(source, part)
+        fd = os.open(part, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(part, destination)
+        # The rename is durable only once the directory that holds it is. The
+        # source is unlinked below, so without this a power loss can leave
+        # neither a source nor a durable trash entry.
+        dir_fd = os.open(destination.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        with suppress(OSError):
+            part.unlink()
+        raise
+    os.unlink(source)
+
+
 @dataclass(frozen=True)
 class TrashPlan:
     """A named destination in the trash, before anything has moved."""
@@ -98,8 +155,12 @@ class TrashPlan:
 
     def execute(self) -> Path:
         """Record the original, then move the file. Returns its trash path."""
-        files_dir().mkdir(parents=True, exist_ok=True)
-        info_dir().mkdir(parents=True, exist_ok=True)
+        # The spec asks for 0700: another local user must not be able to list
+        # what this user threw away. Do not chmod a directory that already
+        # exists -- that is the person's, and its mode may be deliberate.
+        trash_root().mkdir(mode=0o700, parents=True, exist_ok=True)
+        files_dir().mkdir(mode=0o700, exist_ok=True)
+        info_dir().mkdir(mode=0o700, exist_ok=True)
         # "x": another run may have taken this name since plan(). Failing is
         # right; overwriting a .trashinfo would point a restore at the wrong
         # original.
@@ -112,11 +173,20 @@ class TrashPlan:
             fh.flush()
             os.fsync(fh.fileno())
         try:
-            shutil.move(str(self.original), str(self.files_path))
+            _move(self.original, self.files_path)
         except OSError:
             # The info file names a file that is still where it was: remove
             # it rather than leave the trash describing a move that failed.
             self.info_path.unlink(missing_ok=True)
+            # A cross-device move copies first. If the source could not be
+            # removed afterwards, the copy is not a trashed file -- its
+            # original is still live. Remove it so the trash does not offer
+            # Restore on a duplicate of a file that never left.
+            if self.original.exists() and self.files_path.exists():
+                # The caller still has its source; report the move even if
+                # this cleanup fails.
+                with suppress(OSError):
+                    self.files_path.unlink()
             raise
         return self.files_path
 

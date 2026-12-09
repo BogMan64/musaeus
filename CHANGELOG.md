@@ -63,16 +63,18 @@ removes them in reviewed batches. Full detail in the sections below.
 ### Changed
 
 - The top-level `REVIEW/` folder is gone. Grey no longer wants a separate
-  place to check MUSAEUS's decisions. A losing duplicate now waits in
-  `QUARANTINE/DUPES_MOVED/<date>/<Artist>/<Album>/` with status
-  `DUPE_REVIEW`, and the existing 30-day `HoldExpiryStage` rule covers it.
-  (`QUARANTINE/BITROT_DAMAGED` is the exception: damaged files set aside by
-  a repair are not expired, because their replacement is wanted.) Holds
-  left in `REVIEW/DUPES_MOVED` or `REVIEW/TRIBUTE_REMOVED` by an older
-  version keep expiring and keep counting as a final home until those trees
-  are emptied. `dupes_review_dir` is renamed
-  `dupes_quarantine_dir`; `tribute_review_dir` survives only as a legacy
-  read-only accessor for old restore scripts and is no longer created.
+  place to check MUSAEUS's decisions. A losing duplicate now goes to the
+  system trash (XDG), with a `.trashinfo` naming its original path so a file
+  manager offers Restore; the manifest and restore script are written to
+  `RUNS/dupe-moves/<date>/` before the move. Grey's keep rule is untouched,
+  and a stage still never deletes a file. The generated restore scripts
+  remove the `.trashinfo`, as the spec's Restore does, so a later same-named
+  move does not become `<name>.1`. Older holds left in
+  `QUARANTINE/DUPES_MOVED`, `REVIEW/DUPES_MOVED` or
+  `REVIEW/TRIBUTE_REMOVED` keep expiring and keep counting as a final home
+  until those trees are emptied. `dupes_quarantine_dir` is gone;
+  `tribute_review_dir` survives only as a legacy read-only accessor for old
+  restore scripts and is no longer created.
   Tribute/karaoke/meditation junk is deleted in the run, not moved: before
   the first unlink the stage writes
   `RUNS/LOGS/junk_deleted_<stamp>_<run id>.csv` naming every file and its

@@ -29,27 +29,19 @@ def _script(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("close_hand_deleted_rows", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    # The 2026-11-11 one-off still reads the retired hold property when it
-    # runs its guard. Give it the path that property used to return, so the
-    # incident logic can be tested until scripts/ is updated (the module
-    # itself is out of this test's ownership).
-    if not hasattr(module.CFG, "dupes_quarantine_dir"):
-        object.__setattr__(
-            module.CFG, "dupes_quarantine_dir", module.CFG.quarantine / "DUPES_MOVED"
-        )
     return module
 
 
 def test_the_emptied_prefixes_are_the_2026_11_11_layout(tmp_path, monkeypatch):
     """The incident is files deleted from REVIEW/DUPES_MOVED on 2026-11-11.
 
-    The live `dupes_quarantine_dir` moved to QUARANTINE on 2026-12-06, so a
-    script that follows it closes none of the rows it was written for.
+    No current hold exists any more, so the script must name the historical
+    tree itself; following a live setting would close none of the rows it was
+    written for.
     """
     script = _script(tmp_path, monkeypatch)
     review_prefix = str(tmp_path / "REVIEW" / "DUPES_MOVED") + os.sep
     assert review_prefix in script.EMPTIED
-    assert str(script.CFG.dupes_quarantine_dir) + os.sep not in script.EMPTIED
 
 
 def test_a_missing_ledger_is_refused_not_created(tmp_path, monkeypatch):

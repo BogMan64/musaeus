@@ -287,7 +287,6 @@ class TestDupeResolverSameBatchGroup:
         pointing at sources that no longer exist, and a manifest on disk
         claiming all 40 moved. That is exactly the divergence the "row first,
         then the move" ordering (scope 4.25) exists to prevent."""
-        import shutil as _shutil
 
         pairs = []
         for tag in ("a", "b", "c"):
@@ -300,7 +299,9 @@ class TestDupeResolverSameBatchGroup:
             _stage_duplicate_pair(ctx, f"dup_{tag}", hi, lo)
             pairs.append((hi, lo))
 
-        real_move = _shutil.move
+        from musaeus import trash
+
+        real_move = trash._move
         calls = {"n": 0}
 
         def flaky(src, dst):
@@ -310,7 +311,7 @@ class TestDupeResolverSameBatchGroup:
             return real_move(src, dst)
 
         # The move is trash.py's now: patch it there, not in the resolver.
-        monkeypatch.setattr("musaeus.trash.shutil.move", flaky)
+        monkeypatch.setattr("musaeus.trash._move", flaky)
         result = DupeResolverStage().execute(ctx)
 
         assert result.files_errored == 1
@@ -373,6 +374,9 @@ class TestDupeResolverSameBatchGroup:
         restore_script = next(review_dir.glob("restore_*.sh"))
         python_restore_script = restore_script.with_suffix(".py")
         moved_path = _moved(ctx, low)
+        from musaeus import trash
+
+        info_path = trash.info_path_for(moved_path)
 
         import subprocess
 
@@ -389,8 +393,11 @@ class TestDupeResolverSameBatchGroup:
             )
             assert "restored:" in python_run.stdout
             assert low.exists()
+            assert not info_path.exists(), "the Python restore left its .trashinfo behind"
             low.replace(moved_path)
+            info_path.write_text("[Trash Info]\n", encoding="utf-8")
             subprocess.run(["bash", str(restore_script)], check=True, capture_output=True)
+            assert not info_path.exists(), "the bash restore left its .trashinfo behind"
 
         assert low.exists()  # back where it started
 
@@ -697,9 +704,7 @@ class TestDupeResolverManifestEnrichment:
 
         DupeResolverStage().execute(ctx)
 
-        manifest = next(
-            (_move_log_dir(ctx)).glob("moved_manifest_*.csv")
-        )
+        manifest = next((_move_log_dir(ctx)).glob("moved_manifest_*.csv"))
         content = manifest.read_text(encoding="utf-8")
         header = content.splitlines()[0]
         assert header == (
@@ -1191,7 +1196,7 @@ class TestOrderingAndRelocation:
         def boom(*a, **k):
             raise OSError("disk full")
 
-        monkeypatch.setattr("musaeus.trash.shutil.move", boom)
+        monkeypatch.setattr("musaeus.trash._move", boom)
 
         DupeResolverStage().run(ctx)
 
@@ -2174,7 +2179,6 @@ class TestThePersonsChoiceStands:
         """Codex review of #239, round 7 (reproduced): in the console, one rejected
         copy (another version) moved and a second, the Edit, failed to move; its row stayed pending with no
         title, and on the next run it replaced the copy the person kept."""
-        import shutil
 
         kept = _make_archive_row(ctx, "lib/tide.m4a", "Blondie", "Autoamerican",
                                  "The Tide Is High (Remastered 2001)", 900_000, 900, "hk")  # fmt: skip
@@ -2197,15 +2201,17 @@ class TestThePersonsChoiceStands:
             ],
         )
         ctx.conn.commit()
-        real_move = shutil.move
+        from musaeus import trash
 
-        def fails_once_for_e2(src, dst, *a, **k):
-            if src == str(e2):
-                monkeypatch.setattr(shutil, "move", real_move)
+        real_move = trash._move
+
+        def fails_once_for_e2(src, dst):
+            if Path(src) == e2:
+                monkeypatch.setattr(trash, "_move", real_move)
                 raise OSError("disk full")
-            return real_move(src, dst, *a, **k)
+            return real_move(src, dst)
 
-        monkeypatch.setattr(shutil, "move", fails_once_for_e2)
+        monkeypatch.setattr(trash, "_move", fails_once_for_e2)
         DupeResolverStage().carry_out(ctx, ["c"], [str(kept)], [str(e1), str(e2)])
         assert e2.exists() and not e1.exists(), "set-up: e1 moved, e2 failed"
         DupeResolverStage().execute(ctx)

@@ -9,8 +9,8 @@ Available stages:
   CrossDupeStage — flag files matching ALAC-Library content from a prior
                    batch, via the persistent cross-batch hash index (Act 2)
   DupeResolverStage — physically relocate duplicate-group losers into
-                   the system trash (musaeus/trash.py), so
-                   ALAC-Library's own Artist/Album/Track shape (Act 2)
+                   the system trash (musaeus/trash.py); nothing is
+                   deleted and a file manager can restore it (Act 2)
   ScholarStage   — extract ffprobe metadata, populate archive fields
   NormalizeStage — article-suffix fix + ALL-CAPS repair on archived metadata
   OrganizeStage  — rename and reorganize files into Artist/Album/ structure

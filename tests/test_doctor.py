@@ -49,8 +49,11 @@ class TestSongKey:
 
 @pytest.fixture(autouse=True)
 def _isolated_trash(tmp_path, monkeypatch):
-    """Doctor reads the user's trash now (2026-12-08); a test must not read
-    the real one, or an unrelated deleted file changes the report."""
+    """Doctor must not read the shared system trash.
+
+    It is not a review queue, but a real trash on this machine could still
+    leak another application's files into the report; isolate it anyway.
+    """
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
 
 
@@ -852,7 +855,6 @@ class TestReviewFoldersWithNoRow:
         nested = legacy / "nested"
         nested.mkdir(parents=True)
         vault.legacy_dupes_review_dir = legacy
-        vault.dupes_quarantine_dir = nested
         (nested / "Unknown Artist - Unknown Title (312).m4a").write_bytes(b"x")
 
         f = _finding(diagnose(vault), "review folders with no row")
@@ -869,7 +871,6 @@ class TestReviewFoldersWithNoRow:
         real = tmp_path / "Q"
         real.mkdir()
         (tmp_path / "REVIEW").symlink_to(real)
-        vault.dupes_quarantine_dir = real / "DUPES_MOVED"
         vault.legacy_dupes_review_dir = tmp_path / "REVIEW" / "DUPES_MOVED"
         legacy_spelling = tmp_path / "REVIEW" / "DUPES_MOVED" / "held.m4a"
         legacy_spelling.parent.mkdir(parents=True)
@@ -1029,6 +1030,29 @@ class TestTheDenyListIsAnAuthorityToo:
 
 
 @pytest.mark.needs_symlinks
+def test_a_file_in_the_shared_trash_is_not_a_stranded_recording(vault, tmp_path, monkeypatch):
+    """Other applications delete into the same trash; doctor must not count them.
+
+    The legacy MUSAEUS tree still reports an untracked audio file, so this
+    test fails if the two are treated alike.
+    """
+    from musaeus import trash
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    trashed = trash.files_dir()
+    trashed.mkdir(parents=True)
+    (trashed / "another-app.m4a").write_bytes(b"x")
+    legacy = tmp_path / "REVIEW" / "DUPES_MOVED"
+    legacy.mkdir(parents=True)
+    (legacy / "held.m4a").write_bytes(b"x")
+
+    finding = _finding(diagnose(vault), "review folders with no row")
+
+    assert finding.level == "warn" and finding.count == 1, finding
+    assert "held.m4a" in finding.detail, finding.detail
+    assert "another-app.m4a" not in finding.detail, "the trash file was counted"
+
+
 def test_an_untracked_symlink_in_the_hold_is_still_stranded(vault, tmp_path, monkeypatch):
     """A held symlink to a tracked master is its own entry with no row.
 

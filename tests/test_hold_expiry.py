@@ -183,11 +183,12 @@ def test_a_file_past_the_hold_goes_with_its_row_and_its_records_stay(ctx, past_t
     ("place", "status"),
     [
         # A legacy tribute hold keeps expiring until it is empty (2026-12-06).
+        (lambda c: c.legacy_dupes_review_dir, "DUPE_REVIEW"),
         (lambda c: c.tribute_review_dir, "TRIBUTE_REVIEW"),
         (lambda c: c.quarantine / "denied", "QUARANTINED"),
         (lambda c: c.quarantine / "corrupted", "QUARANTINED"),
     ],
-    ids=["tribute", "denied", "corrupted"],
+    ids=["legacy-dupes", "tribute", "denied", "corrupted"],
 )
 def test_every_held_folder_is_covered_and_nothing_goes_early(ctx, monkeypatch, place, status):
     song = _held(ctx, place(ctx.config), "song.flac", status, "h1")
@@ -595,3 +596,23 @@ def test_a_held_symlink_does_not_deny_its_master(ctx, past_the_hold):
     assert not held.exists(), "the held link should have expired"
     assert master.exists()
     assert not _denied(ctx, "shared")
+
+
+def test_a_trashed_dupe_loser_is_never_expired(ctx, past_the_hold, tmp_path, monkeypatch):
+    """The trash is a final home, not a MUSAEUS hold.
+
+    Grey's rule (2026-12-08): MUSAEUS moves a loser to the system trash and
+    never deletes it. Emptying the trash is the person's act, so even an old
+    DUPE_REVIEW row whose keeper is still in the library must survive.
+    """
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    from musaeus import trash
+
+    song = _held(ctx, trash.files_dir(), "loser.flac", "DUPE_REVIEW", "h-trash")
+    _keeper(ctx, "h-trash", "k-trash")
+
+    result = HoldExpiryStage().run(ctx)
+
+    assert song.exists(), "HoldExpiry deleted a file from the system trash"
+    assert _row(ctx, song), "HoldExpiry deleted the row of a trashed loser"
+    assert result.files_changed == 0

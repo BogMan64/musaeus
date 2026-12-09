@@ -8,6 +8,7 @@ that never moved.
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 from urllib.parse import quote
@@ -111,7 +112,7 @@ def test_a_failed_move_keeps_the_file_and_removes_its_record(
     def refuse(src: str, dst: str) -> None:
         raise OSError("disk gone")
 
-    monkeypatch.setattr(trash.shutil, "move", refuse)
+    monkeypatch.setattr(trash, "_move", refuse)
     with pytest.raises(OSError, match="disk gone"):
         plan.execute()
 
@@ -121,3 +122,89 @@ def test_a_failed_move_keeps_the_file_and_removes_its_record(
     # path that is still occupied.
     assert not plan.info_path.exists()
     assert os.listdir(trash.info_dir()) == []
+
+
+def test_a_copy_that_cannot_finish_is_removed_from_the_trash(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A half-copied file must not sit in the trash as if it were complete."""
+    source = _source(home)
+    plan = trash.plan(source)
+
+    def copy_then_fail(src: str, dst: str) -> None:
+        Path(dst).write_bytes(b"partial")
+        raise OSError("source could not be removed")
+
+    monkeypatch.setattr(trash, "_move", copy_then_fail)
+    with pytest.raises(OSError, match="source could not be removed"):
+        plan.execute()
+
+    assert source.read_bytes() == b"audio", "the live original was touched"
+    assert not plan.files_path.exists(), "the partial copy was left in the trash"
+    assert not plan.info_path.exists(), "a .trashinfo was left for a file still in place"
+
+
+def test_the_trash_directories_are_private(home: Path) -> None:
+    """0700: another local user must not be able to list the trash."""
+    import stat
+
+    source = _source(home)
+    trash.move(source)
+
+    for d in (trash.trash_root(), trash.files_dir(), trash.info_dir()):
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700, d
+
+
+def test_a_cross_device_move_copies_through_a_part_name(home: Path, monkeypatch) -> None:
+    """A cross-device copy must not appear under its final name mid-copy."""
+    source = _source(home)
+    real_rename = os.rename
+
+    def cross_device(src, dst):
+        if Path(src) == source:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(trash.os, "rename", cross_device)
+    destination = trash.move(source)
+
+    assert destination.read_bytes() == b"audio"
+    assert not source.exists()
+    assert not list(trash.files_dir().glob("*.part")), "a .part file stayed in the trash"
+
+
+def test_forget_removes_the_record_so_the_name_is_free_again(home: Path) -> None:
+    source = _source(home)
+    destination = trash.move(source)
+
+    # What a restore does: put the file back, then drop its record.
+    destination.replace(source)
+    trash.forget(destination)
+
+    assert not trash.info_path_for(destination).exists()
+    # _unique_name counts a leftover .trashinfo as taken, so without this the
+    # next same-named move would become low.1.m4a for no reason.
+    assert trash.plan(_source(home)).files_path.name == "low.m4a"
+
+
+def test_a_copied_trash_file_that_never_lands_leaves_no_partial(home: Path, monkeypatch) -> None:
+    """The source survives; the trash gets neither a partial nor an info file."""
+    source = _source(home)
+    plan = trash.plan(source)
+
+    def cross_device(src, dst):
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    def partial_copy(src, dst):
+        Path(dst).write_bytes(b"partial")
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash.shutil, "copy2", partial_copy)
+    with pytest.raises(OSError, match="copy failed"):
+        plan.execute()
+
+    assert source.read_bytes() == b"audio"
+    assert not plan.files_path.exists()
+    assert not plan.info_path.exists()
+    assert not list(trash.files_dir().glob("*.part"))

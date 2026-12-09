@@ -13,10 +13,12 @@ aside 6 of 112 tribute songs, and a dupe rule once took Synchronicity I (#270).
 
 What it deletes
 ---------------
-Audio older than HOLD_DAYS in QUARANTINE/denied and QUARANTINE/corrupted,
-with its row. Duplicate losers are not here any more: they go to the system
-trash (Grey, 2026-12-08), where emptying is the person's act. Manifests and
-restore scripts stay: they are small, and they are the record of what went.
+Audio older than HOLD_DAYS in QUARANTINE/denied, QUARANTINE/corrupted and
+the legacy REVIEW trees (dupes and tribute), with its row, until those trees
+empty. Duplicate losers are not here any more: they go to the system trash
+(Grey, 2026-12-08), where emptying is the person's act, and the trash is not
+one of the roots below. Manifests and restore scripts stay: they are small,
+and they are the record of what went.
 
 QUARANTINE/corrupted is the one folder whose normal content cannot decode:
 CorruptStage moved each file there because its decode failed. Such a file
@@ -28,7 +30,8 @@ not record, is a replacement and is refused.
 
 What it refuses, however old
 ----------------------------
-A file no held row points at: nothing says what it is. A tribute song on
+A file no held row points at: nothing says what it is. A legacy dupe loser
+whose keeper has left the library: it may be the last copy. A tribute song on
 tribute_keep.tsv: Grey said keep, and only the file has yet to move back. A
 file named in MetaData/hold_keep.txt: Grey said stay (2026-11-05, the 34 denied
 files with no proof of another copy).
@@ -64,7 +67,7 @@ HOLD_DAYS = 30
 
 KEEP_FILENAME = "hold_keep.txt"
 
-_HELD_STATUSES = ("TRIBUTE_REVIEW", "QUARANTINED")
+_HELD_STATUSES = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
 
 
 def _kept_files(meta_dir: Path) -> set[str]:
@@ -182,6 +185,8 @@ class HoldExpiryStage(BaseStage):
             return problem
         if row["status"] == "TRIBUTE_REVIEW" and _song_key(row["artist"], row["title"]) in kept:
             return "it is on tribute_keep.tsv"
+        if row["status"] == "DUPE_REVIEW" and not keeper_in_library(ctx.conn, row["audio_hash"]):
+            return "the copy kept over it has left the library"
         return ""
 
     def _delete(self, ctx: RunContext, ledger, row, path: Path, deny: bool) -> str:
@@ -235,6 +240,10 @@ class HoldExpiryStage(BaseStage):
             dict.fromkeys(
                 (
                     corrupted,
+                    # A tree from before 2026-12-08 still on disk. It keeps
+                    # expiring until it empties; the trash is NOT here, so a
+                    # loser MUSAEUS trashed is never deleted by this stage.
+                    cfg.legacy_dupes_review_dir,
                     cfg.tribute_review_dir,
                     cfg.quarantine / "denied",
                 )

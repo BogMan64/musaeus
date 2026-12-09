@@ -18,10 +18,22 @@ repository, at the commit under review **with the uncommitted work copied in**:
 ~/.local/share/musaeus/agent-reviews/MUSAEUS-review-<slug>-<stamp>
 ```
 
-The reviewer runs there. It cannot reach the files being edited here, and
-anything it writes is destroyed when the worktree is removed at the end of
-the run. There is no lock to forget and no coordination protocol to get
-wrong: the files it can see are not the files that matter.
+The reviewer runs there. It is not handed the working tree being edited
+here, and anything it writes inside that worktree is destroyed when the
+worktree is removed at the end of the run (with `--keep`, it survives for
+inspection). There is no lock to forget and no
+coordination protocol to get wrong.
+
+A worktree is separation, not a sandbox. A reviewer that writes to an
+absolute path outside its worktree — including this repository — can still
+do so. The harness hashes the repository's observable state (HEAD, status,
+both diffs, untracked file contents, and the ignored files a reviewer could
+edit to change its own rules: `AGENTS.md`, `settings.env`, `.env`,
+`.git/config` and `.git/hooks/*`) before and after the reviewer, records a
+**Repository changed** line in the findings, and prints a warning. It cannot
+catch an edit that was reverted exactly, does not see a write outside the
+repository, and does not stop the write; it makes a repository write
+visible.
 
 Copying the uncommitted work is not a convenience. A worktree at `HEAD`
 alone shows the last commit, so a review of a dirty tree comes back
@@ -53,10 +65,12 @@ as a change list.
 `opencode run --model <id> "<prompt>"` is one shot and non-interactive. Its
 stdout is the only thing that comes back. It advises; the editing agent acts.
 That is what "submissive" means here — subordination by interface, not by
-conversation.
+conversation. The worktree is the separation; the hash check is how a write
+outside it stops being silent.
 
 The prompt it is given says, before anything else: do not modify, create or
-delete any file. That is a request. The worktree is the guarantee.
+delete any file. That is a request. The worktree is the separation, and the
+before/after hash is the record; neither is a sandbox.
 
 ## B — the advice lands in a file
 
@@ -160,7 +174,7 @@ of; a pointer cannot drift.
   with the path. It cannot tell you a report is wrong but confident — that
   is still what the review brief is for.
 
-## The one real run so far
+## The real runs so far
 
 On 2026-12-08 `opencode run` against the local Ollama model returned nothing
 at all and logged HTTP 500 after 110 s (4k context, agent prompt overran it).

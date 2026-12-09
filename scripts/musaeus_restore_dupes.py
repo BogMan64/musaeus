@@ -3,9 +3,8 @@
 MUSAEUS — Selective Duplicate-Move Restore
 
 DupeResolver's own restore_<timestamp>.sh (written alongside every
-moved_manifest_<timestamp>.csv in ALAC-Library/DUPES_MOVED_FOR_REVIEW/
-<date>/) is all-or-nothing: running it reverses every move in that
-batch. This tool works off the SAME manifest CSV but restores only the
+moved_manifest_<timestamp>.csv in RUNS/dupe-moves/<date>/) is
+all-or-nothing: running it reverses every move in that batch. This tool works off the SAME manifest CSV but restores only the
 rows matching a specific --group (or --file substring), for when you
 disagree with one grouping and want to revert just that, not the whole
 night's batch.
@@ -43,6 +42,10 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from musaeus import trash  # noqa: E402
 
 
 def _load_manifest(manifest_path: Path) -> list[dict]:
@@ -161,6 +164,10 @@ def main() -> int:
             )
             errors += 1
             continue
+        # The trash spec makes Restore remove its .trashinfo; a leftover would
+        # keep naming a file that is back and push the next same-named move to
+        # "<name>.1".
+        trash.forget(dst_path)
         print("    ✓ restored")
 
     if args.execute:

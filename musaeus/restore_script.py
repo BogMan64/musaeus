@@ -8,12 +8,23 @@ from pathlib import Path
 PYTHON_RESTORE_HEADER = """#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import json
+import os
 from pathlib import Path
 import shutil
 
 
 def display(path):
     return json.dumps(str(path))  # ASCII: an old Windows console cannot fail on it
+
+
+def forget_trash_info(path):
+    # Drop the .trashinfo a restore leaves behind, as the trash spec does.
+    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    info = Path(data_home) / "Trash" / "info" / (path.name + ".trashinfo")
+    try:
+        info.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def restore(source, destination):
@@ -27,6 +38,7 @@ def restore(source, destination):
         print(f\"skipped (destination missing): {display(destination_path)}\")
         return
     shutil.move(str(destination_path), str(source_path))
+    forget_trash_info(destination_path)
     print(f\"restored: {display(source_path)}\")
 
 """

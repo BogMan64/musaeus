@@ -13,6 +13,8 @@ Pipeline commands:
     run --full       Older short chain: catalogue + Normalize → Forge → Tagger
                      (no duplicates, no filing)
     run --maintain   Run the maintenance pipeline (Ghost→Health→Normalize→Enrich→MBEnrich→NearDupe)
+    start            Guided first run: setup if needed, preflight, the inbox,
+                     archival-only or archival+Lossless, summary, one confirm
     dry-run          Preview the default pipeline without any mutations
     ingest           Run Ingest stage only
     sentinel         Run Sentinel stage only
@@ -21,7 +23,7 @@ Pipeline commands:
     canonicalize     Lossless→ALAC / sub-lossless→AAC, both as .m4a (Act 3)
     finalize         Move canonicalized files INBOX → ALAC-Library (Act 3)
     audit            Check every filed row against the disk and the hash index (Act 3)
-    dupe-resolver    Physically relocate duplicate losers to review folder (Act 2)
+    dupe-resolver    Physically move duplicate losers to the system trash (Act 2)
     cross-dupe       Flag files already in ALAC-Library from a prior batch (Act 2)
     deep-scan        Decode-verify masters for silent truncation (idle-only)
     edition          Preview what would go into an edition (lossless/car/

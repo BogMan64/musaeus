@@ -30,14 +30,19 @@ pytestmark = pytest.mark.skipif(
 
 # Reports what the reviewer was actually given. `parents:` is empty for a
 # commit with no parent and holds the base's sha for a snapshot built on it.
-# (sed, not cut: GNU cut prints the whole line when the delimiter is absent,
-# which made a root commit look like it was its own parent.)
+# (grep -oE, not cut: GNU cut prints the whole line when the delimiter is
+# absent, which made a root commit look like it was its own parent. The
+# extraction is deliberately not a Python-style bracket regex: semgrep
+# rejects those outside musaeus/brackets.py, test stubs included.)
 STUB = textwrap.dedent(
     """\
     #!/usr/bin/env bash
     base=$(printf '%s' "${@: -1}" |
-        sed -n 's/.*base commit is \\([0-9a-f]\\{40\\}\\).*/\\1/p')
+        grep -oE 'base commit is [0-9a-f]{40}' | grep -oE '[0-9a-f]{40}')
     echo "prompt base: $base"
+    case "${@: -1}" in
+        *"untracked, and"*) echo "prompt warns: untracked" ;;
+    esac
     echo "head: $(git rev-parse HEAD)"
     echo "parents:$(git rev-list --parents -n1 HEAD | sed 's/^[^ ]*//')"
     echo "commits since base: $(git rev-list --count "$base"..HEAD)"
@@ -127,6 +132,204 @@ def diff_section(report):
 
 def untracked_section(report):
     return report.split("untracked:", 1)[1]
+
+
+def test_a_failed_findings_rename_leaves_no_truncated_report(tmp_path, repo):
+    """Temp plus rename: a crash must not leave a half-written review."""
+    path, base, _ = repo
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "opencode").write_text(STUB, encoding="utf-8")
+    (bin_dir / "opencode").chmod(0o755)
+    (bin_dir / "mv").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (bin_dir / "mv").chmod(0o755)
+    out = tmp_path / "findings"
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--out-dir", str(out), "mv", "x"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert "cannot move the findings file" in done.stderr
+    assert not list(out.glob("*.md")), "a partial findings file was left"
+    assert not list(out.glob("*.tmp*")), "the temp report was left"
+
+
+def test_a_failed_mktemp_removes_the_worktree(tmp_path, repo):
+    """The trap is armed before the temp files, or a broken mktemp leaks it."""
+    path, base, _ = repo
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "opencode").write_text(STUB, encoding="utf-8")
+    (bin_dir / "opencode").chmod(0o755)
+    (bin_dir / "mktemp").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (bin_dir / "mktemp").chmod(0o755)
+    root = tmp_path / "worktrees"
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(root)
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--out-dir", str(tmp_path / "findings"), "mt", "x"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert "cannot create a temporary file" in done.stderr
+    assert not root.exists() or not list(root.iterdir()), "the worktree was left behind"
+
+
+def test_a_reviewer_that_writes_to_the_main_tree_is_reported(tmp_path, repo):
+    """The worktree is not a sandbox; the run must at least say so.
+
+    The stub reaches the main repository through the worktree's common git
+    dir, exactly as a reviewer could, and appends to a tracked file.
+    """
+    path, base, _ = repo
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    stub = stub_dir / "opencode"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        "main=$(git rev-parse --path-format=absolute --git-common-dir)\n"
+        "main=${main%/.git}\n"
+        'echo tampered >> "$main/base.txt"\n'
+        "echo done\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{stub_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+    env["REVIEW_TIMEOUT"] = "60"
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--out-dir", str(tmp_path / "findings"), "w", "x"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 0, done.stderr
+    body = Path(done.stdout.strip()).read_text(encoding="utf-8")
+    assert "Repository changed" in body, "a write to the main tree was not recorded"
+    assert "changed the repository" in done.stderr, "no warning reached the reader"
+    assert (path / "base.txt").read_text(encoding="utf-8").endswith("tampered\n")
+
+
+def test_a_reviewer_that_edits_an_ignored_root_file_is_reported(tmp_path, repo):
+    """AGENTS.md is ignored, so status and the untracked walk cannot see it.
+
+    It is also the reviewer's own rules file: an edit to it is the one write
+    the harness must not miss. Only the named-file hash covers it.
+    """
+    path, base, _ = repo
+    exclude = path / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("AGENTS.md\n", encoding="utf-8")
+    agents = path / "AGENTS.md"
+    agents.write_text("the rules\n", encoding="utf-8")
+
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    stub = stub_dir / "opencode"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        "main=$(git rev-parse --path-format=absolute --git-common-dir)\n"
+        "main=${main%/.git}\n"
+        'echo tampered >> "$main/AGENTS.md"\n'
+        "echo done\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{stub_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+    env["REVIEW_TIMEOUT"] = "60"
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--out-dir", str(tmp_path / "findings"), "ig", "x"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 0, done.stderr
+    body = Path(done.stdout.strip()).read_text(encoding="utf-8")
+    assert "Repository changed" in body, "an ignored rules file was edited invisibly"
+    assert agents.read_text(encoding="utf-8").endswith("tampered\n")
+
+
+def test_the_prompt_names_untracked_new_files(tmp_path, repo):
+    """`git diff <base>` cannot show a file that was never tracked.
+
+    A review of a new module is the normal case, so the prompt must say how
+    to find those files instead of leaving the reviewer with a diff that
+    silently omits them.
+    """
+    path, base, _ = repo
+    report = run_harness(path, tmp_path, base)
+
+    assert "prompt warns: untracked" in report, "the prompt never mentions untracked files"
+    assert "Repository changed" not in report, "a normal review was flagged as tampering"
+
+
+def test_a_failed_worktree_add_keeps_a_pre_existing_out_dir(tmp_path, repo):
+    """Cleanup removes only what this run created.
+
+    An empty `docs/reviews` is still someone's directory; a failed review
+    must not delete it. `rmdir` on an existing empty directory would.
+    """
+    path, base, _ = repo
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "opencode").write_text(STUB, encoding="utf-8")
+    (bin_dir / "opencode").chmod(0o755)
+    real_git = shutil.which("git")
+    wrapper = bin_dir / "git"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "-C" ] && [ "${3:-}" = "worktree" ] && [ "${4:-}" = "add" ]; then\n'
+        '    echo "forced failure" >&2\n'
+        "    exit 1\n"
+        "fi\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    out = tmp_path / "findings"
+    out.mkdir()  # pre-existing and empty: not this run's to remove
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "--base", base, "--out-dir", str(out), "slot", "x"],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert "git worktree add failed" in done.stderr
+    assert out.is_dir(), "a failed run removed a directory it did not create"
+    assert not (tmp_path / "worktrees").exists(), "the worktree root this run made was left"
 
 
 def test_dirty_snapshot_hangs_off_the_base_not_head(tmp_path, repo):
@@ -297,8 +500,13 @@ def test_missing_opencode_is_caught_before_the_snapshot(tmp_path, repo):
     assert after == before, "the run wrote a snapshot before noticing the reviewer was missing"
 
 
-def test_an_out_dir_under_the_worktree_leaves_nothing(tmp_path, repo):
-    """Fit out-dir inside the worktree path and `git worktree add` fails."""
+def test_an_out_dir_under_the_worktree_is_refused_before_anything_exists(tmp_path, repo):
+    """A report written inside the worktree would be deleted with it.
+
+    The run used to reach `git worktree add` (which failed because the
+    pre-made directory was in the way); on success the report would have been
+    written and then removed by cleanup. Refuse the path instead.
+    """
     path, base, _ = repo
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -314,24 +522,56 @@ def test_an_out_dir_under_the_worktree_leaves_nothing(tmp_path, repo):
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
     plan = subprocess.run(
-        ["bash", str(SCRIPT), "--base", base, "--worktree-root", str(wt_root),
-         "--dry-run", "slot", "task"],
-        cwd=path, env=env, capture_output=True, text=True, timeout=60,
+        [
+            "bash",
+            str(SCRIPT),
+            "--base",
+            base,
+            "--worktree-root",
+            str(wt_root),
+            "--dry-run",
+            "slot",
+            "task",
+        ],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert plan.returncode == 0, plan.stderr
-    wt = Path(next(line.split(":", 1)[1].strip() for line in plan.stdout.splitlines()
-                   if line.startswith("worktree")))
-
-    done = subprocess.run(
-        ["bash", str(SCRIPT), "--base", base, "--worktree-root", str(wt_root),
-         "--out-dir", str(wt / "reports"), "slot", "task"],
-        cwd=path, env=env, capture_output=True, text=True, timeout=120,
+    wt = Path(
+        next(
+            line.split(":", 1)[1].strip()
+            for line in plan.stdout.splitlines()
+            if line.startswith("worktree")
+        )
     )
 
-    assert done.returncode == 1, done.stdout
-    assert "git worktree add failed" in done.stderr
-    assert not wt.exists(), "the failed run left its worktree directory"
-    assert not wt_root.exists(), "the failed run left its worktree root"
+    done = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "--base",
+            base,
+            "--worktree-root",
+            str(wt_root),
+            "--out-dir",
+            str(wt / "reports"),
+            "slot",
+            "task",
+        ],
+        cwd=path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert done.returncode == 2, (done.stdout, done.stderr)
+    assert "outside the review worktree" in done.stderr
+    assert not wt.exists(), "the refused run created the worktree"
+    assert not wt_root.exists(), "the refused run created the worktree root"
 
 
 def test_a_flag_after_the_slug_is_still_parsed(tmp_path, repo):
@@ -360,7 +600,9 @@ def test_a_flag_after_the_slug_is_still_parsed(tmp_path, repo):
     assert done.returncode == 0, done.stderr
     assert "model" in done.stdout
     assert not marker.exists(), "the reviewer was called despite --dry-run"
-    assert not out.exists() and not (tmp_path / "worktrees").exists(), "a dry run created a directory"
+    assert not out.exists() and not (tmp_path / "worktrees").exists(), (
+        "a dry run created a directory"
+    )
 
 
 def test_a_missing_option_value_exits_two(tmp_path, repo):

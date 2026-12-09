@@ -30,6 +30,12 @@ The first run (2026-11-11 18:17) counted a sibling row that the same run
 closed as a survivor, so two hashes (three copies each, all held) were not
 denied; they were denied by hand straight after and the check is fixed here.
 
+The EMPTIED boundary is the incident, not the calendar: Grey emptied the
+whole QUARANTINE and the two REVIEW trees on that day. A missing QUARANTINED
+row from a later event also matches, and this script cannot tell them apart
+from paths alone. The default dry run is the boundary -- read its list before
+--execute.
+
 Both databases are backed up first to _db_backups with the usual
 *_pre_<name>_<date>.db names. The row set and the deny decisions are worked out again after the
 backups, inside the write transaction, from the live database. Dry run by
@@ -98,10 +104,6 @@ EMPTIED = tuple(
 )
 
 
-class AmbiguousHold(Exception):
-    """The current duplicate hold is the folder the 2026-11-11 incident emptied."""
-
-
 def _inside(path: Path, root: Path) -> bool:
     """True when *path* is *root* or sits below it."""
     return path == root or root in path.parents
@@ -119,17 +121,14 @@ def backup(src: Path, name: str) -> Path:
 def still_gone(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Held rows whose file is missing, read fresh from the live database.
 
-    The CURRENT duplicate hold is also under QUARANTINE, which EMPTIED covers
-    for the 2026-11-11 folders. Its rows are not part of that hand deletion:
-    a missing file there is a real loss or an unfinished move, not something
-    this script may close with the incident's note (CodeRabbit, #368).
+    There is no current duplicate hold any more (2026-12-08: losers go to the
+    system trash), so every held row whose file is missing under the three
+    folders Grey emptied on 2026-11-11 is a candidate. The default is a dry
+    run: read the list before --execute.
 
     Each row is placed by where it really lives (parent directories resolved,
-    final entry kept), so a row filed under another spelling of today's hold
-    is recognised as today's and left alone (CodeRabbit, #368).
-
-    When the two roots coincide there is no way to tell the rows apart, so
-    this refuses rather than silently closing either set.
+    final entry kept), so a row filed under another spelling of the same
+    folder is still recognised.
     """
     emptied = [_resolved_entry(e.rstrip(os.sep)) for e in EMPTIED]
     rows = conn.execute(
@@ -222,7 +221,7 @@ def main() -> int:
             )
             conn.execute("DELETE FROM archive_tier_hashes WHERE path = ?", (r["file_path"],))
             conn.execute("DELETE FROM archive WHERE id = ?", (r["id"],))
-    except (OSError, sqlite3.Error, AmbiguousHold):
+    except (OSError, sqlite3.Error):
         ledger.rollback()
         conn.rollback()
         raise

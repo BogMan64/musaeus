@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Ask a second agent (opencode) to review, without letting it touch this tree.
+# Ask a second agent (opencode) to review in its own worktree. It is not a
+# sandbox: a write to the repository is hashed and reported, not stopped. A
+# write to another directory is not seen.
 #
-#   C  It runs in its own worktree, so it cannot clobber a file you are editing.
+#   C  It runs in its own worktree, so it does not edit the tree you are
+#      editing. A worktree is not a filesystem sandbox: the run hashes the
+#      repository (tracked, untracked, and the ignored root files named in
+#      repo_state) before and after the reviewer and reports a change.
 #   A  It is called once, non-interactively: it advises, it does not act.
 #   B  Its report is written down, because an unlogged conversation dies with
 #      the session. It goes outside the repo by default: a review is advice
@@ -126,6 +131,37 @@ esac
 HEAD_SHA=$(git -C "$REPO" rev-parse --verify HEAD 2>/dev/null) \
     || die "this repository has no commit to review" 1
 
+# A worktree separates the working directory; it does not restrict what the
+# reviewer can reach by absolute path. Hash the repository's observable state
+# (HEAD, status, both diffs, untracked contents) so a write to the repository
+# is at least recorded in the findings and on stderr. It cannot catch an edit
+# that was reverted exactly, and it does not see a write elsewhere.
+repo_state() {
+    {
+        git -C "$REPO" rev-parse HEAD
+        git -C "$REPO" status --porcelain -uall
+        git -C "$REPO" diff | git hash-object --stdin
+        git -C "$REPO" diff --cached | git hash-object --stdin
+        ( cd "$REPO" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum )
+        # Ignored files are repository state too. AGENTS.md is ignored in this
+        # checkout and is the reviewer's own rules: an edit to it would else
+        # be invisible. Named files only -- never walk vault/ or a cache. The
+        # .git entries cover a hook or a config the reviewer could add.
+        (
+            cd "$REPO" || exit 1
+            for f in AGENTS.md settings.env .env; do
+                [ ! -f "$f" ] || sha256sum "$f"
+            done
+            if [ -d .git ]; then
+                [ ! -f .git/config ] || sha256sum .git/config
+                for f in .git/hooks/*; do
+                    [ ! -f "$f" ] || sha256sum "$f"
+                done
+            fi
+        )
+    } | git hash-object --stdin
+}
+
 DIRTY=$(git -C "$REPO" status --porcelain -uall | wc -l | tr -d ' ')
 STAMP=$(date +%Y-%m-%d-%H%M%S)
 [ -n "$OUT_DIR" ] || OUT_DIR="$WT_ROOT/findings"
@@ -156,10 +192,16 @@ fi
 PROMPT=$(cat <<EOF
 You are reviewing a change to MUSAEUS. You are NOT editing: do not modify,
 create or delete any file. Another agent reads your output and makes any
-change; anything you write to disk is thrown away with your worktree.
+change; anything you write inside this worktree is thrown away with it (unless
+--keep was given). A write outside the worktree is not stopped: the harness
+hashes the repository before and after you and reports a change there; a
+write to another directory is not seen.
 
 This tree is the working state under review: the base commit is ${BASE}. Diff
 against it to see the change rather than reading the whole repository.
+
+New files are untracked, and git diff does not show them: list them with
+git ls-files -o --exclude-standard and read each one.
 
 Read docs/REVIEW_BRIEF.md first and follow its reporting rules: two
 locations, a concrete failing input, and whether you verified a finding by
@@ -212,20 +254,46 @@ fi
 # otherwise the base itself (BASE == HEAD and nothing to re-parent).
 REVIEW_COMMIT="${SNAP:-$BASE}"
 
+# The worktree is deleted after the run. A findings directory inside it would
+# be deleted with the report that was just written, so refuse it now rather
+# than print a path that will not exist.
+OUT_REAL=$(realpath -m -- "$OUT_DIR") \
+    || die "cannot resolve the findings directory: $OUT_DIR" 1
+case "$OUT_REAL/" in
+    "$WT"/*) die "the findings directory must be outside the review worktree: $OUT_DIR" ;;
+esac
+
 [ ! -e "$WT" ] || die "a worktree already exists at $WT"
 # Both directories exist before the worktree does, so a bad --out-dir fails
-# while there is still nothing to clean up.
+# while there is still nothing to clean up. Remember which ones this run
+# created: an empty docs/reviews that was already there is not ours to remove.
+WT_ROOT_EXISTED=0
+if [ -d "$WT_ROOT" ]; then WT_ROOT_EXISTED=1; fi
 mkdir -p "$WT_ROOT" || die "cannot create the worktree root: $WT_ROOT" 1
-mkdir -p "$OUT_DIR" || { rmdir "$WT_ROOT" 2>/dev/null || true
-    die "cannot create the findings directory: $OUT_DIR" 1; }
+OUT_EXISTED=0
+if [ -d "$OUT_DIR" ]; then OUT_EXISTED=1; fi
+mkdir -p "$OUT_DIR" || {
+    if [ "$WT_ROOT_EXISTED" = 0 ]; then rmdir "$WT_ROOT" 2>/dev/null || true; fi
+    die "cannot create the findings directory: $OUT_DIR" 1
+}
 
 git -C "$REPO" worktree add --detach --quiet "$WT" "$REVIEW_COMMIT" \
-    || { rmdir "$OUT_DIR" "$WT" "$WT_ROOT" 2>/dev/null || true
-         die "git worktree add failed: $WT" 1; }
+    || {
+        if [ "$OUT_EXISTED" = 0 ]; then rmdir "$OUT_DIR" 2>/dev/null || true; fi
+        rmdir "$WT" 2>/dev/null || true
+        if [ "$WT_ROOT_EXISTED" = 0 ]; then rmdir "$WT_ROOT" 2>/dev/null || true; fi
+        die "git worktree add failed: $WT" 1
+    }
 
-LIST=$(mktemp) BODY=$(mktemp) LOG=$(mktemp)
+# The trap is armed before the temp files: a failed mktemp must not leave the
+# worktree behind either. Empty names are skipped, so cleanup works from here.
+LIST="" BODY="" LOG="" FINDINGS_TMP=""
+# shellcheck disable=SC2317  # reached through the EXIT trap below
 cleanup() {
-    rm -f "$LIST" "$BODY" "$LOG"
+    [ -z "$LIST" ] || rm -f "$LIST"
+    [ -z "$BODY" ] || rm -f "$BODY"
+    [ -z "$LOG" ] || rm -f "$LOG"
+    [ -z "$FINDINGS_TMP" ] || rm -f "$FINDINGS_TMP"
     if [ "$KEEP" = 1 ]; then
         printf 'worktree kept: %s\n' "$WT" >&2
     elif ! git -C "$REPO" worktree remove --force "$WT" 2>/dev/null; then
@@ -235,12 +303,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+LIST=$(mktemp) || die "cannot create a temporary file for the file list" 1
+BODY=$(mktemp) || die "cannot create a temporary file for the report" 1
+LOG=$(mktemp) || die "cannot create a temporary file for the reviewer log" 1
+
 git -C "$REPO" ls-files -z -o --exclude-standard >"$LIST"
 [ ! -s "$LIST" ] || tar -C "$REPO" --null -T "$LIST" -cf - | tar -C "$WT" -xf -
 
+REPO_STATE_BEFORE=$(repo_state)
 STATUS=0
-( cd "$WT" && timeout "${REVIEW_TIMEOUT:-600}" opencode run --model "$MODEL" "$PROMPT" ) \
+( cd "$WT" && timeout "${REVIEW_TIMEOUT:-600}" opencode run --model "$MODEL" "$PROMPT" </dev/null ) \
     >"$BODY" 2>"$LOG" || STATUS=$?
+
+REPO_CHANGED=0
+if [ "$(repo_state)" != "$REPO_STATE_BEFORE" ]; then
+    REPO_CHANGED=1
+    printf 'agent_review: WARNING: the reviewer changed the repository outside its worktree; inspect git status\n' >&2
+fi
 
 # A reviewer that says nothing is a result worth recording: the local 3B model
 # did exactly this on 2026-12-08, and an empty file would read as a clean one.
@@ -257,18 +336,24 @@ fi
 
 if [ "$KEEP" = 1 ]; then KEPT=kept; else KEPT=removed; fi
 
+# Write to a neighbour and rename: a crash mid-report must not leave a
+# truncated findings file that reads like a finished review.
+FINDINGS_TMP="$FINDINGS.tmp.$$"
 {
     printf '# Agent review: %s\n\n' "$SLUG"
     printf '| | |\n|---|---|\n'
     printf '| Asked | %s |\n' "$STAMP"
-    printf '| Model | `%s` |\n' "$MODEL"
-    printf '| Reviewed | %s (`%s`) |\n' "$REVIEWED" "$BASE_REF"
+    printf "| Model | \`%s\` |\n" "$MODEL"
+    printf "| Reviewed | %s (\`%s\`) |\n" "$REVIEWED" "$BASE_REF"
     printf '| Reviewer exit | %s |\n' "$STATUS"
-    printf '| Worktree | `%s` (%s) |\n' "$WT" "$KEPT"
+    printf "| Worktree | \`%s\` (%s) |\n" "$WT" "$KEPT"
+    [ "$REPO_CHANGED" = 0 ] || printf "| **Repository changed** | the reviewer wrote outside its worktree; inspect \`git status\` |\n"
     printf '\n## Task\n\n%s\n\n## Report\n\n' "$TASK"
     cat "$BODY"
     printf '\n'
-} >"$FINDINGS"
+} >"$FINDINGS_TMP" || die "cannot write the findings file: $FINDINGS" 1
+mv -f -- "$FINDINGS_TMP" "$FINDINGS" || die "cannot move the findings file into place: $FINDINGS" 1
+FINDINGS_TMP=""
 
 printf '%s\n' "$FINDINGS"
 exit 0
