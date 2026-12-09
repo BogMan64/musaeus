@@ -39,6 +39,8 @@ from glob import escape as glob_escape
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from .publish import publish_without_replace as _publish_without_replace
+
 #: The uid names the per-device trash. Windows has no topdir trash; the
 #: value only has to keep the module importable there.
 _UID = getattr(os, "getuid", lambda: 0)()
@@ -260,44 +262,6 @@ def _fsync_dir(path: Path) -> None:
         os.close(dir_fd)
 
 
-#: Errnos a filesystem without hard links gives. A rename would publish,
-#: but it can replace, so the move refuses instead (CodeRabbit, #369).
-_NO_LINK_ERRNOS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK)
-
-
-def _no_hard_links(destination: Path) -> OSError:
-    """The error for a filesystem that cannot publish without replacing."""
-    return OSError(
-        errno.EOPNOTSUPP,
-        f"cannot publish {destination.name} without replacing a file: "
-        "this filesystem has no hard links",
-    )
-
-
-def _publish_without_replace(part: Path, destination: Path) -> None:
-    """Give *part* the name *destination* without replacing a file there.
-
-    A rename replaces on POSIX: a file that took the planned name after
-    plan() would be lost with no record. link() refuses an existing name,
-    and the caller then drops the part's own name. Windows rename already
-    refuses an existing destination (CodeRabbit, #369).
-
-    A filesystem without hard links has no no-replace primitive here, so the
-    move refuses rather than rename over a file.
-    """
-    if os.name == "nt":
-        os.rename(part, destination)
-        return
-    try:
-        os.link(part, destination, follow_symlinks=False)
-    except NotImplementedError:
-        raise _no_hard_links(destination) from None
-    except OSError as exc:
-        if exc.errno in _NO_LINK_ERRNOS:
-            raise _no_hard_links(destination) from None
-        raise
-
-
 def _move(source: Path, destination: Path) -> None:
     """Rename when possible; copy via a .part name when crossing filesystems.
 
@@ -313,40 +277,26 @@ def _move(source: Path, destination: Path) -> None:
     the name after plan().
     """
     try:
-        if os.name == "nt":
-            # Windows rename refuses an existing destination: already
-            # no-replace.
-            os.rename(source, destination)
-        else:
-            # A rename would replace a file that took the name after plan().
-            # link() refuses an existing name; the unlink then drops the
-            # source. A crash between the two leaves both copies, never none
-            # (CodeRabbit, #369).
-            os.link(source, destination, follow_symlinks=False)
-            try:
-                os.unlink(source)
-            except OSError:
-                with suppress(OSError):
-                    destination.unlink()
-                raise
+        # The publish refuses an existing name: a rename would replace a file
+        # that took the name after plan(). On POSIX it links, and the unlink
+        # then drops the source; a crash between the two leaves both copies,
+        # never none (CodeRabbit, #369). A filesystem without hard links
+        # refuses there too, so it never falls back to a rename.
+        _publish_without_replace(source, destination)
+        try:
+            source.unlink(missing_ok=True)  # Windows published it by rename
+        except OSError:
+            with suppress(OSError):
+                destination.unlink()
+            raise
         # No fsync here, unlike the copy below: both files and their contents
         # are already on disk. A lost link or rename puts the file back where
         # it was, so the next scan sees it in the library again -- nothing is
         # lost.
         return
-    except FileExistsError:
-        raise
-    except NotImplementedError:
-        # A platform without link(follow_symlinks=False): no no-replace move.
-        raise _no_hard_links(destination) from None
     except OSError as exc:
-        if exc.errno == errno.EXDEV:
-            pass
-        elif exc.errno in _NO_LINK_ERRNOS:
-            # A filesystem without hard links. A rename would publish, but it
-            # can replace, so this one refuses (CodeRabbit, #369).
-            raise _no_hard_links(destination) from None
-        else:
+        # EXDEV: the trash is on another filesystem, so copy below.
+        if exc.errno != errno.EXDEV:
             raise
     part = destination.with_name(destination.name + ".part")
     # execute() has already removed a stale part it owns. A .part that is a

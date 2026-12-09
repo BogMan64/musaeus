@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .brackets import CLOSE, OPEN
+from .publish import publish_new
 
 #: Columns of the sheet. `decide` is for Grey's notes; nothing reads it back.
 SHEET_FIELDS = [
@@ -231,7 +232,11 @@ def _relative(path: str, roots: list[Path]) -> str:
 
 
 def write_sheet(pairs: list[Pair], out: Path, roots: list[Path]) -> None:
-    """Write the sheet beside *out*, then rename it into place."""
+    """Write the sheet beside *out*, then publish it under that name.
+
+    A file that took the name in the meantime is refused, never replaced:
+    it may hold Grey's notes.
+    """
     rows = []
     for n, p in enumerate(pairs, 1):
         row: dict[str, object] = {
@@ -256,7 +261,12 @@ def write_sheet(pairs: list[Pair], out: Path, roots: list[Path]) -> None:
             w.writerows(rows)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(part, out)
+        try:
+            publish_new(part, out)
+        except FileExistsError:
+            raise FileExistsError(
+                f"{out} appeared while the sheet was written; it was not replaced"
+            ) from None
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(part)

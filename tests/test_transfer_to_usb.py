@@ -395,6 +395,51 @@ class TestCopyWithVerification:
         assert result.failed == []
         assert (dst_root / "a" / "track.txt").read_bytes() == f.read_bytes()
 
+    def test_a_file_that_took_the_name_is_not_replaced(self, tmp_path: Path, monkeypatch):
+        src_root = tmp_path / "src"
+        dst_root = tmp_path / "dst"
+        src_root.mkdir()
+        f = src_root / "track.txt"
+        f.write_bytes(b"the song")
+        dst = dst_root / "track.txt"
+        dst_root.mkdir()
+
+        import scripts.usb_transfer.transfer_to_usb as mod
+
+        def _plant_the_intruder(part):
+            dst.write_bytes(b"not ours")
+            return mod.file_hash(f)
+
+        monkeypatch.setattr(mod, "_hash_from_device", _plant_the_intruder)
+        result = copy_with_verification([f], src_root, dst_root)
+
+        assert dst.read_bytes() == b"not ours"
+        assert result.ok == []
+        assert "appeared" in result.failed[0][1]
+        assert not list(dst_root.glob("*.part"))
+
+    def test_a_new_copy_still_lands_without_hard_links(self, tmp_path: Path, monkeypatch):
+        # A stick is FAT32/exFAT, which has no link(): the claim fallback
+        # must still put a new copy there.
+        src_root = tmp_path / "src"
+        dst_root = tmp_path / "dst"
+        src_root.mkdir()
+        f = src_root / "track.txt"
+        f.write_bytes(b"the song")
+
+        import errno as errno_mod
+
+        import scripts.usb_transfer.transfer_to_usb as mod
+
+        def _no_link(src, dst, **kwargs):
+            raise OSError(errno_mod.EOPNOTSUPP, "no hard links")
+
+        monkeypatch.setattr(mod.os, "link", _no_link)
+        result = copy_with_verification([f], src_root, dst_root)
+
+        assert result.ok == [str(f)]
+        assert (dst_root / "track.txt").read_bytes() == b"the song"
+
     def test_hash_mismatch_reported_as_failed_not_crash(self, tmp_path: Path, monkeypatch):
         src_root = tmp_path / "src"
         dst_root = tmp_path / "dst"

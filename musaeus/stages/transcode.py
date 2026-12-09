@@ -56,6 +56,7 @@ from ..config import LOSSLESS_CODECS as _LOSSLESS_CODECS
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
 from ..duration import REENCODE_TOLERANCE_SEC, decodes_cleanly, stream_seconds
+from ..publish import publish_new
 from .base import NO_VERIFICATION, BaseStage, StageError, VerifyResult
 from .canonicalize import _has_attached_picture, _probe_streams
 from .corrupt import audio_relevant_stderr
@@ -117,10 +118,13 @@ def _transcode_file(
     track: str,
     genre: str,
     recorded_seconds: float | None = None,
+    replace: bool = False,
 ) -> None:
     """
     Transcode src → dst using ffmpeg. *recorded_seconds*: the length the
     catalogue recorded at intake, which the export must match.
+    *replace*: the export already there is made again in place (--force);
+    otherwise a file that took the name is refused, never replaced.
     Raises ValueError on failure or timeout.
 
     Art handling mirrors canonicalize.py's _convert_to_alac()/
@@ -252,7 +256,16 @@ def _transcode_file(
     if problem:
         part.unlink(missing_ok=True)
         raise ValueError(f"{src.name} not exported: {problem[-300:]}")
-    os.replace(part, dst)
+    if replace:
+        os.replace(part, dst)
+        return
+    try:
+        publish_new(part, dst)
+    except FileExistsError:
+        part.unlink(missing_ok=True)
+        raise ValueError(
+            f"{src.name} not exported: a file appeared at {dst.name}; it was not replaced"
+        ) from None
 
 
 # ── Stage ─────────────────────────────────────────────────────────────────────
@@ -369,6 +382,7 @@ class TranscodeStage(BaseStage):
                         track,
                         genre,
                         recorded_seconds=row["duration"],
+                        replace=force,
                     )
                     ctx.conn.execute(
                         "UPDATE archive SET transcode_path=?, transcode_at=? WHERE file_path=?",
