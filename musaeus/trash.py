@@ -260,13 +260,39 @@ def _fsync_dir(path: Path) -> None:
         os.close(dir_fd)
 
 
+def _publish_without_replace(part: Path, destination: Path) -> None:
+    """Give *part* the name *destination* without replacing a file there.
+
+    A rename replaces on POSIX: a file that took the planned name after
+    plan() would be lost with no record. link() refuses an existing name,
+    and the caller then drops the part's own name. Windows rename already
+    refuses an existing destination (CodeRabbit, #369).
+
+    A filesystem without hard links has no no-replace primitive here, so the
+    rename stays for it, with the window the old code always had.
+    """
+    if os.name == "nt":
+        os.rename(part, destination)
+        return
+    try:
+        os.link(part, destination, follow_symlinks=False)
+    except NotImplementedError:
+        os.rename(part, destination)
+    except OSError as exc:
+        if exc.errno in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK):
+            os.rename(part, destination)
+            return
+        raise
+
+
 def _move(source: Path, destination: Path) -> None:
     """Rename when possible; copy via a .part name when crossing filesystems.
 
     ``shutil.move`` copies straight to the final name, so a kill mid-copy
     leaves a truncated file with a valid .trashinfo. The .part name means the
     trash never contains a file that looks complete but is not; the source
-    stays until the copy is durable.
+    stays until the copy is durable. Both publishes refuse an existing
+    destination, so a name taken since plan() is never replaced.
 
     Cleanup lives here because only this function knows whether the
     destination is its own: a failed rename never made one. A caller that
@@ -323,7 +349,9 @@ def _move(source: Path, destination: Path) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.replace(part, destination)
+        _publish_without_replace(part, destination)
+        with suppress(OSError):
+            part.unlink()
         landed = True
         # The rename is durable only once the directory that holds it is. The
         # source is unlinked in this block, so without this a power loss can
@@ -334,7 +362,7 @@ def _move(source: Path, destination: Path) -> None:
         with suppress(OSError):
             part.unlink()
         if landed:
-            # os.replace made this copy, and the source is still here, so the
+            # The publish made this copy, and the source is still here, so the
             # trash must not hold a second copy of a file that never left.
             with suppress(OSError):
                 destination.unlink()

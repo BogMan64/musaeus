@@ -495,12 +495,17 @@ def test_a_move_does_not_replace_a_file_that_took_the_name(
         plan.files_path.write_bytes(b"another writer")
 
     monkeypatch.setattr(trash, "_remove_stale_for_source", claim_the_name)
-    with pytest.raises(FileExistsError):
+
+    raised = None
+    try:
         plan.execute()
+    except FileExistsError as exc:
+        raised = exc
 
     assert plan.files_path.read_bytes() == b"another writer", "the other file was replaced"
     assert source.read_bytes() == b"audio", "the source was touched"
     assert not plan.info_path.exists(), "a record was left for a move that failed"
+    assert raised is not None, "the move did not refuse the taken name"
 
 
 def test_a_live_trash_file_named_like_the_part_is_not_clobbered(home: Path) -> None:
@@ -554,3 +559,41 @@ def test_a_stale_record_does_not_delete_a_live_part_file(home: Path) -> None:
     plan.execute()
     assert live.read_bytes() == b"a real trashed file", "the live trash file was deleted"
     assert live_info.exists(), "the live record was deleted"
+
+
+def test_a_copy_does_not_replace_a_file_that_took_the_name(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy's publish must be no-replace too (CodeRabbit, #369).
+
+    os.replace(part, destination) would silently take a file that claimed
+    the name after plan(); the source would still be here, so the caller
+    could not tell.
+    """
+    source = _source(home)
+    plan = trash.plan(source)
+    real_link = os.link
+
+    def cross_device(src, dst, **kwargs):
+        if Path(src) == source:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_link(src, dst, **kwargs)
+
+    def claim_the_name(src: Path, root: Path) -> None:
+        plan.files_path.parent.mkdir(parents=True, exist_ok=True)
+        plan.files_path.write_bytes(b"another writer")
+
+    monkeypatch.setattr(trash.os, "link", cross_device)
+    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash, "_remove_stale_for_source", claim_the_name)
+
+    raised = None
+    try:
+        plan.execute()
+    except FileExistsError as exc:
+        raised = exc
+
+    assert plan.files_path.read_bytes() == b"another writer", "the other file was replaced"
+    assert source.read_bytes() == b"audio", "the source was touched"
+    assert not plan.info_path.exists(), "a record was left for a move that failed"
+    assert raised is not None, "the copy did not refuse the taken name"
