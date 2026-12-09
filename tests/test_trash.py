@@ -597,3 +597,31 @@ def test_a_copy_does_not_replace_a_file_that_took_the_name(
     assert source.read_bytes() == b"audio", "the source was touched"
     assert not plan.info_path.exists(), "a record was left for a move that failed"
     assert raised is not None, "the copy did not refuse the taken name"
+
+
+def test_a_filesystem_without_hard_links_refuses_rather_than_replaces(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No hard links means no no-replace publish: the move must refuse.
+
+    A rename here would work, but it can replace a file that took the name
+    after plan(). Failing keeps the source and loses nothing
+    (CodeRabbit, #369).
+    """
+    source = _source(home)
+    plan = trash.plan(source)
+    real_link = os.link
+
+    def no_links(src, dst, **kwargs):
+        if Path(src) == source:
+            raise OSError(errno.EPERM, "operation not permitted")
+        return real_link(src, dst, **kwargs)
+
+    monkeypatch.setattr(trash.os, "link", no_links)
+
+    with pytest.raises(OSError, match="no hard links"):
+        plan.execute()
+
+    assert source.read_bytes() == b"audio", "the source was touched"
+    assert not plan.files_path.exists(), "a file was published anyway"
+    assert not plan.info_path.exists(), "a record was left for a move that failed"

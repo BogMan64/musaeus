@@ -245,7 +245,7 @@ def _unique_name(source: Path, root: Path, reserved: set[Path] | None = None) ->
 
 
 def _fsync_dir(path: Path) -> None:
-    """Make a completed rename in *path* durable.
+    """Make a completed rename or link in *path* durable.
 
     Windows cannot open a directory for this (os.open on one raises
     Permission denied), so the call is skipped there; the copy is still
@@ -260,6 +260,20 @@ def _fsync_dir(path: Path) -> None:
         os.close(dir_fd)
 
 
+#: Errnos a filesystem without hard links gives. A rename would publish,
+#: but it can replace, so the move refuses instead (CodeRabbit, #369).
+_NO_LINK_ERRNOS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK)
+
+
+def _no_hard_links(destination: Path) -> OSError:
+    """The error for a filesystem that cannot publish without replacing."""
+    return OSError(
+        errno.EOPNOTSUPP,
+        f"cannot publish {destination.name} without replacing a file: "
+        "this filesystem has no hard links",
+    )
+
+
 def _publish_without_replace(part: Path, destination: Path) -> None:
     """Give *part* the name *destination* without replacing a file there.
 
@@ -269,7 +283,7 @@ def _publish_without_replace(part: Path, destination: Path) -> None:
     refuses an existing destination (CodeRabbit, #369).
 
     A filesystem without hard links has no no-replace primitive here, so the
-    rename stays for it, with the window the old code always had.
+    move refuses rather than rename over a file.
     """
     if os.name == "nt":
         os.rename(part, destination)
@@ -277,11 +291,10 @@ def _publish_without_replace(part: Path, destination: Path) -> None:
     try:
         os.link(part, destination, follow_symlinks=False)
     except NotImplementedError:
-        os.rename(part, destination)
+        raise _no_hard_links(destination) from None
     except OSError as exc:
-        if exc.errno in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK):
-            os.rename(part, destination)
-            return
+        if exc.errno in _NO_LINK_ERRNOS:
+            raise _no_hard_links(destination) from None
         raise
 
 
@@ -324,17 +337,15 @@ def _move(source: Path, destination: Path) -> None:
     except FileExistsError:
         raise
     except NotImplementedError:
-        # A platform without link(follow_symlinks=False): rename is the only
-        # move, and its replace window cannot be closed here.
-        os.rename(source, destination)
-        return
+        # A platform without link(follow_symlinks=False): no no-replace move.
+        raise _no_hard_links(destination) from None
     except OSError as exc:
         if exc.errno == errno.EXDEV:
             pass
-        elif exc.errno in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK):
-            # A filesystem without hard links: rename is the only move.
-            os.rename(source, destination)
-            return
+        elif exc.errno in _NO_LINK_ERRNOS:
+            # A filesystem without hard links. A rename would publish, but it
+            # can replace, so this one refuses (CodeRabbit, #369).
+            raise _no_hard_links(destination) from None
         else:
             raise
     part = destination.with_name(destination.name + ".part")
@@ -350,10 +361,14 @@ def _move(source: Path, destination: Path) -> None:
         finally:
             os.close(fd)
         _publish_without_replace(part, destination)
-        with suppress(OSError):
+        # Windows publish renamed the part away; elsewhere the part is a
+        # second name for the published copy and goes now. If it cannot go,
+        # the move fails and the cleanup removes the copy, so no stray name
+        # and no record survive (CodeRabbit, #369).
+        if part.exists():
             part.unlink()
         landed = True
-        # The rename is durable only once the directory that holds it is. The
+        # The publish is durable only once the directory that holds it is. The
         # source is unlinked in this block, so without this a power loss can
         # leave neither a source nor a durable trash entry.
         _fsync_dir(destination.parent)
@@ -436,10 +451,12 @@ class TrashPlan:
                 self.info_path.unlink(missing_ok=True)
             raise
         # A killed copy's .part is not a trash file. A live one has its own
-        # record, and is left alone (CodeRabbit, #369).
-        if not _part_is_live(self.root / "info", self.name, self.original):
-            with suppress(OSError):
-                self.part_path.unlink()
+        # record: a hand-built plan must not truncate it either
+        # (CodeRabbit, #369).
+        if _part_is_live(self.root / "info", self.name, self.original):
+            raise FileExistsError(f"a trashed file owns {self.part_path}")
+        with suppress(OSError):
+            self.part_path.unlink()
         try:
             _move(self.original, self.files_path)
         except OSError:
