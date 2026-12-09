@@ -1,10 +1,10 @@
 """A publish refuses a file that took the name after the caller checked.
 
 The trash move (#369) learned this: a rename replaces on POSIX, so a name
-believed free is not a promise. Three more publishes believed it -- the
-possible-dupes sheet, a transcode export and an edition copy -- and renamed
-over whatever appeared there in the meantime. Each test here fails on
-f5499e7: the file that took the name was replaced.
+believed free is not a promise. Four more publishes believed it -- the
+possible-dupes sheet, a transcode export, an edition copy and a new review
+sheet -- and renamed over whatever appeared there in the meantime. Each
+test here fails on f5499e7: the file that took the name was replaced.
 """
 
 from __future__ import annotations
