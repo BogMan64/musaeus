@@ -482,9 +482,10 @@ class TestTributeQuarantineRun:
         real_unlink = Path.unlink
 
         def refuse_one(self):
-            if self == goes:
+            # The unlink is on the isolated hold now (CodeRabbit, #369).
+            if self.parent == goes.parent and self.name.endswith(".deleting"):
                 raise PermissionError("read-only")
-            real_unlink(self)
+            return real_unlink(self)
 
         monkeypatch.setattr(Path, "unlink", refuse_one)
 
@@ -684,6 +685,43 @@ class TestTributeQuarantineRun:
         ).fetchone()
         assert row["status"] == "HASHED"
         assert row["audio_hash"] is None, "a stale identity would be reused"
+
+    def test_a_file_replaced_after_the_stat_check_is_not_unlinked(self, ctx, monkeypatch):
+        """The stat check and the unlink are not one step.
+
+        A `cp` can replace the arrival after the check passed. The delete
+        isolates the entry with a rename and asks the hold for the verified
+        identity, so a replacement is put back, never unlinked
+        (CodeRabbit, #369).
+        """
+        import os
+
+        import musaeus.stages.tribute_quarantine as tq
+
+        path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+        real_rename = os.rename
+
+        def replace_before_the_isolate(src, dst):
+            if Path(src) == path:
+                # A new file at the same name, after the stat check passed.
+                Path(src).unlink()
+                Path(src).write_bytes(b"A DIFFERENT RECORDING")
+            return real_rename(src, dst)
+
+        monkeypatch.setattr(tq.os, "rename", replace_before_the_isolate)
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert path.exists(), "a file that took the name after the check was deleted"
+        assert path.read_bytes() == b"A DIFFERENT RECORDING"
+        assert result.files_skipped == 1
+        assert any("changed while its identity" in n for n in result.notes), result.notes
+        row = ctx.conn.execute(
+            "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()
+        assert row["status"] == "HASHED"
+        assert row["audio_hash"] is None, "a stale identity would be reused"
+        assert not list(path.parent.glob(".*.deleting")), "the isolated hold was left behind"
 
     def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):
         """A mislabelled arrival can share audio with a filed master.
@@ -1607,7 +1645,8 @@ def test_a_failed_unlink_clears_the_hash_for_the_retry(ctx, cfg, monkeypatch):
     real_unlink = Path.unlink
 
     def refuse(self, *args, **kwargs):
-        if self == path:
+        # The unlink is on the isolated hold now (CodeRabbit, #369).
+        if self.parent == path.parent and self.name.endswith(".deleting"):
             raise PermissionError("the file is locked")
         return real_unlink(self, *args, **kwargs)
 

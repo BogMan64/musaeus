@@ -512,11 +512,19 @@ def missing_from_rebuild(conn: sqlite3.Connection, table: str = "archive_rebuilt
     Review of slice E, finding 2: a partial rebuild (a folder or drive only
     partly there, files that failed to read) replaced the whole catalogue,
     and the rows it lacked were dropped without a word.
+
+    A DUPE_REVIEW row is not a lost master: since 2026-12-08 its file is in
+    the system trash, outside every root the scan walks, and the row is the
+    only record that the copy is held there. promote() carries those rows
+    over; refusing every promote because a duplicate is in the trash, or
+    dropping the row with --accept-missing, would forget it (CodeRabbit,
+    #369).
     """
     return [
         r[0]
         for r in conn.execute(
             f"SELECT file_path FROM archive WHERE status IN {_REBUILT_SQL} "
+            "AND status != 'DUPE_REVIEW' "
             f"AND file_path NOT IN (SELECT file_path FROM {table}) ORDER BY file_path"
         )
     ]
@@ -585,6 +593,18 @@ def promote(
             INSERT INTO {table} ({shared})
             SELECT {shared} FROM archive
              WHERE COALESCE(status, '') NOT IN {_REBUILT_SQL}
+               AND file_path NOT IN (SELECT file_path FROM {table})
+            """
+        ).rowcount
+        # A duplicate loser lives in the system trash now, outside every
+        # root the scan walks. The rebuild found no file to rebuild for it,
+        # and dropping the row would forget the copy the trash holds, so
+        # carry the row as it is (CodeRabbit, #369).
+        carried += conn.execute(
+            f"""
+            INSERT INTO {table} ({shared})
+            SELECT {shared} FROM archive
+             WHERE status = 'DUPE_REVIEW'
                AND file_path NOT IN (SELECT file_path FROM {table})
             """
         ).rowcount

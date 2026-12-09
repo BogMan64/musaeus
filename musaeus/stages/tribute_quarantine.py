@@ -43,6 +43,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import logging
+import os
 import re
 import sqlite3
 import unicodedata
@@ -419,6 +420,26 @@ def _is_in_archive(path: str | None, root: Path) -> bool:
         # RuntimeError is a symlink loop on Python 3.10-3.12 (3.13 raises
         # OSError): a path that cannot be resolved is outside the archive,
         # and one bad row must not abort the batch.
+        return False
+    return True
+
+
+def _restore_hold(hold: Path, source: Path) -> bool:
+    """Put an isolated file back at the path its row names.
+
+    A delete isolates the entry with a rename so the unlink cannot remove a
+    replacement. Any failure after that puts the file back (CodeRabbit,
+    #369). Returns False when the path is occupied: the isolated file stays
+    at the hold name -- hidden from the library, and not lost -- and the
+    caller records that.
+    """
+    if not hold.exists():
+        return True
+    if source.exists():
+        return False
+    try:
+        os.rename(hold, source)
+    except OSError:
         return False
     return True
 
@@ -1215,6 +1236,7 @@ class TributeQuarantineStage(BaseStage):
                 # (CodeRabbit, #368).
                 before = _stat_key(source)
                 unlinked = False
+                hold: Path | None = None
                 try:
                     # The path was checked in preflight, but a path is not an
                     # identity: a new recording can be filed there between
@@ -1273,6 +1295,34 @@ class TributeQuarantineStage(BaseStage):
                         result.notes.append(f"kept: {source.name} -- {why}")
                         self._defer(ctx, row, why, clear_hash=True)
                         continue
+                    # The stat check proves the path held the verified
+                    # recording a moment ago, but a path is not a handle: a
+                    # `cp` can replace the file between that check and the
+                    # unlink, and source.unlink() would then remove the
+                    # replacement (CodeRabbit, #369). Isolate the entry with
+                    # a rename -- atomic in the same directory -- and ask
+                    # the hold for the verified identity. Every failure
+                    # after this point puts it back.
+                    hold = source.with_name(f".{ctx.run_id}.{row['id']}.deleting")
+                    try:
+                        os.rename(source, hold)
+                    except OSError as exc:
+                        why = f"could not isolate the file before deleting it: {exc}"
+                        result.files_skipped += 1
+                        result.notes.append(f"kept: {source.name} -- {why}")
+                        self._defer(ctx, row, why, clear_hash=True)
+                        continue
+                    if _stat_key(hold) != before:
+                        _restore_hold(hold, source)
+                        why = (
+                            "the file changed while its identity was being "
+                            "checked, so the recording verified is not the "
+                            "one now at that path"
+                        )
+                        result.files_skipped += 1
+                        result.notes.append(f"kept: {source.name} -- {why}")
+                        self._defer(ctx, row, why, clear_hash=True)
+                        continue
                     # The tags that just authorized the delete are the ones
                     # the wanted line must name: a retag between planning and
                     # here would otherwise publish the old title
@@ -1313,6 +1363,7 @@ class TributeQuarantineStage(BaseStage):
                         # FILE_DELETED event and DELETED status describe a
                         # file that is still here, so roll them back before
                         # the deferral commits (CodeRabbit, #369).
+                        _restore_hold(hold, source)
                         ledger.rollback()
                         ctx.conn.rollback()
                         self._defer(ctx, row, "wanted line not published", clear_hash=True)
@@ -1337,9 +1388,11 @@ class TributeQuarantineStage(BaseStage):
                     # HoldExpiryStage moves: a crash before the commit leaves
                     # a row whose file is gone, which Ghost finds. The other
                     # order can lose a file with nothing recorded as gone.
-                    source.unlink()
+                    hold.unlink()
                     unlinked = True
                 except (OSError, sqlite3.Error) as exc:
+                    if hold is not None and not unlinked and not _restore_hold(hold, source):
+                        result.errors.append(f"{source}: the isolated file is at {hold}")
                     ledger.rollback()
                     ctx.conn.rollback()
                     # The file is still here and its denial may already be
@@ -1371,6 +1424,8 @@ class TributeQuarantineStage(BaseStage):
                     # (CodeRabbit, #368).
                     ledger.rollback()
                     if not unlinked:
+                        if hold is not None:
+                            _restore_hold(hold, source)
                         ctx.conn.rollback()
                     else:
                         ctx.conn.commit()
