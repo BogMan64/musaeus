@@ -27,6 +27,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .publish import publish_new
 from .safe_save import fsync_dir
 
 logger = logging.getLogger(__name__)
@@ -114,19 +115,32 @@ def write_review_tsv(path: Path, entries: list[ReviewEntry]) -> int:
     """Write review entries to a TSV file, keeping the marks of the sheet
     already there. Returns count written.
 
-    Written beside the sheet, read back, then renamed over it: the marks are
+    Written beside the sheet, read back, then published under its name: a
+    sheet that was not there and appeared meanwhile is refused. The marks are
     read from the old sheet first, so a crash or full disk mid-write used to
     lose the very marks _keep_marks keeps (Grey's code review, 2026-10-11,
     finding 11; CLAUDE.md: write aside, verify, then rename).
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    # A sheet that was already there is this sheet, read above for the
+    # marks Grey typed: replacing it is the regeneration. A sheet that was
+    # not there is new, and a file that took the name is refused.
+    existed = path.exists()
     _keep_marks(path, entries)
     part = path.with_name(path.name + ".part")
     try:
         _write_rows(part, entries)
         if len(read_review_tsv(part)) != len(entries):
             raise OSError(f"{part.name} did not read back whole; {path.name} left as it was")
-        os.replace(part, path)
+        if existed:
+            os.replace(part, path)
+        else:
+            try:
+                publish_new(part, path)
+            except FileExistsError:
+                raise FileExistsError(
+                    f"{path} appeared while the sheet was written; it was not replaced"
+                ) from None
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(part)
