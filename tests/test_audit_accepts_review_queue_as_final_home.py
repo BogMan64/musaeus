@@ -22,6 +22,7 @@ def test_audit_counts_the_review_queues_among_its_final_roots():
     )
     block = src.split("final_roots = [", 1)[1].split("]", 1)[0]
     assert "trash.files_dir()" in block, "trashed dupes would be reported misplaced"
+    assert "trash.files_dir_for(" in block, "the vault trash would be reported misplaced"
     # A legacy REVIEW/TRIBUTE_REMOVED tree may still hold finalized rows
     # while it empties; they are legitimately placed until then.
     assert "tribute_review_dir" in block
@@ -135,6 +136,64 @@ def test_a_finalized_row_in_the_legacy_hold_is_accepted(tmp_path: Path):
     index = open_hash_index(cfg.hash_index_path)
     try:
         record_finalized_hash(index, audio_hash_val, str(held))
+        index.commit()
+    finally:
+        index.close()
+
+    result = AuditStage().execute(ctx)
+
+    assert not any("no final root" in e for e in result.errors), result.errors
+    assert result.success is True, result.errors
+
+
+def test_a_finalized_row_in_the_vault_trash_is_accepted(tmp_path: Path, monkeypatch):
+    """A vault file's trash is on the vault disk, not under the home."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    from musaeus import trash
+
+    vault = tmp_path / "vault"
+    cfg = MusicConfig(
+        vault_root=vault,
+        inbox=vault / "INBOX",
+        staging=vault / "STAGING",
+        quarantine=vault / "QUARANTINE",
+        runs_root=vault / "RUNS",
+        meta_dir=vault / "MetaData",
+        alac_library=vault / "ALAC-Library",
+        db_path=vault / "musaeus.db",
+    )
+    cfg.ensure_dirs()
+    cfg.alac_archive.mkdir(parents=True, exist_ok=True)
+
+    real_device = trash._device_of
+    vault_at = vault.absolute()
+
+    def device(path: Path) -> int:
+        p = Path(path).absolute()
+        if p == vault_at or vault_at in p.parents:
+            return 424242
+        return real_device(path)
+
+    monkeypatch.setattr(trash, "_device_of", device)
+    monkeypatch.setattr(trash, "_topdir", lambda path: vault_at)
+
+    trashed = trash.files_dir_for(cfg.alac_archive) / "Song.m4a"
+    trashed.parent.mkdir(parents=True)
+    trashed.write_bytes(b"x")
+    audio_hash_val = "vault-trashed-hash"
+    ctx = RunContext.new(cfg, open_db(cfg.db_path), dry_run=False)
+    upsert_archive(
+        ctx.conn,
+        {"file_path": str(trashed), "status": "DUPE_REVIEW", "audio_hash": audio_hash_val},
+    )
+    ctx.conn.execute(
+        "UPDATE archive SET finalized_at = datetime('now') WHERE file_path = ?",
+        (str(trashed),),
+    )
+    ctx.conn.commit()
+    index = open_hash_index(cfg.hash_index_path)
+    try:
+        record_finalized_hash(index, audio_hash_val, str(trashed))
         index.commit()
     finally:
         index.close()

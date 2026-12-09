@@ -4,15 +4,22 @@ Grey, 2026-12-08: duplicate losers no longer wait in QUARANTINE/DUPES_MOVED.
 They go to the system trash, where a file manager offers Restore and the
 trash can be emptied by the person, not by a stage.
 
-The layout is the one the spec defines:
+The layout is the one the spec defines. A file on the home device goes to:
 
     ${XDG_DATA_HOME:-~/.local/share}/Trash/files/<name>
     ${XDG_DATA_HOME:-~/.local/share}/Trash/info/<name>.trashinfo
 
-The ``.trashinfo`` names the original path (URL-encoded) and the deletion
-time, which is what makes Restore work. A move is a rename where the vault
-and the trash share a filesystem and a copy-then-unlink otherwise; nothing
-here ever unlinks the only copy.
+A file on another device goes to a trash on that device, so its file manager
+lists it and can restore it (Grey, 2026-12-09: the FORGE2TB vault):
+
+    $topdir/.Trash/$uid/files/<name>       when $topdir/.Trash is sticky
+    $topdir/.Trash-$uid/files/<name>       otherwise
+
+``$topdir`` is the mount point that holds the file. The ``.trashinfo`` names
+the original path (URL-encoded) and the deletion time, which is what makes
+Restore work. A move is a rename where the vault and the trash share a
+filesystem and a copy-then-unlink otherwise; nothing here ever unlinks the
+only copy.
 
 One file per call, by name, because a caller needs the destination *before*
 the move: the duplicate resolver writes its restore script and manifest
@@ -24,11 +31,17 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import stat
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from glob import escape as glob_escape
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
+
+#: The uid names the per-device trash. Windows has no topdir trash; the
+#: value only has to keep the module importable there.
+_UID = getattr(os, "getuid", lambda: 0)()
 
 
 def data_home() -> Path:
@@ -37,11 +50,12 @@ def data_home() -> Path:
 
 
 def trash_root() -> Path:
+    """The home trash. Files on other devices use ``trash_root_for``."""
     return data_home() / "Trash"
 
 
 def files_dir() -> Path:
-    """Where trashed files live (not created until something is trashed)."""
+    """Where home-trash files live (not created until something is trashed)."""
     return trash_root() / "files"
 
 
@@ -49,9 +63,71 @@ def info_dir() -> Path:
     return trash_root() / "info"
 
 
+def _device_of(path: Path) -> int:
+    """The device that holds *path*, or its nearest existing parent."""
+    path = Path(path)
+    for candidate in (path, *path.parents):
+        try:
+            # lstat: a symlink is trashed on the device that holds the link,
+            # not on the device of its target.
+            return candidate.lstat().st_dev
+        except OSError:
+            continue
+    raise OSError(errno.ENOENT, "no existing parent", str(path))
+
+
+def _topdir(path: Path) -> Path:
+    """The mount point that holds *path*: the highest parent on its device."""
+    path = Path(path).absolute()
+    top = path if path.is_dir() else path.parent
+    device = _device_of(top)
+    while top.parent != top and _device_of(top.parent) == device:
+        top = top.parent
+    return top
+
+
+def trash_root_for(path: Path) -> Path:
+    """The trash that the spec gives a file at *path*.
+
+    The home trash is for the home device only. A file on another device
+    goes to ``$topdir/.Trash/$uid`` when the topdir has a sticky ``.Trash``
+    directory, and to ``$topdir/.Trash-$uid`` otherwise. A file manager
+    lists that trash with the files on that device, so Restore works.
+    """
+    path = Path(path)
+    if os.name == "nt":  # Windows has no topdir trash; keep the home trash.
+        return trash_root()
+    if _device_of(path) == _device_of(data_home()):
+        return trash_root()
+    top = _topdir(path)
+    shared = top / ".Trash"
+    try:
+        mode = shared.stat().st_mode
+    except OSError:
+        mode = 0
+    # The spec's order: the shared directory only when it is sticky, so no
+    # other user can rename another's trash; otherwise a private directory.
+    if stat.S_ISDIR(mode) and mode & stat.S_ISVTX:
+        return shared / str(_UID)
+    return top / f".Trash-{_UID}"
+
+
+def files_dir_for(path: Path) -> Path:
+    """Where a file at *path* would live in the trash."""
+    return trash_root_for(path) / "files"
+
+
 def info_path_for(trashed: Path) -> Path:
-    """The .trashinfo that describes a file already in the trash."""
-    return info_dir() / f"{Path(trashed).name}.trashinfo"
+    """The .trashinfo that describes a file already in the trash.
+
+    The info directory is next to ``files`` in every trash root, so the
+    path itself says which trash holds the record -- the home trash or the
+    per-device trash a vault file went to.
+    """
+    trashed = Path(trashed)
+    if trashed.parent.name == "files":
+        return trashed.parent.parent / "info" / f"{trashed.name}.trashinfo"
+    return trash_root_for(trashed) / "info" / f"{trashed.name}.trashinfo"
 
 
 def forget(trashed: Path) -> None:
@@ -65,30 +141,83 @@ def forget(trashed: Path) -> None:
 
 
 def is_trashed(path: Path) -> bool:
-    """True when *path* is already inside this user's trash."""
+    """True when *path* is inside the trash that its device uses."""
     try:
-        path.resolve().relative_to(files_dir().resolve())
-    except ValueError:
+        Path(path).resolve().relative_to(files_dir_for(path).resolve())
+    except (OSError, ValueError):
         return False
     return True
 
 
-def _unique_name(name: str, reserved: set[Path] | None = None) -> str:
-    """A name no file or .trashinfo in the trash already uses.
+def _info_names_source(info: Path, source: Path) -> bool:
+    """True when *info* is the record of *source* itself.
+
+    A record whose file is gone is stale: a killed move writes the record
+    before the copy. Only a record of this same source may be ignored, then
+    removed. Another file's record is what makes its Restore work.
+    """
+    try:
+        text = Path(info).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    wanted = str(Path(source).absolute())
+    for line in text.splitlines():
+        if line.startswith("Path="):
+            return unquote(line[len("Path=") :].strip()) == wanted
+    return False
+
+
+def _remove_stale_for_source(source: Path, root: Path) -> None:
+    """Drop records of *source* whose files never landed.
+
+    A killed move writes the .trashinfo first and the .part next. The next
+    run may choose a different name than the killed one -- a file at the
+    plain name may have gone since -- so the record is not necessarily the
+    name this plan chose. A record of this source uses its name, or that
+    name with ``.N``; find every one, and remove the record and its .part.
+    A record for another file, or one whose file is there, stays.
+    """
+    files, infos = root / "files", root / "info"
+    name = Path(source).name
+    candidates = [infos / f"{name}.trashinfo"]
+    stem, suffix = Path(name).stem, Path(name).suffix
+    if infos.is_dir():
+        candidates += list(infos.glob(f"{glob_escape(stem)}.*{glob_escape(suffix)}.trashinfo"))
+    for info in candidates:
+        if not info.exists():
+            continue
+        trashed_name = info.name[: -len(".trashinfo")]
+        file = files / trashed_name
+        if file.exists() or file.is_symlink():
+            continue
+        if _info_names_source(info, source):
+            with suppress(OSError):
+                info.unlink()
+            with suppress(OSError):
+                (files / f"{trashed_name}.part").unlink()
+
+
+def _unique_name(source: Path, root: Path, reserved: set[Path] | None = None) -> str:
+    """A name no file or live .trashinfo in *root* already uses.
 
     Same stem, ``.1``, ``.2`` … as the spec's collision rule; *reserved* lets
     a dry-run plan several files with one name without touching the disk.
+    A record for *source* with no file is stale: ignore it here, and
+    ``execute`` removes it.
     """
-    files, infos = files_dir(), info_dir()
+    files, infos = root / "files", root / "info"
     reserved = reserved or set()
 
     def taken(candidate: str) -> bool:
-        return (
-            (files / candidate).exists()
-            or (infos / f"{candidate}.trashinfo").exists()
-            or (files / candidate) in reserved
-        )
+        file = files / candidate
+        if file.exists() or file.is_symlink() or file in reserved:
+            return True
+        info = infos / f"{candidate}.trashinfo"
+        if info.exists():
+            return not _info_names_source(info, source)
+        return False
 
+    name = source.name
     if not taken(name):
         return name
     stem, suffix = Path(name).stem, Path(name).suffix
@@ -171,23 +300,41 @@ class TrashPlan:
 
     original: Path
     name: str
+    #: The trash that the spec gives this source's device. The default keeps
+    #: a hand-built plan (a test, a tool) on the home trash.
+    root: Path = field(default_factory=trash_root)
 
     @property
     def files_path(self) -> Path:
-        return files_dir() / self.name
+        return self.root / "files" / self.name
 
     @property
     def info_path(self) -> Path:
-        return info_path_for(self.files_path)
+        return self.root / "info" / f"{self.name}.trashinfo"
+
+    @property
+    def part_path(self) -> Path:
+        return self.files_path.with_name(self.files_path.name + ".part")
 
     def execute(self) -> Path:
         """Record the original, then move the file. Returns its trash path."""
         # The spec asks for 0700: another local user must not be able to list
         # what this user threw away. Do not chmod a directory that already
         # exists -- that is the person's, and its mode may be deliberate.
-        trash_root().mkdir(mode=0o700, parents=True, exist_ok=True)
-        files_dir().mkdir(mode=0o700, exist_ok=True)
-        info_dir().mkdir(mode=0o700, exist_ok=True)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (self.root / "files").mkdir(mode=0o700, exist_ok=True)
+        (self.root / "info").mkdir(mode=0o700, exist_ok=True)
+        # A name can be taken since plan(). The "x" open below catches another
+        # run's record, but a plain file (a file manager's, or a race) has no
+        # record; a rename over it would lose its only copy.
+        if self.files_path.exists() or self.files_path.is_symlink():
+            raise FileExistsError(f"already in the trash: {self.files_path}")
+        # A record this source's killed move left: its file never landed, so
+        # the name is free and this move may use it. Another file's record
+        # stays; the "x" open below then fails rather than overwrite it. The
+        # record may sit under a numbered name (a blocker at the plain name
+        # has gone since), so find every record of this source.
+        _remove_stale_for_source(self.original, self.root)
         # "x": another run may have taken this name since plan(). Failing is
         # right; overwriting a .trashinfo would point a restore at the wrong
         # original.
@@ -206,13 +353,17 @@ class TrashPlan:
             # moves next. Without this a power loss can leave a file in the
             # trash with no record of where it came from -- no Restore, no
             # original path. Windows cannot fsync a directory.
-            _fsync_dir(info_dir())
+            _fsync_dir(self.root / "info")
         except OSError:
             # Only a record this call made: the "x" open also fails when
             # another file took the name, and that file's record is not ours.
             if created:
                 self.info_path.unlink(missing_ok=True)
             raise
+        # A killed copy's .part is not a trash file. The record above is the
+        # name's only owner now, so no other move can be writing it.
+        with suppress(OSError):
+            self.part_path.unlink()
         try:
             _move(self.original, self.files_path)
         except OSError:
@@ -227,7 +378,9 @@ class TrashPlan:
 
 def plan(path: Path, reserved: set[Path] | None = None) -> TrashPlan:
     """Name the trash destination for *path* without touching the disk."""
-    return TrashPlan(original=Path(path), name=_unique_name(Path(path).name, reserved))
+    source = Path(path)
+    root = trash_root_for(source)
+    return TrashPlan(original=source, name=_unique_name(source, root, reserved), root=root)
 
 
 def move(path: Path) -> Path:

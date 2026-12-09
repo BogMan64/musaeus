@@ -215,6 +215,9 @@ class AuditStage(BaseStage):
             for r in (
                 ctx.config.alac_archive,
                 trash.files_dir(),
+                # A vault file goes to a trash on the vault's disk: the row
+                # points there, so that trash is a final home too.
+                trash.files_dir_for(ctx.config.alac_archive),
                 # Holds from before 2026-12-06 still on disk: their rows are
                 # legitimately placed until those trees are emptied.
                 ctx.config.legacy_dupes_review_dir,
@@ -234,7 +237,11 @@ class AuditStage(BaseStage):
 
             if final_roots:
                 resolved = db_path.resolve()
-                if not any(_is_within(resolved, root) for root in final_roots):
+                # Any device's trash, not only the archive's: a loser from a
+                # file on another disk went to a trash on that disk.
+                if not any(
+                    _is_within(resolved, root) for root in final_roots
+                ) and not trash.is_trashed(db_path):
                     problems.append(
                         f"DB says finalized but file is under no final root "
                         f"(not ALAC-Archival, not the trash): {row['file_path']}"

@@ -11,12 +11,14 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
 
-from musaeus import trash
+from musaeus import restore_script, trash
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +34,25 @@ def _source(home: Path, name: str = "low.m4a") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"audio")
     return path
+
+
+def _other_device(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A temp directory that pretends to be another device, and a file on it."""
+    vault = (home / "forge2tb").absolute()
+    source = vault / "Projects" / "low.m4a"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"audio")
+    real_device = trash._device_of
+
+    def device(path: Path) -> int:
+        p = Path(path).absolute()
+        if p == vault or vault in p.parents:
+            return 424242
+        return real_device(path)
+
+    monkeypatch.setattr(trash, "_device_of", device)
+    monkeypatch.setattr(trash, "_topdir", lambda path: vault)
+    return vault, source
 
 
 def test_plan_names_the_original_and_creates_nothing(home: Path) -> None:
@@ -322,3 +343,137 @@ def test_a_copied_trash_file_that_never_lands_leaves_no_partial(home: Path, monk
     assert not plan.files_path.exists()
     assert not plan.info_path.exists()
     assert not list(trash.files_dir().glob("*.part"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the topdir trash is Unix-only")
+def test_a_file_on_another_device_goes_to_a_trash_on_that_device(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, source = _other_device(home, monkeypatch)
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+
+    plan = trash.plan(source)
+
+    assert plan.root == vault / f".Trash-{uid}"
+    assert plan.files_path == plan.root / "files" / "low.m4a"
+    destination = plan.execute()
+    assert destination.read_bytes() == b"audio"
+    assert not source.exists()
+    assert trash.is_trashed(destination)
+    info = plan.info_path.read_text(encoding="utf-8")
+    assert f"Path={source}" in info
+    assert "DeletionDate=" in info
+
+    trash.forget(destination)
+    assert not plan.info_path.exists()
+    # A file on the home device still uses the home trash.
+    assert trash.plan(_source(home)).root == trash.trash_root()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the topdir trash is Unix-only")
+def test_a_sticky_shared_trash_is_used_for_a_file_on_another_device(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, source = _other_device(home, monkeypatch)
+    shared = vault / ".Trash"
+    shared.mkdir()
+    os.chmod(shared, 0o1777)
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+
+    assert trash.plan(source).root == shared / str(uid)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the topdir trash is Unix-only")
+def test_a_shared_trash_directory_without_the_sticky_bit_is_not_used(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, source = _other_device(home, monkeypatch)
+    shared = vault / ".Trash"
+    shared.mkdir()
+    os.chmod(shared, 0o777)
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+
+    assert trash.plan(source).root == vault / f".Trash-{uid}"
+
+
+def test_a_stale_record_for_the_same_file_frees_its_name(home: Path) -> None:
+    source = _source(home)
+    stale = trash.info_dir() / "low.m4a.trashinfo"
+    stale.parent.mkdir(parents=True)
+    stale.write_text(f"[Trash Info]\nPath={quote(str(source), safe='/')}\n", encoding="utf-8")
+
+    plan = trash.plan(source)
+
+    assert plan.name == "low.m4a"
+    destination = plan.execute()
+    assert destination.name == "low.m4a"
+    assert f"Path={source}" in plan.info_path.read_text(encoding="utf-8")
+
+
+def test_a_stale_record_for_another_file_keeps_its_name(home: Path) -> None:
+    source = _source(home)
+    other = _source(home / "other")
+    other_info = trash.info_dir() / "low.m4a.trashinfo"
+    other_info.parent.mkdir(parents=True)
+    other_info.write_text(f"[Trash Info]\nPath={quote(str(other), safe='/')}\n", encoding="utf-8")
+
+    plan = trash.plan(source)
+
+    assert plan.name == "low.1.m4a"
+    plan.execute()
+    assert other_info.exists(), "another file's record was removed"
+
+
+def test_a_stale_part_is_removed_before_the_move(home: Path) -> None:
+    source = _source(home)
+    part = trash.files_dir() / "low.m4a.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(b"half")
+
+    destination = trash.move(source)
+
+    assert destination.read_bytes() == b"audio"
+    assert not part.exists(), "the killed copy's .part stayed in the trash"
+
+
+def test_a_stale_numbered_record_is_removed_when_the_plain_name_is_free(
+    home: Path,
+) -> None:
+    """The killed name was low.1.m4a; the next run chooses low.m4a."""
+    source = _source(home)
+    blocker = trash.files_dir() / "low.m4a"
+    blocker.parent.mkdir(parents=True)
+    blocker.write_bytes(b"another copy")
+    stale = trash.info_dir() / "low.1.m4a.trashinfo"
+    stale.parent.mkdir(parents=True)
+    stale.write_text(f"[Trash Info]\nPath={quote(str(source), safe='/')}\n", encoding="utf-8")
+    part = trash.files_dir() / "low.1.m4a.part"
+    part.write_bytes(b"half")
+    blocker.unlink()
+
+    destination = trash.move(source)
+
+    assert destination.name == "low.m4a"
+    assert not stale.exists(), "the killed move's numbered record stayed"
+    assert not part.exists(), "the killed move's numbered .part stayed"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the topdir trash is Unix-only")
+def test_the_generated_python_restore_drops_the_per_device_record(
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, source = _other_device(home, monkeypatch)
+    destination = trash.move(source)
+    script = tmp_path / "restore.py"
+    script.write_text(
+        restore_script.PYTHON_RESTORE_HEADER
+        + restore_script.python_restore_call(str(source), str(destination)),
+        encoding="utf-8",
+    )
+
+    run = subprocess.run([sys.executable, str(script)], check=True, capture_output=True, text=True)
+
+    assert "restored:" in run.stdout
+    assert source.read_bytes() == b"audio"
+    assert not destination.exists()
+    assert not trash.info_path_for(destination).exists()

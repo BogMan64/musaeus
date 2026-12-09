@@ -17,6 +17,8 @@ anyway.
 
 Destination (Grey, 2026-12-08): the system trash, XDG
     ${XDG_DATA_HOME:-~/.local/share}/Trash/files/<name>
+for a file on the home device, or a trash on the file's own disk:
+    $topdir/.Trash-$uid/files/<name>
 with a .trashinfo naming the original, so a file manager offers Restore.
 The old QUARANTINE/DUPES_MOVED hold, and the REVIEW folder before it, are
 gone; a loser is never deleted by a stage. The event name
@@ -1143,8 +1145,10 @@ class _MoveLog:
         src, dst = shlex.quote(source), shlex.quote(destination)
         # The trash spec makes Restore remove its .trashinfo. A leftover keeps
         # naming a file that is back, and pushes the next same-named move to
-        # "<name>.1"; remove it only after mv really moved the file.
-        info = '"${XDG_DATA_HOME:-$HOME/.local/share}/Trash/info/$(basename ' + dst + ').trashinfo"'
+        # "<name>.1"; remove it only after mv really moved the file. The info
+        # directory is next to files in every trash root: the home trash, or
+        # the per-device trash a vault file went to.
+        info = '"$(dirname "$(dirname ' + dst + ')")/info/$(basename ' + dst + ').trashinfo"'
         self._append(
             self.restore_path,
             f"if [ -e {dst} ]; then mkdir -p {shlex.quote(os.path.dirname(source))}; "

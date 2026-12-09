@@ -115,3 +115,36 @@ def test_a_real_restore_still_reports_restored(tmp_path, monkeypatch, capsys):
     assert rc == 0, out.err
     assert "✓ restored" in out.out
     assert target.is_file() and not moved.exists()
+
+
+def test_a_per_device_restore_drops_the_vault_record(tmp_path, monkeypatch, capsys):
+    """The selective tool must find the info in a trash on another disk."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    from musaeus import trash
+
+    vault = (tmp_path / "vault").absolute()
+    real_device = trash._device_of
+
+    def device(path):
+        p = Path(path).absolute()
+        if p == vault or vault in p.parents:
+            return 424242
+        return real_device(path)
+
+    monkeypatch.setattr(trash, "_device_of", device)
+    monkeypatch.setattr(trash, "_topdir", lambda path: vault)
+
+    root = trash.files_dir_for(vault / "Projects" / "low.m4a").parent
+    moved = root / "files" / "Song.m4a"
+    moved.parent.mkdir(parents=True)
+    moved.write_bytes(b"the only copy")
+    info = root / "info" / "Song.m4a.trashinfo"
+    info.parent.mkdir()
+    info.write_text("[Trash Info]\n", encoding="utf-8")
+    target = tmp_path / "ARCHIVE" / "A" / "Song.m4a"
+
+    rc = _run(monkeypatch, _manifest(tmp_path, moved, target))
+
+    assert rc == 0, capsys.readouterr().err
+    assert target.is_file()
+    assert not info.exists(), "the vault record was left behind"

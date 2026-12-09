@@ -10,7 +10,6 @@ from __future__ import annotations
 PYTHON_RESTORE_HEADER = """#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import json
-import os
 from pathlib import Path
 import shutil
 
@@ -21,8 +20,13 @@ def display(path):
 
 def forget_trash_info(path):
     # Drop the .trashinfo a restore leaves behind, as the trash spec does.
-    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    info = Path(data_home) / "Trash" / "info" / (path.name + ".trashinfo")
+    # The info directory is next to files in every trash root, so the
+    # destination says which trash holds the record: the home trash, or the
+    # per-device trash a file from another disk went to.
+    path = Path(path)
+    if path.parent.name != "files":
+        return
+    info = path.parent.parent / "info" / (path.name + ".trashinfo")
     try:
         info.unlink()
     except FileNotFoundError:

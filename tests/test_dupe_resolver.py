@@ -447,6 +447,34 @@ class TestDupeResolverSameBatchGroup:
 
         assert low.exists()  # back where it started
 
+    def test_the_shell_restore_drops_a_per_device_trash_record(self, tmp_path):
+        """The generated shell must find the info for a vault file's trash."""
+        import shutil
+        import subprocess
+
+        from musaeus.stages.dupe_resolver import _MoveLog
+
+        source = tmp_path / "vault" / "Projects" / "low.m4a"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"audio")
+        trash_dir = tmp_path / "vault" / ".Trash-4242"
+        destination = trash_dir / "files" / "low.m4a"
+        destination.parent.mkdir(parents=True)
+        info = trash_dir / "info" / "low.m4a.trashinfo"
+        info.parent.mkdir()
+        info.write_text("[Trash Info]\n", encoding="utf-8")
+
+        log = _MoveLog(tmp_path / "run")
+        log.before_move(str(source), str(destination))
+        shutil.move(str(source), str(destination))
+        assert log.restore_path is not None
+
+        subprocess.run(["bash", str(log.restore_path)], check=True, capture_output=True)
+
+        assert source.read_bytes() == b"audio"
+        assert not destination.exists()
+        assert not info.exists(), "the shell restore left the per-device record"
+
 
 class TestDupeResolverCodecPriority:
     def test_lossless_kept_over_lossy_despite_lower_bitrate_number(self, ctx):
