@@ -174,7 +174,9 @@ wait_ssh() {
 
 copy_repo() {
   [[ -d "$REPO" ]] || die "repo not found: $REPO"
-  log "Copying the repo into the guest (without .git and caches)"
+  local head
+  head=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo "no git")
+  log "Copying this checkout into the guest: $REPO (git $head, working tree as it is now)"
   # The caches change while tar reads them (mypy, ruff, pytest), and a
   # changed file makes tar exit 1. With pipefail that ended the setup
   # before the install. The caches are not needed.
@@ -210,6 +212,25 @@ install_repo() {
   log "Guest MUSAEUS data home: $data_home"
 }
 
+bring_guest_up_to_date() {
+  start_vm
+  wait_ssh
+  copy_repo
+  install_repo
+}
+
+usage() {
+  cat <<EOF
+Build and boot a headless Debian 12 KVM guest for MUSAEUS trash tests.
+  $0              build, boot, and install this checkout
+  $0 --update     boot and install this checkout (run the first once)
+  $0 --start      boot only
+  $0 --stop       stop the guest
+  $0 --status     show whether it runs
+  $0 --reset      remove the guest disks and seed
+EOF
+}
+
 status() {
   if have_pid; then
     echo "running, pid $(cat "$PIDFILE")"
@@ -222,6 +243,14 @@ status() {
 case "${1:-}" in
   --stop) stop_vm; exit 0 ;;
   --start) start_vm; wait_ssh; exit 0 ;;
+  --update)
+    # Start the guest if needed, then put THIS checkout in it. A test that
+    # must run the code under review calls this, not --start: --start only
+    # boots, and the guest keeps whatever copy the last setup left there.
+    [[ -f "$KEY" ]] || die "the guest's SSH key is missing; run setup-vm.sh --reset"
+    make_key
+    bring_guest_up_to_date
+    exit 0 ;;
   --status) status; exit 0 ;;
   --reset)
     stop_vm
@@ -229,7 +258,7 @@ case "${1:-}" in
     echo "The guest disks and seed are gone. The base image is kept."
     exit 0 ;;
   --help|-h)
-    sed -n '2,5p' "$0"; exit 0 ;;
+    usage; exit 0 ;;
 esac
 
 install_deps
@@ -237,10 +266,7 @@ make_key
 fetch_base
 make_disks
 make_seed
-start_vm
-wait_ssh
-copy_repo
-install_repo
+bring_guest_up_to_date
 
 cat <<EOF
 

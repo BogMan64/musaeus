@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Cut the guest's power during a cross-disk trash copy, then look at the files.
-# Run setup-vm.sh first. The guest is killed, not shut down, so the move stops
-# at an arbitrary point. The guest's disks use cache=none.
+# Run setup-vm.sh once first. Every run copies this checkout into the guest
+# before the cut, so the proof tests the code under review. The guest is
+# killed, not shut down, so the move stops at an arbitrary point. The guest's
+# disks use cache=none.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,7 +25,8 @@ ssh_run() {
 
 [[ -x "$SETUP" ]] || { echo "run setup-vm.sh first" >&2; exit 1; }
 
-"$SETUP" --start
+echo "Copying the checkout under test into the guest"
+"$SETUP" --update
 
 # /dev/ttyS0 is owned by dialout; the test writes its marker there. The
 # guest's user needs the group, or the marker write fails silently under nohup.

@@ -34,7 +34,8 @@ Ready.
   SSH:     ssh -p 2222 -i .../id_ed25519 ...
 ```
 
-Useful: `--status`, `--stop`, `--start`, `--reset`.
+Useful: `--status`, `--stop`, `--start`, `--update` (copy this checkout
+into the guest), `--reset`.
 
 ## Step 2: cut the power
 
@@ -42,12 +43,16 @@ Useful: `--status`, `--stop`, `--start`, `--reset`.
 scripts/vm/crash-test.sh
 ```
 
-This starts the guest, makes a 512 MB source file on the vault disk, and
-forces the move to the home trash, so the copy crosses disks. It waits for
-the guest to print `COPYING` on the serial console, then kills QEMU with
-`SIGKILL`. It boots the same disks again and looks at the files.
+This copies the current checkout into the guest first, including any
+uncommitted changes, so the proof tests the code you have now and not the
+copy from an earlier setup. The setup prints the checkout path and its
+commit. Then it makes
+a 512 MB source file on the vault disk, and forces the move to the home
+trash, so the copy crosses disks. It waits for the guest to print `COPYING`
+on the serial console, then kills QEMU with `SIGKILL`. It boots the same
+disks again and looks at the files.
 
-Takes about 5 minutes.
+Takes about 6 minutes: the checkout install is about a minute.
 
 ## A pass
 
