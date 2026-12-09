@@ -39,6 +39,16 @@ from glob import escape as glob_escape
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from .publish import (
+    NO_LINK_ERRNOS as _NO_LINK_ERRNOS,
+)
+from .publish import (
+    no_hard_links as _no_hard_links,
+)
+from .publish import (
+    publish_without_replace as _publish_without_replace,
+)
+
 #: The uid names the per-device trash. Windows has no topdir trash; the
 #: value only has to keep the module importable there.
 _UID = getattr(os, "getuid", lambda: 0)()
@@ -258,44 +268,6 @@ def _fsync_dir(path: Path) -> None:
         os.fsync(dir_fd)
     finally:
         os.close(dir_fd)
-
-
-#: Errnos a filesystem without hard links gives. A rename would publish,
-#: but it can replace, so the move refuses instead (CodeRabbit, #369).
-_NO_LINK_ERRNOS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK)
-
-
-def _no_hard_links(destination: Path) -> OSError:
-    """The error for a filesystem that cannot publish without replacing."""
-    return OSError(
-        errno.EOPNOTSUPP,
-        f"cannot publish {destination.name} without replacing a file: "
-        "this filesystem has no hard links",
-    )
-
-
-def _publish_without_replace(part: Path, destination: Path) -> None:
-    """Give *part* the name *destination* without replacing a file there.
-
-    A rename replaces on POSIX: a file that took the planned name after
-    plan() would be lost with no record. link() refuses an existing name,
-    and the caller then drops the part's own name. Windows rename already
-    refuses an existing destination (CodeRabbit, #369).
-
-    A filesystem without hard links has no no-replace primitive here, so the
-    move refuses rather than rename over a file.
-    """
-    if os.name == "nt":
-        os.rename(part, destination)
-        return
-    try:
-        os.link(part, destination, follow_symlinks=False)
-    except NotImplementedError:
-        raise _no_hard_links(destination) from None
-    except OSError as exc:
-        if exc.errno in _NO_LINK_ERRNOS:
-            raise _no_hard_links(destination) from None
-        raise
 
 
 def _move(source: Path, destination: Path) -> None:

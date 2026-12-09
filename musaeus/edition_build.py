@@ -67,6 +67,7 @@ from .edition_ledger import (
     record,
 )
 from .file_lock import try_lock
+from .publish import publish_without_replace
 from .safe_save import change_beside
 
 EDITION = "lossless"
@@ -1160,6 +1161,30 @@ def _put_back_stepped_aside(
     return False
 
 
+def _publish_copy(
+    tmp: Path,
+    target: Path,
+    master_hash: str,
+    may_replace: Callable[[Path, str], bool],
+) -> None:
+    """Put a baked copy at *target*, replacing only a copy that is ours.
+
+    A rename replaces a file that took the name after plan(); the plan's own
+    check is a moment before it. link() refuses an existing name, so a file
+    that appeared there is replaced only when *may_replace* says it is this
+    master's own copy (or a damaged copy left untouched since plan). Anything
+    else is left alone and the copy is not published.
+    """
+    try:
+        publish_without_replace(tmp, target)
+    except FileExistsError:
+        if not may_replace(target, master_hash):
+            raise edition_bake.BakeError(f"something appeared at {target}") from None
+        os.replace(tmp, target)
+        return
+    tmp.unlink(missing_ok=True)
+
+
 def execute(
     plan: Plan,
     ledger: sqlite3.Connection,
@@ -1285,9 +1310,7 @@ def execute(
                 tmp: Path | None = None
                 try:
                     tmp, result = fut.result()
-                    if target.exists() and not may_replace(target, m.audio_hash):
-                        raise edition_bake.BakeError(f"something appeared at {target}")
-                    os.replace(tmp, target)
+                    _publish_copy(tmp, target, m.audio_hash, may_replace)
                     settings = None
                     # Made under the allow list, flagged or not: marked, so
                     # taking it off the list makes it again (Codex review of
