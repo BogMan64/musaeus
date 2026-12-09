@@ -516,18 +516,15 @@ def missing_from_rebuild(conn: sqlite3.Connection, table: str = "archive_rebuilt
     A DUPE_REVIEW row is not a lost master: since 2026-12-08 its file is in
     the system trash, outside every root the scan walks, and the row is the
     only record that the copy is held there. promote() carries those rows
-    over; refusing every promote because a duplicate is in the trash, or
-    dropping the row with --accept-missing, would forget it (CodeRabbit,
-    #369).
+    over, so a promote is not refused for a duplicate the trash holds
+    (CodeRabbit, #369). One whose trash was emptied has no file at all, and
+    the refusal still applies: the row is a record of a copy that is gone.
     """
-    return [
-        r[0]
-        for r in conn.execute(
-            f"SELECT file_path FROM archive WHERE status IN {_REBUILT_SQL} "
-            "AND status != 'DUPE_REVIEW' "
-            f"AND file_path NOT IN (SELECT file_path FROM {table}) ORDER BY file_path"
-        )
-    ]
+    rows = conn.execute(
+        f"SELECT file_path, status FROM archive WHERE status IN {_REBUILT_SQL} "
+        f"AND file_path NOT IN (SELECT file_path FROM {table}) ORDER BY file_path"
+    ).fetchall()
+    return [path for path, status in rows if status != "DUPE_REVIEW" or not Path(path).exists()]
 
 
 def _backup_name(conn: sqlite3.Connection) -> str:
@@ -555,9 +552,11 @@ def promote(
       - It refuses (PromoteRefused) when live rows would be dropped because
         the rebuild lacks their file, unless *accept_missing*.
       - The rows the scan cannot see (any status outside REBUILT_STATUSES)
-        come across as they were, and so do the decisions only the row
-        records (_DECISIONS: the person's keeps, genre rulings): without the
-        keeps the next Act 2 would move copies Grey chose to keep.
+        come across as they were, and so does a DUPE_REVIEW row whose copy
+        the trash still holds -- the scan cannot walk the trash -- and so do
+        the decisions only the row records (_DECISIONS: the person's keeps,
+        genre rulings): without the keeps the next Act 2 would move copies
+        Grey chose to keep.
       - It is one transaction, holding the write lock from the start: a stop
         part way leaves `archive` as it was. Each step used to commit on its
         own, so a stop between the two renames left no `archive` table, and
@@ -588,26 +587,36 @@ def promote(
                     """
                 )
         shared = ", ".join(c for c in old_cols if c in new_cols and c != "id")
+        # A duplicate loser lives in the system trash now, outside every
+        # root the scan walks. The rebuild found no file to rebuild for it,
+        # so its row comes across as it is -- but only while the copy is
+        # still there. An emptied trash leaves a row with no file; carrying
+        # it would keep a path that cannot be restored (CodeRabbit, #369).
+        held = [
+            path
+            for (path,) in conn.execute(
+                f"SELECT file_path FROM archive WHERE status = 'DUPE_REVIEW' "
+                f"AND file_path NOT IN (SELECT file_path FROM {table})"
+            )
+            if Path(path).exists()
+        ]
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS _trash_held (file_path TEXT PRIMARY KEY)")
+        conn.execute("DELETE FROM _trash_held")
+        conn.executemany(
+            "INSERT OR IGNORE INTO _trash_held (file_path) VALUES (?)",
+            [(path,) for path in held],
+        )
         carried = conn.execute(
             f"""
             INSERT INTO {table} ({shared})
             SELECT {shared} FROM archive
-             WHERE COALESCE(status, '') NOT IN {_REBUILT_SQL}
+             WHERE (COALESCE(status, '') NOT IN {_REBUILT_SQL}
+                    OR (status = 'DUPE_REVIEW'
+                        AND file_path IN (SELECT file_path FROM _trash_held)))
                AND file_path NOT IN (SELECT file_path FROM {table})
             """
         ).rowcount
-        # A duplicate loser lives in the system trash now, outside every
-        # root the scan walks. The rebuild found no file to rebuild for it,
-        # and dropping the row would forget the copy the trash holds, so
-        # carry the row as it is (CodeRabbit, #369).
-        carried += conn.execute(
-            f"""
-            INSERT INTO {table} ({shared})
-            SELECT {shared} FROM archive
-             WHERE status = 'DUPE_REVIEW'
-               AND file_path NOT IN (SELECT file_path FROM {table})
-            """
-        ).rowcount
+        conn.execute("DROP TABLE IF EXISTS _trash_held")
 
         # SQLite carries a table's INDEXES along with an ALTER TABLE RENAME, so
         # `idx_archive_hash/artist/status` follow the old table to the backup

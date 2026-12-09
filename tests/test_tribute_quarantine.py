@@ -696,8 +696,6 @@ class TestTributeQuarantineRun:
         """
         import os
 
-        import musaeus.stages.tribute_quarantine as tq
-
         path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
         real_rename = os.rename
 
@@ -708,7 +706,7 @@ class TestTributeQuarantineRun:
                 Path(src).write_bytes(b"A DIFFERENT RECORDING")
             return real_rename(src, dst)
 
-        monkeypatch.setattr(tq.os, "rename", replace_before_the_isolate)
+        monkeypatch.setattr(os, "rename", replace_before_the_isolate)
 
         result = TributeQuarantineStage().run(ctx)
 
@@ -722,6 +720,31 @@ class TestTributeQuarantineRun:
         assert row["status"] == "HASHED"
         assert row["audio_hash"] is None, "a stale identity would be reused"
         assert not list(path.parent.glob(".*.deleting")), "the isolated hold was left behind"
+
+    def test_a_hold_left_by_a_crash_is_put_back_and_deleted(self, ctx, monkeypatch):
+        """A hard kill between the isolate and the unlink leaves the hold.
+
+        The next run must put the file back and ask its questions again, not
+        report the path as missing and strand the copy in a hidden name
+        (CodeRabbit, #369).
+        """
+        from musaeus.stages import _guards
+
+        path = _make_row(
+            ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The", audio_hash="junk"
+        )
+        row_id = ctx.conn.execute(
+            "SELECT id FROM archive WHERE file_path = ?", (str(path),)
+        ).fetchone()["id"]
+        hold = path.with_name(f".crashed.{row_id}.deleting")
+        path.rename(hold)
+        monkeypatch.setattr(_guards, "audio_hash", lambda p, **kw: "junk")
+
+        result = TributeQuarantineStage().run(ctx)
+
+        assert not path.exists(), "the restored file was not deleted"
+        assert not hold.exists(), "the hold was left behind"
+        assert not result.errors, result.errors
 
     def test_audio_another_file_holds_is_not_denied(self, ctx, cfg, monkeypatch):
         """A mislabelled arrival can share audio with a filed master.

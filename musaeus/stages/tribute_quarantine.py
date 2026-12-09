@@ -424,6 +424,22 @@ def _is_in_archive(path: str | None, root: Path) -> bool:
     return True
 
 
+def _find_hold(source: Path, row_id: int) -> Path | None:
+    """The hold a crashed delete left next to *source*, if any.
+
+    The isolate rename happens before the unlink; a hard kill in between
+    leaves the verified file at .<run>.<id>.deleting and the row's path
+    empty. Putting it back lets the next run ask its questions again
+    (CodeRabbit, #369).
+    """
+    try:
+        for candidate in source.parent.glob(f".*.{row_id}.deleting"):
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
 def _restore_hold(hold: Path, source: Path) -> bool:
     """Put an isolated file back at the path its row names.
 
@@ -1140,9 +1156,14 @@ class TributeQuarantineStage(BaseStage):
                 result.files_processed += 1
                 source = Path(row["file_path"])
                 if not source.exists():
-                    result.files_errored += 1
-                    result.errors.append(f"{source}: file missing on disk")
-                    continue
+                    # A hold is a delete a hard kill stopped between the
+                    # isolate and the unlink; put it back and ask again
+                    # (CodeRabbit, #369).
+                    held = _find_hold(source, row["id"])
+                    if held is None or not _restore_hold(held, source):
+                        result.files_errored += 1
+                        result.errors.append(f"{source}: file missing on disk")
+                        continue
                 problem = self._deletion_problem(ctx, row)
                 if problem:
                     result.files_skipped += 1
@@ -1226,10 +1247,16 @@ class TributeQuarantineStage(BaseStage):
             for index, (row, reason) in enumerate(to_delete):
                 source = Path(row["file_path"])
                 if not source.exists():
-                    # Vanished between the checks and the unlink.
-                    result.files_errored += 1
-                    result.errors.append(f"{source}: file missing on disk")
-                    continue
+                    # A hold next to the path is a delete this stage began
+                    # and a hard kill stopped between the isolate and the
+                    # unlink. Put the file back and ask the questions again;
+                    # only a path with no hold is really missing
+                    # (CodeRabbit, #369).
+                    held = _find_hold(source, row["id"])
+                    if held is None or not _restore_hold(held, source):
+                        result.files_errored += 1
+                        result.errors.append(f"{source}: file missing on disk")
+                        continue
                 # The identity the checks below verify. A replacement at the
                 # path keeps one of these different; the unlink must remove
                 # the file that was checked, not whatever is there now
@@ -1313,7 +1340,8 @@ class TributeQuarantineStage(BaseStage):
                         self._defer(ctx, row, why, clear_hash=True)
                         continue
                     if _stat_key(hold) != before:
-                        _restore_hold(hold, source)
+                        if not _restore_hold(hold, source):
+                            result.errors.append(f"{source}: the isolated file is at {hold}")
                         why = (
                             "the file changed while its identity was being "
                             "checked, so the recording verified is not the "
@@ -1363,7 +1391,8 @@ class TributeQuarantineStage(BaseStage):
                         # FILE_DELETED event and DELETED status describe a
                         # file that is still here, so roll them back before
                         # the deferral commits (CodeRabbit, #369).
-                        _restore_hold(hold, source)
+                        if not _restore_hold(hold, source):
+                            result.errors.append(f"{source}: the isolated file is at {hold}")
                         ledger.rollback()
                         ctx.conn.rollback()
                         self._defer(ctx, row, "wanted line not published", clear_hash=True)
