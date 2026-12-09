@@ -1684,27 +1684,14 @@ class DupeResolverStage(BaseStage):
                 # OSError covers shutil.Error, which subclasses it. A
                 # sqlite3.Error here means something worse and is deliberately
                 # not swallowed per-item.
+                #
+                # Only the row is left to undo: plan.execute() drops the
+                # .trashinfo and takes back any copy it made, so the file is
+                # where it was. Cleaning up from here would be wrong as well
+                # as redundant -- `target` names a path another file may have
+                # taken since plan(), and unlinking that is not this stage's.
                 ctx.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
                 ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-                # A move to another filesystem COPIES first, then unlinks the
-                # source. If the unlink fails, the copy is already in the
-                # trash: left there, it is an orphan the trash does not account
-                # for while the source and its row are intact. Only when the
-                # source is still present -- that is what proves the move did
-                # not finish -- so the copy goes and its .trashinfo with it.
-                if source.exists() and target.exists():
-                    try:
-                        target.unlink()
-                        plan.info_path.unlink(missing_ok=True)
-                    except OSError as cleanup_exc:
-                        result.errors.append(
-                            f"{target}: could not remove the unfinished move's copy: {cleanup_exc}"
-                        )
-                        logger.warning(
-                            "[dupe-resolver] could not remove %s after a failed move: %s",
-                            target,
-                            cleanup_exc,
-                        )
                 result.files_errored += 1
                 result.errors.append(f"{source}: {exc}")
                 logger.warning("[dupe-resolver] move failed %s: %s", source, exc)

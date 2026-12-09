@@ -10,6 +10,7 @@ on its catalogue row, which the resolver never moves.
 
 from __future__ import annotations
 
+import errno
 import io
 import subprocess
 from pathlib import Path
@@ -460,22 +461,34 @@ def test_a_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
     """A move can copy first, then fail before the source is removed.
 
     If the copy is already in the trash, it is a file no row accounts for
-    while the source and its row are intact (CodeRabbit, #368). The caller
-    must remove it and its .trashinfo.
+    while the source and its row are intact (CodeRabbit, #368). The move
+    takes its own copy back; the caller must not, because the name may
+    belong to another file by the time it sees the error.
     """
+    from musaeus import trash
+
     studio, live = _pair(ctx)
-    before = set(_trash().rglob("*")) if _trash().exists() else set()
+    before = {p for p in _trash().rglob("*") if p.is_file()} if _trash().exists() else set()
+    real_rename, real_sync_dir = trash.os.rename, trash._fsync_dir
 
-    def copy_then_fail(src, dst):
-        Path(dst).write_bytes(Path(src).read_bytes())
-        raise OSError(5, "Input/output error")
+    def cross_device(src, dst):
+        if Path(src) == studio:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(src, dst)
 
-    monkeypatch.setattr("musaeus.trash._move", copy_then_fail)
+    def refuses_to_sync(path):
+        if Path(path) == trash.files_dir():
+            raise OSError(5, "Input/output error")
+        real_sync_dir(path)
+
+    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash, "_fsync_dir", refuses_to_sync)
 
     _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")
 
     assert studio.exists(), "the source must still be there after a failed move"
-    assert set(_trash().rglob("*")) == before, "an untracked copy was left in the trash"
+    after = {p for p in _trash().rglob("*") if p.is_file()}
+    assert after == before, "an untracked copy was left in the trash"
     row = ctx.conn.execute(
         "SELECT status, file_path FROM archive WHERE file_path = ?", (str(studio),)
     ).fetchone()

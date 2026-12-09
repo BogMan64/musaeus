@@ -131,18 +131,97 @@ def test_a_copy_that_cannot_finish_is_removed_from_the_trash(
     """A half-copied file must not sit in the trash as if it were complete."""
     source = _source(home)
     plan = trash.plan(source)
+    real_rename = os.rename
 
-    def copy_then_fail(src: str, dst: str) -> None:
-        Path(dst).write_bytes(b"partial")
-        raise OSError("source could not be removed")
+    def cross_device(src, dst):
+        if Path(src) == source:
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_rename(src, dst)
 
-    monkeypatch.setattr(trash, "_move", copy_then_fail)
-    with pytest.raises(OSError, match="source could not be removed"):
+    real_fsync_dir = trash._fsync_dir
+
+    def refuses_to_sync(path: Path) -> None:
+        if Path(path) == trash.files_dir():
+            raise OSError("the directory would not sync")
+        real_fsync_dir(path)
+
+    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash, "_fsync_dir", refuses_to_sync)
+    with pytest.raises(OSError, match="would not sync"):
         plan.execute()
 
     assert source.read_bytes() == b"audio", "the live original was touched"
-    assert not plan.files_path.exists(), "the partial copy was left in the trash"
+    assert not plan.files_path.exists(), "the copy was left in the trash"
     assert not plan.info_path.exists(), "a .trashinfo was left for a file still in place"
+
+
+def test_the_record_is_made_durable_before_the_file_moves(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trashed file with no record has no Restore and no original path."""
+    source = _source(home)
+    plan = trash.plan(source)
+    calls: list[tuple[str, Path]] = []
+    real_fsync_dir = trash._fsync_dir
+
+    def spy_sync(path: Path) -> None:
+        calls.append(("sync", Path(path)))
+        real_fsync_dir(path)
+
+    def spy_move(src: Path, dst: Path) -> None:
+        calls.append(("move", Path(dst)))
+
+    monkeypatch.setattr(trash, "_fsync_dir", spy_sync)
+    monkeypatch.setattr(trash, "_move", spy_move)
+    plan.execute()
+
+    moved_at = next(i for i, (kind, _) in enumerate(calls) if kind == "move")
+    synced = [
+        i for i, (kind, path) in enumerate(calls) if kind == "sync" and path == trash.info_dir()
+    ]
+    assert synced, "the record's directory was never fsynced"
+    assert synced[-1] < moved_at, "the file moved before its record was durable"
+
+
+def test_a_record_that_cannot_be_made_durable_is_removed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record whose directory entry may be lost must not be left behind."""
+    source = _source(home)
+    plan = trash.plan(source)
+
+    def refuses(path: Path) -> None:
+        raise OSError("the record's directory would not sync")
+
+    monkeypatch.setattr(trash, "_fsync_dir", refuses)
+    with pytest.raises(OSError, match="would not sync"):
+        plan.execute()
+
+    assert source.exists()
+    assert not plan.files_path.exists()
+    assert not plan.info_path.exists(), "a stale record would name a file still in place"
+
+
+def test_a_file_that_took_the_planned_name_is_never_deleted(home: Path) -> None:
+    """The name can be taken between plan() and execute().
+
+    The .trashinfo open refuses then, and the file under that name belongs to
+    another run or to a file manager. Deleting it would lose the only copy of
+    a file MUSAEUS never touched.
+    """
+    source = _source(home)
+    plan = trash.plan(source)
+    trash.files_dir().mkdir(parents=True)
+    trash.info_dir().mkdir(parents=True)
+    plan.files_path.write_bytes(b"someone else's copy")
+    plan.info_path.write_text("[Trash Info]\n", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        plan.execute()
+
+    assert plan.files_path.read_bytes() == b"someone else's copy", "another file was deleted"
+    assert plan.info_path.exists(), "another file's record was deleted"
+    assert source.exists()
 
 
 def test_the_trash_directories_are_private(home: Path) -> None:

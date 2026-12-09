@@ -17,20 +17,6 @@ import pytest
 from musaeus.config import MusicConfig
 
 
-@pytest.fixture
-def cfg(tmp_path) -> MusicConfig:
-    return MusicConfig(
-        vault_root=tmp_path,
-        inbox=tmp_path / "INBOX",
-        staging=tmp_path / "STAGING",
-        quarantine=tmp_path / "QUARANTINE",
-        runs_root=tmp_path / "RUNS",
-        meta_dir=tmp_path / "MetaData",
-        alac_library=tmp_path / "ALAC-Library",
-        db_path=tmp_path / "musaeus.db",
-    )
-
-
 def test_the_trash_lives_outside_the_vault_and_its_libraries(tmp_path, monkeypatch):
     """The new home for a losing copy is under the user's data dir, not the
     vault: wiping Libraries/ cannot reach it, and neither can a vault wipe."""

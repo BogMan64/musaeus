@@ -121,9 +121,17 @@ def _move(source: Path, destination: Path) -> None:
     leaves a truncated file with a valid .trashinfo. The .part name means the
     trash never contains a file that looks complete but is not; the source
     stays until the copy is durable.
+
+    Cleanup lives here because only this function knows whether the
+    destination is its own: a failed rename never made one. A caller that
+    unlinked "the destination" after an error would take a file that took
+    the name after plan().
     """
     try:
         os.rename(source, destination)
+        # No fsync here, unlike the copy below: both files and their contents
+        # are already on disk. A lost rename puts the file back where it was,
+        # so the next scan sees it in the library again -- nothing is lost.
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
@@ -131,6 +139,7 @@ def _move(source: Path, destination: Path) -> None:
     part = destination.with_name(destination.name + ".part")
     with suppress(OSError):
         part.unlink()
+    landed = False
     try:
         shutil.copy2(source, part)
         fd = os.open(part, os.O_RDONLY)
@@ -139,15 +148,21 @@ def _move(source: Path, destination: Path) -> None:
         finally:
             os.close(fd)
         os.replace(part, destination)
+        landed = True
         # The rename is durable only once the directory that holds it is. The
-        # source is unlinked below, so without this a power loss can leave
-        # neither a source nor a durable trash entry.
+        # source is unlinked in this block, so without this a power loss can
+        # leave neither a source nor a durable trash entry.
         _fsync_dir(destination.parent)
+        os.unlink(source)
     except OSError:
         with suppress(OSError):
             part.unlink()
+        if landed:
+            # os.replace made this copy, and the source is still here, so the
+            # trash must not hold a second copy of a file that never left.
+            with suppress(OSError):
+                destination.unlink()
         raise
-    os.unlink(source)
 
 
 @dataclass(frozen=True)
@@ -176,29 +191,36 @@ class TrashPlan:
         # "x": another run may have taken this name since plan(). Failing is
         # right; overwriting a .trashinfo would point a restore at the wrong
         # original.
-        with open(self.info_path, "x", encoding="utf-8") as fh:
-            fh.write(
-                "[Trash Info]\n"
-                f"Path={quote(str(self.original.absolute()), safe='/')}\n"
-                f"DeletionDate={datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n"
-            )
-            fh.flush()
-            os.fsync(fh.fileno())
+        created = False
+        try:
+            with open(self.info_path, "x", encoding="utf-8") as fh:
+                created = True
+                fh.write(
+                    "[Trash Info]\n"
+                    f"Path={quote(str(self.original.absolute()), safe='/')}\n"
+                    f"DeletionDate={datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n"
+                )
+                fh.flush()
+                os.fsync(fh.fileno())
+            # The content is on disk; its directory entry is not, and the file
+            # moves next. Without this a power loss can leave a file in the
+            # trash with no record of where it came from -- no Restore, no
+            # original path. Windows cannot fsync a directory.
+            _fsync_dir(info_dir())
+        except OSError:
+            # Only a record this call made: the "x" open also fails when
+            # another file took the name, and that file's record is not ours.
+            if created:
+                self.info_path.unlink(missing_ok=True)
+            raise
         try:
             _move(self.original, self.files_path)
         except OSError:
             # The info file names a file that is still where it was: remove
             # it rather than leave the trash describing a move that failed.
+            # _move has taken back any copy it made, so nothing of this file
+            # is left in the trash.
             self.info_path.unlink(missing_ok=True)
-            # A cross-device move copies first. If the source could not be
-            # removed afterwards, the copy is not a trashed file -- its
-            # original is still live. Remove it so the trash does not offer
-            # Restore on a duplicate of a file that never left.
-            if self.original.exists() and self.files_path.exists():
-                # The caller still has its source; report the move even if
-                # this cleanup fails.
-                with suppress(OSError):
-                    self.files_path.unlink()
             raise
         return self.files_path
 

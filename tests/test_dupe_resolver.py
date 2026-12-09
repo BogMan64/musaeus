@@ -330,6 +330,52 @@ class TestDupeResolverSameBatchGroup:
         assert still is not None and still["status"] == "CATALOGUED"
         assert pairs[2][1].exists(), "the file that could not move must stay put"
 
+    def test_a_failed_move_does_not_delete_a_file_that_took_the_name(
+        self, ctx, monkeypatch, tmp_path
+    ):
+        """plan() names a free path; another run can take it before execute().
+
+        The old cleanup unlinked `target` whenever the source had not moved.
+        With the name taken, that file belongs to another run or to a file
+        manager, and the trash holds its only copy -- so the cleanup deleted
+        a file this stage never moved. Only trash.py knows whether a copy is
+        its own, and it takes that copy back itself.
+        """
+        from musaeus import trash
+        from musaeus.stages import dupe_resolver as dr
+
+        # Its own trash: the suite shares one XDG home, and a leftover would
+        # make this test depend on what ran before it.
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+        keep = _make_archive_row(
+            ctx, "name_hi.flac", "Art", "Alb", "Ttl", bitrate=900_000, size_bytes=500
+        )
+        lose = _make_archive_row(
+            ctx, "name_lo.m4a", "Art", "Alb", "Ttl", bitrate=128_000, size_bytes=200
+        )
+        _stage_duplicate_pair(ctx, "dup_name", keep, lose)
+
+        taken = trash.files_dir() / "name_lo.m4a"
+        trash.files_dir().mkdir(parents=True)
+        trash.info_dir().mkdir(parents=True)
+        taken.write_bytes(b"another run's copy")
+        info = trash.info_dir() / "name_lo.m4a.trashinfo"
+        info.write_text("[Trash Info]\n", encoding="utf-8")
+
+        real_plan = trash.plan
+
+        def fixed_name(source, reserved=None):
+            plan = real_plan(source, reserved=reserved)
+            return trash.TrashPlan(original=plan.original, name="name_lo.m4a")
+
+        monkeypatch.setattr(dr.trash, "plan", fixed_name)
+        result = DupeResolverStage().execute(ctx)
+
+        assert result.files_errored == 1
+        assert taken.read_bytes() == b"another run's copy", "another file's trash copy was deleted"
+        assert info.exists(), "another file's .trashinfo was deleted"
+        assert lose.exists(), "the file that could not move must stay put"
+
     @pytest.mark.skipif(
         sys.platform == "win32",
         reason="Windows does not preserve the POSIX executable bit asserted here.",

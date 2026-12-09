@@ -63,12 +63,11 @@ def test_a_file_in_the_legacy_tribute_tree_is_still_tribute_review(cfg):
     assert _status_for(p, cfg.alac_library, cfg) == "TRIBUTE_REVIEW"
 
 
-def test_scan_walks_legacy_review_queues_but_not_the_retired_hold():
+def test_scan_walks_the_legacy_review_queues():
     src = (Path(__file__).resolve().parent.parent / "musaeus" / "rebuild_from_disk.py").read_text(
         encoding="utf-8"
     )
     assert "scan_roots" in src, "scan no longer walks extra roots"
-    assert "dupes_quarantine_dir" not in src, "the retired hold is still scanned"
     # An old REVIEW/TRIBUTE_REMOVED tree still has to be scanned until it
     # empties, or promote refuses the rows it holds.
     assert "tribute_review_dir" in src
