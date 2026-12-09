@@ -1708,7 +1708,7 @@ def test_a_fallback_identity_is_rehashed_when_the_survivor_check_cannot_run(ctx,
     assert row["audio_hash"] is None, "Sentinel must be asked for a PCM hash"
 
 
-def test_an_interrupt_after_the_unlink_keeps_the_deleted_row(ctx, cfg, monkeypatch):
+def test_an_interrupt_during_publication_keeps_the_file_for_retry(ctx, cfg, monkeypatch):
     """Ctrl-C after the wanted line is published but before the unlink
     completes: the DELETED tombstone must survive because the stage commits
     pending changes in its BaseException handler (cli.py does not call

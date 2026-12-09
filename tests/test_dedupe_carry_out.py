@@ -482,6 +482,7 @@ def test_a_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
         real_sync_dir(path)
 
     monkeypatch.setattr(trash.os, "link", cross_device)
+    monkeypatch.setattr(trash.os, "rename", cross_device)
     monkeypatch.setattr(trash, "_fsync_dir", refuses_to_sync)
 
     _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")

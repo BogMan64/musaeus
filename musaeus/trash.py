@@ -167,6 +167,19 @@ def _info_names_source(info: Path, source: Path) -> bool:
     return False
 
 
+def _part_is_live(infos: Path, name: str, source: Path) -> bool:
+    """True when <name>.part is itself a live trash file.
+
+    A .part is one move's partial copy, and the copy's cleanup removes it.
+    A real trashed file named <name>.part has its own record,
+    <name>.part.trashinfo, and must never be chosen or unlinked
+    (CodeRabbit, #369). A record that names *source* is that source's own
+    killed copy, which is safe to remove.
+    """
+    info = infos / f"{name}.part.trashinfo"
+    return info.exists() and not _info_names_source(info, source)
+
+
 def _remove_stale_for_source(source: Path, root: Path) -> None:
     """Drop records of *source* whose files never landed.
 
@@ -193,8 +206,9 @@ def _remove_stale_for_source(source: Path, root: Path) -> None:
         if _info_names_source(info, source):
             with suppress(OSError):
                 info.unlink()
-            with suppress(OSError):
-                (files / f"{trashed_name}.part").unlink()
+            if not _part_is_live(infos, trashed_name, source):
+                with suppress(OSError):
+                    (files / f"{trashed_name}.part").unlink()
 
 
 def _unique_name(source: Path, root: Path, reserved: set[Path] | None = None) -> str:
@@ -213,15 +227,12 @@ def _unique_name(source: Path, root: Path, reserved: set[Path] | None = None) ->
         if file.exists() or file.is_symlink() or file in reserved:
             return True
         info = infos / f"{candidate}.trashinfo"
-        if info.exists():
-            return not _info_names_source(info, source)
-        # A live trash file named <candidate>.part would be deleted by the
-        # copy's cleanup: its own record is <candidate>.part.trashinfo
-        # (CodeRabbit, #369).
-        part_info = infos / f"{candidate}.part.trashinfo"
-        if part_info.exists():
-            return not _info_names_source(part_info, source)
-        return False
+        if info.exists() and not _info_names_source(info, source):
+            return True
+        # Checked even when the record above is this source's own stale one:
+        # the plain name can be free while <candidate>.part is a real trash
+        # file (CodeRabbit, #369).
+        return _part_is_live(infos, candidate, source)
 
     name = source.name
     if not taken(name):
@@ -301,8 +312,9 @@ def _move(source: Path, destination: Path) -> None:
         else:
             raise
     part = destination.with_name(destination.name + ".part")
-    with suppress(OSError):
-        part.unlink()
+    # execute() has already removed a stale part it owns. A .part that is a
+    # live trash file was never chosen (see _part_is_live), so the name is
+    # free here.
     landed = False
     try:
         shutil.copy2(source, part)
@@ -395,10 +407,11 @@ class TrashPlan:
             if created:
                 self.info_path.unlink(missing_ok=True)
             raise
-        # A killed copy's .part is not a trash file. The record above is the
-        # name's only owner now, so no other move can be writing it.
-        with suppress(OSError):
-            self.part_path.unlink()
+        # A killed copy's .part is not a trash file. A live one has its own
+        # record, and is left alone (CodeRabbit, #369).
+        if not _part_is_live(self.root / "info", self.name, self.original):
+            with suppress(OSError):
+                self.part_path.unlink()
         try:
             _move(self.original, self.files_path)
         except OSError:

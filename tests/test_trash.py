@@ -167,6 +167,7 @@ def test_a_copy_that_cannot_finish_is_removed_from_the_trash(
         real_fsync_dir(path)
 
     monkeypatch.setattr(trash.os, "link", cross_device)
+    monkeypatch.setattr(trash.os, "rename", cross_device)
     monkeypatch.setattr(trash, "_fsync_dir", refuses_to_sync)
     with pytest.raises(OSError, match="would not sync"):
         plan.execute()
@@ -265,6 +266,7 @@ def test_a_cross_device_move_copies_through_a_part_name(home: Path, monkeypatch)
         return real_link(src, dst, **kwargs)
 
     monkeypatch.setattr(trash.os, "link", cross_device)
+    monkeypatch.setattr(trash.os, "rename", cross_device)
     destination = trash.move(source)
 
     assert destination.read_bytes() == b"audio"
@@ -295,6 +297,7 @@ def test_a_cross_device_copy_makes_the_entry_durable_before_dropping_the_source(
         real_unlink(target)
 
     monkeypatch.setattr(trash.os, "link", cross_device)
+    monkeypatch.setattr(trash.os, "rename", cross_device)
     monkeypatch.setattr(trash.os, "fsync", spy_fsync)
     monkeypatch.setattr(trash.os, "unlink", spy_unlink)
     trash.move(source)
@@ -335,6 +338,7 @@ def test_a_copied_trash_file_that_never_lands_leaves_no_partial(home: Path, monk
         raise OSError("copy failed")
 
     monkeypatch.setattr(trash.os, "link", cross_device)
+    monkeypatch.setattr(trash.os, "rename", cross_device)
     monkeypatch.setattr(trash.shutil, "copy2", partial_copy)
     with pytest.raises(OSError, match="copy failed"):
         plan.execute()
@@ -517,3 +521,36 @@ def test_a_live_trash_file_named_like_the_part_is_not_clobbered(home: Path) -> N
     assert plan.files_path.name == "low.1.m4a", "the live .part name was chosen"
     plan.execute()
     assert part.read_bytes() == b"a real trashed file", "the live trash file was deleted"
+
+
+def test_a_stale_record_does_not_delete_a_live_part_file(home: Path) -> None:
+    """A killed move's stale record must not take a real `<name>.part` with it.
+
+    The plain name is free for this source, but `low.m4a.part` is another
+    file's live trash entry and its own record says so (CodeRabbit, #369).
+    """
+    root = trash.trash_root()
+    files, infos = root / "files", root / "info"
+    files.mkdir(parents=True)
+    infos.mkdir(parents=True)
+    source = _source(home)
+    live = files / "low.m4a.part"
+    live.write_bytes(b"a real trashed file")
+    live_info = infos / "low.m4a.part.trashinfo"
+    live_info.write_text(
+        "[Trash Info]\nPath=/elsewhere/low.m4a.part\nDeletionDate=2026-01-01T00:00:00\n",
+        encoding="utf-8",
+    )
+    # A killed move of `source` left a record under the plain name.
+    (infos / "low.m4a.trashinfo").write_text(
+        f"[Trash Info]\nPath={quote(str(source.absolute()), safe='/')}\n"
+        "DeletionDate=2026-01-01T00:00:00\n",
+        encoding="utf-8",
+    )
+
+    plan = trash.plan(source)
+
+    assert plan.files_path.name == "low.1.m4a", "the live .part name was chosen"
+    plan.execute()
+    assert live.read_bytes() == b"a real trashed file", "the live trash file was deleted"
+    assert live_info.exists(), "the live record was deleted"

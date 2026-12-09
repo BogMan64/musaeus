@@ -77,8 +77,9 @@ ENV MUSAEUS_VAULT_ROOT=/vault \
 # the real configuration still comes from the environment above, because
 # config.py reads os.environ directly.
 RUN mkdir -p /home/musaeus/.config/musaeus \
+ && mkdir -p /home/musaeus/.local/share/Trash/files /home/musaeus/.local/share/Trash/info \
  && printf 'MUSAEUS_VAULT_ROOT=/vault\n' > /home/musaeus/.config/musaeus/settings.env \
- && chown -R "$UID:$GID" /home/musaeus/.config
+ && chown -R "$UID:$GID" /home/musaeus/.config /home/musaeus/.local
 
 USER musaeus
 WORKDIR /vault

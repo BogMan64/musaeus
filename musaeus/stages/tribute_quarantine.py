@@ -1361,8 +1361,8 @@ class TributeQuarantineStage(BaseStage):
                     # Ctrl-C (or SystemExit) after the row update but before
                     # the unlink: the pending commit in finish(interrupted)
                     # would leave a DELETED tombstone for a file still on
-                    # disk. The denial is already durable on its own, so only
-                    # the row update is rolled back.
+                    # disk. A denial committed before the unlink stays
+                    # durable; one not yet made is rolled back with the row.
                     #
                     # After the unlink the tombstone must be committed here:
                     # cli.py catches the interrupt and returns without calling
@@ -1390,7 +1390,7 @@ class TributeQuarantineStage(BaseStage):
                     with contextlib.suppress(sqlite3.Error):
                         ctx.conn.rollback()
                     result.files_changed += 1
-                    self._reconcile_after_unlink(ctx, row, reason, log_path, exc)
+                    self._reconcile_after_unlink(ctx, row, current_reason, log_path, exc)
                     for later_row, _later_reason in to_delete[index + 1 :]:
                         with contextlib.suppress(sqlite3.Error):
                             self._defer(
