@@ -26,7 +26,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from .config import AUDIO_EXTENSIONS, MusicConfig, _expand
+from .config import AUDIO_EXTENSIONS, MusicConfig, _expand, reset_config
 
 #: The remembered choice. Plain text in settings.env, next to the other
 #: MUSAEUS_* settings setup writes.
@@ -72,6 +72,9 @@ def remember(updates: dict[str, str]) -> None:
     settings.update(updates)
     _save_settings(settings)
     os.environ.update(updates)
+    # The pipeline reads get_config(), which was loaded before these choices
+    # were made: without this it scans the old inbox (CodeRabbit, #369).
+    reset_config()
 
 
 # ── prompts ───────────────────────────────────────────────────────────────────

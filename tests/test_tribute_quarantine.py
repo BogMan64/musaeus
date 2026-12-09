@@ -64,7 +64,7 @@ def _junk_rule_still_matches(monkeypatch):
     itself is tested by the corrected-title case (round 13), which restores
     the real function and gives the file tags Grey might have set."""
     monkeypatch.setattr(
-        _tribute, "_classification_problem", lambda *args, **kwargs: "", raising=False
+        _tribute, "_classification_problem", lambda *args, **kwargs: ("", "", None), raising=False
     )
 
 
@@ -1716,9 +1716,9 @@ def test_an_interrupt_after_the_unlink_keeps_the_deleted_row(ctx, cfg, monkeypat
 
     With publish-before-unlink (thread 8), the interrupt happens during
     _publish_wanted, so the file still exists and the row is rolled back to
-    CATALOGUED -- it will be retried on the next run. The denial is durable
-    because ledger.commit() happened before the interrupt
-    (CodeRabbit, #368)."""
+    CATALOGUED -- it will be retried on the next run. No denial is committed:
+    the file is kept, so DenyList must not quarantine it before the retry
+    (CodeRabbit, #369)."""
     import sqlite3
 
     from musaeus.stages import _guards
@@ -1761,7 +1761,7 @@ def test_an_interrupt_after_the_unlink_keeps_the_deleted_row(ctx, cfg, monkeypat
         hit = led.execute("SELECT 1 FROM denied_hashes WHERE audio_hash = 'junk'").fetchone()
     finally:
         led.close()
-    assert hit is not None, "the denial was committed before the interrupt"
+    assert hit is None, "a file kept for retry must not carry a denial"
 
 
 def test_a_header_only_delete_list_does_not_verify(ctx, cfg, monkeypatch):
@@ -1970,3 +1970,18 @@ def test_an_interrupt_before_the_unlink_leaves_the_row_undeleted(ctx, cfg, monke
     finally:
         led.close()
     assert hit is not None, "the denial was committed before the unlink"
+
+
+def test_an_unreadable_keep_list_stops_the_delete(ctx, cfg):
+    """A corrupt keep list must not be read as "nothing is kept" (CodeRabbit, #369)."""
+    (cfg.meta_dir / "tribute_keep.tsv").write_bytes(b"\xff\xfe\x00bad")
+    path = _make_row(ctx, "Karaoke Channel/Unsorted/song.m4a", "Karaoke Channel, The")
+
+    with pytest.raises(OSError, match="tribute_keep.tsv"):
+        TributeQuarantineStage().run(ctx)
+
+    assert path.exists(), "a file was deleted on an unreadable keep list"
+    row = ctx.conn.execute(
+        "SELECT status FROM archive WHERE file_path = ?", (str(path),)
+    ).fetchone()
+    assert row["status"] == "HASHED", "the arrival must be retried, not filed"

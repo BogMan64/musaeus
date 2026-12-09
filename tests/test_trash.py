@@ -152,12 +152,12 @@ def test_a_copy_that_cannot_finish_is_removed_from_the_trash(
     """A half-copied file must not sit in the trash as if it were complete."""
     source = _source(home)
     plan = trash.plan(source)
-    real_rename = os.rename
+    real_link = os.link
 
-    def cross_device(src, dst):
+    def cross_device(src, dst, **kwargs):
         if Path(src) == source:
             raise OSError(errno.EXDEV, "cross-device link")
-        return real_rename(src, dst)
+        return real_link(src, dst, **kwargs)
 
     real_fsync_dir = trash._fsync_dir
 
@@ -166,7 +166,7 @@ def test_a_copy_that_cannot_finish_is_removed_from_the_trash(
             raise OSError("the directory would not sync")
         real_fsync_dir(path)
 
-    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash.os, "link", cross_device)
     monkeypatch.setattr(trash, "_fsync_dir", refuses_to_sync)
     with pytest.raises(OSError, match="would not sync"):
         plan.execute()
@@ -257,14 +257,14 @@ def test_the_trash_directories_are_private(home: Path) -> None:
 def test_a_cross_device_move_copies_through_a_part_name(home: Path, monkeypatch) -> None:
     """A cross-device copy must not appear under its final name mid-copy."""
     source = _source(home)
-    real_rename = os.rename
+    real_link = os.link
 
-    def cross_device(src, dst):
+    def cross_device(src, dst, **kwargs):
         if Path(src) == source:
             raise OSError(errno.EXDEV, "cross-device link")
-        return real_rename(src, dst)
+        return real_link(src, dst, **kwargs)
 
-    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash.os, "link", cross_device)
     destination = trash.move(source)
 
     assert destination.read_bytes() == b"audio"
@@ -278,13 +278,13 @@ def test_a_cross_device_copy_makes_the_entry_durable_before_dropping_the_source(
 ) -> None:
     """A power loss must not leave neither a source nor a durable trash entry."""
     source = _source(home)
-    real_rename, real_fsync, real_unlink = os.rename, os.fsync, os.unlink
+    real_link, real_fsync, real_unlink = os.link, os.fsync, os.unlink
     events: list[tuple[str, bool]] = []
 
-    def cross_device(src, dst):
+    def cross_device(src, dst, **kwargs):
         if Path(src) == source:
             raise OSError(errno.EXDEV, "cross-device link")
-        return real_rename(src, dst)
+        return real_link(src, dst, **kwargs)
 
     def spy_fsync(fd: int) -> None:
         events.append(("fsync", stat.S_ISDIR(os.fstat(fd).st_mode)))
@@ -294,7 +294,7 @@ def test_a_cross_device_copy_makes_the_entry_durable_before_dropping_the_source(
         events.append(("unlink", str(target) == str(source)))
         real_unlink(target)
 
-    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash.os, "link", cross_device)
     monkeypatch.setattr(trash.os, "fsync", spy_fsync)
     monkeypatch.setattr(trash.os, "unlink", spy_unlink)
     trash.move(source)
@@ -327,14 +327,14 @@ def test_a_copied_trash_file_that_never_lands_leaves_no_partial(home: Path, monk
     source = _source(home)
     plan = trash.plan(source)
 
-    def cross_device(src, dst):
+    def cross_device(src, dst, **kwargs):
         raise OSError(errno.EXDEV, "cross-device link")
 
     def partial_copy(src, dst):
         Path(dst).write_bytes(b"partial")
         raise OSError("copy failed")
 
-    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash.os, "link", cross_device)
     monkeypatch.setattr(trash.shutil, "copy2", partial_copy)
     with pytest.raises(OSError, match="copy failed"):
         plan.execute()
@@ -477,3 +477,43 @@ def test_the_generated_python_restore_drops_the_per_device_record(
     assert source.read_bytes() == b"audio"
     assert not destination.exists()
     assert not trash.info_path_for(destination).exists()
+
+
+def test_a_move_does_not_replace_a_file_that_took_the_name(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that claims the name after plan() must survive (CodeRabbit, #369)."""
+    source = _source(home)
+    plan = trash.plan(source)
+
+    def claim_the_name(src: Path, root: Path) -> None:
+        plan.files_path.parent.mkdir(parents=True, exist_ok=True)
+        plan.files_path.write_bytes(b"another writer")
+
+    monkeypatch.setattr(trash, "_remove_stale_for_source", claim_the_name)
+    with pytest.raises(FileExistsError):
+        plan.execute()
+
+    assert plan.files_path.read_bytes() == b"another writer", "the other file was replaced"
+    assert source.read_bytes() == b"audio", "the source was touched"
+    assert not plan.info_path.exists(), "a record was left for a move that failed"
+
+
+def test_a_live_trash_file_named_like_the_part_is_not_clobbered(home: Path) -> None:
+    """`low.m4a.part` can be a real trashed file; its record says so (CodeRabbit, #369)."""
+    root = trash.trash_root()
+    files, infos = root / "files", root / "info"
+    files.mkdir(parents=True)
+    infos.mkdir(parents=True)
+    part = files / "low.m4a.part"
+    part.write_bytes(b"a real trashed file")
+    (infos / "low.m4a.part.trashinfo").write_text(
+        "[Trash Info]\nPath=/elsewhere/low.m4a.part\nDeletionDate=2026-01-01T00:00:00\n",
+        encoding="utf-8",
+    )
+
+    plan = trash.plan(_source(home))
+
+    assert plan.files_path.name == "low.1.m4a", "the live .part name was chosen"
+    plan.execute()
+    assert part.read_bytes() == b"a real trashed file", "the live trash file was deleted"

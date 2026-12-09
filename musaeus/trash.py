@@ -215,6 +215,12 @@ def _unique_name(source: Path, root: Path, reserved: set[Path] | None = None) ->
         info = infos / f"{candidate}.trashinfo"
         if info.exists():
             return not _info_names_source(info, source)
+        # A live trash file named <candidate>.part would be deleted by the
+        # copy's cleanup: its own record is <candidate>.part.trashinfo
+        # (CodeRabbit, #369).
+        part_info = infos / f"{candidate}.part.trashinfo"
+        if part_info.exists():
+            return not _info_names_source(part_info, source)
         return False
 
     name = source.name
@@ -257,13 +263,42 @@ def _move(source: Path, destination: Path) -> None:
     the name after plan().
     """
     try:
-        os.rename(source, destination)
+        if os.name == "nt":
+            # Windows rename refuses an existing destination: already
+            # no-replace.
+            os.rename(source, destination)
+        else:
+            # A rename would replace a file that took the name after plan().
+            # link() refuses an existing name; the unlink then drops the
+            # source. A crash between the two leaves both copies, never none
+            # (CodeRabbit, #369).
+            os.link(source, destination, follow_symlinks=False)
+            try:
+                os.unlink(source)
+            except OSError:
+                with suppress(OSError):
+                    destination.unlink()
+                raise
         # No fsync here, unlike the copy below: both files and their contents
-        # are already on disk. A lost rename puts the file back where it was,
-        # so the next scan sees it in the library again -- nothing is lost.
+        # are already on disk. A lost link or rename puts the file back where
+        # it was, so the next scan sees it in the library again -- nothing is
+        # lost.
+        return
+    except FileExistsError:
+        raise
+    except NotImplementedError:
+        # A platform without link(follow_symlinks=False): rename is the only
+        # move, and its replace window cannot be closed here.
+        os.rename(source, destination)
         return
     except OSError as exc:
-        if exc.errno != errno.EXDEV:
+        if exc.errno == errno.EXDEV:
+            pass
+        elif exc.errno in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK):
+            # A filesystem without hard links: rename is the only move.
+            os.rename(source, destination)
+            return
+        else:
             raise
     part = destination.with_name(destination.name + ".part")
     with suppress(OSError):

@@ -44,7 +44,7 @@ def _tribute_tags_still_match(monkeypatch):
     from musaeus.stages import tribute_quarantine
 
     monkeypatch.setattr(
-        tribute_quarantine, "_classification_problem", lambda *a, **k: "", raising=False
+        tribute_quarantine, "_classification_problem", lambda *a, **k: ("", "", None), raising=False
     )
 
 

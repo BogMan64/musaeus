@@ -1053,6 +1053,7 @@ def test_a_file_in_the_shared_trash_is_not_a_stranded_recording(vault, tmp_path,
     assert "another-app.m4a" not in finding.detail, "the trash file was counted"
 
 
+@pytest.mark.needs_symlinks
 def test_an_untracked_symlink_in_the_hold_is_still_stranded(vault, tmp_path, monkeypatch):
     """A held symlink to a tracked master is its own entry with no row.
 

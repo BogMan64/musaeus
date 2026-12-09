@@ -387,6 +387,17 @@ def get_config() -> MusicConfig:
     return _cached_config
 
 
+def reset_config() -> None:
+    """Drop the cached MusicConfig so the next get_config() reads the settings.
+
+    `musaeus start` saves a new inbox and scope with remember(); without this
+    the pipeline would keep scanning the inbox the preflight loaded
+    (CodeRabbit, #369).
+    """
+    global _cached_config
+    _cached_config = None
+
+
 # Audio extensions recognised by Musaeus
 AUDIO_EXTENSIONS: frozenset[str] = frozenset(
     {".mp3", ".flac", ".m4a", ".alac", ".aac", ".wav", ".aiff", ".aif", ".ogg"}

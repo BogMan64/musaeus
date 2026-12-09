@@ -181,10 +181,16 @@ def _keep_aside(path: Path, aside: Path) -> Path | None:
     try:
         os.link(path, aside)
         return aside
+    except FileExistsError:
+        # Another writer claimed the name after the check above. The file
+        # there is not this repair's to remove (CodeRabbit, #369).
+        return None
     except OSError:
         pass
     try:
         copy_to_new(path, aside)
+    except FileExistsError:
+        return None
     except OSError:
         try:
             aside.unlink(missing_ok=True)  # a copy that stopped part way

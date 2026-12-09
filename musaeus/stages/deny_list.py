@@ -214,7 +214,15 @@ class DenyListStage(BaseStage):
         try:
             for row in rows:
                 result.files_processed += 1
-                entry = lookup_denied_hash(conn, row["audio_hash"])
+                try:
+                    entry = lookup_denied_hash(conn, row["audio_hash"])
+                except (OSError, sqlite3.Error):
+                    # The lookup did not run, which is not "not on the list":
+                    # Scholar would catalogue an arrival the list may hold,
+                    # and a later run only looks at HASHED rows
+                    # (CodeRabbit, #369).
+                    self.check_failed = True
+                    raise
                 if entry is None:
                     continue
 

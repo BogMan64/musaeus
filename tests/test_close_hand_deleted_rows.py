@@ -69,6 +69,7 @@ def _rows_for(script, *paths: str):
     return conn
 
 
+@pytest.mark.needs_symlinks
 def test_emptied_roots_are_resolved_at_definition(tmp_path, monkeypatch):
     """The EMPTIED prefixes must resolve symlinks, so a vault root that is
     itself a symlink still matches resolved entry paths (CodeRabbit, #368)."""
@@ -103,6 +104,7 @@ def test_emptied_roots_are_resolved_at_definition(tmp_path, monkeypatch):
         assert prefix.startswith(str(real) + os.sep), prefix
 
 
+@pytest.mark.needs_symlinks
 def test_corrupted_exemption_uses_resolved_path(tmp_path, monkeypatch):
     """A row whose file path spells through a symlink that hides "corrupted"
     must still be exempted when the resolved path is under quarantine/corrupted

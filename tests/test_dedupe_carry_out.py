@@ -469,19 +469,19 @@ def test_a_move_that_fails_after_copying_leaves_no_stray_copy(ctx, monkeypatch):
 
     studio, live = _pair(ctx)
     before = {p for p in _trash().rglob("*") if p.is_file()} if _trash().exists() else set()
-    real_rename, real_sync_dir = trash.os.rename, trash._fsync_dir
+    real_link, real_sync_dir = trash.os.link, trash._fsync_dir
 
-    def cross_device(src, dst):
+    def cross_device(src, dst, **kwargs):
         if Path(src) == studio:
             raise OSError(errno.EXDEV, "cross-device link")
-        return real_rename(src, dst)
+        return real_link(src, dst, **kwargs)
 
     def refuses_to_sync(path):
         if Path(path) == trash.files_dir():
             raise OSError(5, "Input/output error")
         real_sync_dir(path)
 
-    monkeypatch.setattr(trash.os, "rename", cross_device)
+    monkeypatch.setattr(trash.os, "link", cross_device)
     monkeypatch.setattr(trash, "_fsync_dir", refuses_to_sync)
 
     _console(ctx, monkeypatch, "2k\n1a\ny\nq\n")

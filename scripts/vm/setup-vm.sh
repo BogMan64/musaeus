@@ -192,7 +192,7 @@ copy_repo() {
     -czf - "$(basename "$REPO")" \
     | ssh -p "$SSH_PORT" -i "$KEY" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o LogLevel=ERROR grey@127.0.0.1 'tar -xzf - -C /home/grey/MUSAEUS.new' \
+        -o LogLevel=ERROR grey@127.0.0.1 'tar -xzf - -C ~/MUSAEUS.new' \
     || die "the repo copy failed; the guest's old tree is unchanged"
   # Keep the old tree until the complete new one is in place.
   ssh_run 'rm -rf ~/MUSAEUS.old && if [ -e ~/MUSAEUS ]; then mv ~/MUSAEUS ~/MUSAEUS.old; fi && mv ~/MUSAEUS.new/MUSAEUS ~/MUSAEUS && rm -rf ~/MUSAEUS.new ~/MUSAEUS.old' \

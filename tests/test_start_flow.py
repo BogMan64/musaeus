@@ -231,3 +231,35 @@ def test_the_pipeline_preflight_does_not_ask_the_start_questions_again(monkeypat
     monkeypatch.setenv("MUSAEUS_START", "1")
     stage._report(ctx, dry_run=False)
     assert asked == [], "the pipeline asked the questions start already asked"
+
+
+def test_remember_refreshes_the_cached_config(settings_file, monkeypatch):
+    """The pipeline reads get_config(); it must see the saved inbox (CodeRabbit, #369)."""
+    from musaeus import config
+
+    monkeypatch.setattr(config, "_cached_config", None)
+    monkeypatch.setenv("MUSAEUS_VAULT_ROOT", "/old")
+    assert str(config.get_config().vault_root) == "/old"
+
+    start.remember({"MUSAEUS_VAULT_ROOT": "/new"})
+
+    assert str(config.get_config().vault_root) == "/new"
+
+
+def test_the_edition_build_runs_as_its_own_command(monkeypatch):
+    """In-process, the build's re-exec would replay `musaeus start` (CodeRabbit, #369)."""
+    import subprocess
+    import sys
+
+    from musaeus import cli
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(argv)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert cli._start_build_lossless() == 0
+    assert seen == [[sys.executable, "-m", "musaeus.cli", "edition-build", "lossless"]]

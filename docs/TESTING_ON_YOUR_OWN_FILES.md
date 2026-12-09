@@ -50,6 +50,21 @@ for 30 days is deleted by the last stage (`hold-expiry`) of a later plain
 empties. Put it back, or
 name it in `MetaData/hold_keep.txt`, before then.
 
+**In the container, the trash is a volume.** `docker compose run --rm`
+removes the container, so `docker-compose.yml` keeps the trash in the
+`musaeus-trash` volume. A duplicate loser and its `.trashinfo` survive
+there. To see what is in it:
+
+```sh
+docker compose run --rm --entrypoint sh musaeus -c \
+  'ls -l /home/musaeus/.local/share/Trash/files'
+```
+
+Copy a file out of that volume and put it back where its `.trashinfo` says.
+On a normal install the trash is `~/.local/share/Trash`, or
+`.Trash-<uid>` on the vault's own disk, and the file manager's Restore
+works.
+
 ---
 
 ## Getting started

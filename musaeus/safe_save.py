@@ -134,7 +134,11 @@ def copy_to_new(src: Path | str, dst: Path | str) -> None:
             no_follow = getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | no_follow, 0o600)
         except FileExistsError:
-            raise OSError(f"{dst} was claimed by something else while it was being made") from None
+            # A distinct type: the caller must not clean up a name another
+            # writer owns (CodeRabbit, #369).
+            raise FileExistsError(
+                f"{dst} was claimed by something else while it was being made"
+            ) from None
         with os.fdopen(fd, "wb") as wf:
             shutil.copyfileobj(rf, wf)
     shutil.copystat(src, dst)

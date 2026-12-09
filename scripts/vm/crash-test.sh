@@ -12,7 +12,7 @@ KEY="$WORK/id_ed25519"
 CONSOLE="$WORK/console.log"
 PIDFILE="$WORK/qemu.pid"
 CRASH_CONSOLE="$WORK/console-crash.log"
-TRASH="/home/grey/.local/share/Trash"
+TRASH='$HOME/.local/share/Trash'  # literal: the guest expands it
 
 ssh_run() {
   ssh -p "$SSH_PORT" -i "$KEY" \

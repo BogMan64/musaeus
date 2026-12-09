@@ -337,3 +337,23 @@ class TestVerifyEffectHonoursAdvisory:
         self._deny(ctx, "c" * 64, "some reason nobody has seen before")
         self._catalogued(ctx, "c" * 64)
         assert DenyListStage().verify_effect(ctx, MagicMock(files_changed=1))
+
+
+def test_a_lookup_that_cannot_run_sets_check_failed(ctx, monkeypatch):
+    """A lookup that raises is not "not on the list" (CodeRabbit, #369)."""
+    import sqlite3
+
+    from musaeus.stages import deny_list
+
+    _incoming(ctx, "Knock Off - Hey Jude.m4a", "h1")
+    _deny(ctx, "some-other-hash")  # the index must exist, or the stage returns early
+
+    def boom(conn, audio_hash):
+        raise sqlite3.OperationalError("no such column: audio_hash")
+
+    monkeypatch.setattr(deny_list, "lookup_denied_hash", boom)
+    stage = DenyListStage()
+    result = stage.execute(ctx)
+
+    assert stage.check_failed is True
+    assert result.success is False

@@ -28,7 +28,7 @@ recopy the repo. If the guest is already running, this is safe to run again.
 Pass looks like the end of the output:
 
 ```
-== Guest MUSAEUS data home: /home/grey/.local/share
+== Guest MUSAEUS data home: <guest home>/.local/share
 
 Ready.
   SSH:     ssh -p 2222 -i .../id_ed25519 ...

@@ -304,17 +304,17 @@ def _song_key(artist: str, title: str) -> tuple[str, str]:
 def _kept_songs(meta_dir: Path | None) -> set[tuple[str, str]]:
     """MetaData/tribute_keep.tsv by _song_key; empty when there is no list.
 
-    An unreadable keep list (missing, invalid UTF-8, permissions) means
-    nothing is kept -- a corrupt list must not delete songs Grey set aside
-    (CodeRabbit, #368).
+    A list that exists but cannot be read raises: treating it as empty would
+    delete the songs it keeps (CodeRabbit, #369).
     """
     if meta_dir is None or not (path := Path(meta_dir) / KEEP_FILENAME).is_file():
         return set()
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        logger.warning("%s could not be read; keeping nothing from it", KEEP_FILENAME)
-        return set()
+    except (OSError, UnicodeDecodeError) as exc:
+        # An existing list that cannot be read is not an empty list: treating
+        # it as empty deletes the songs it keeps (CodeRabbit, #369).
+        raise OSError(f"{KEEP_FILENAME} exists but could not be read: {exc}") from exc
     kept = set()
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
@@ -355,7 +355,9 @@ def _current_tags(path: Path) -> dict[str, str] | None:
     return {"artist": _t("artist"), "title": _t("title"), "album": _t("album")}
 
 
-def _classification_problem(conn, meta_dir: Path | None, row: dict) -> str:  # type: ignore[no-untyped-def]
+def _classification_problem(  # type: ignore[no-untyped-def]
+    conn, meta_dir: Path | None, row: dict
+) -> tuple[str, str, dict[str, str] | None]:
     """Why the file's CURRENT tags no longer justify deleting it, or "".
 
     The junk rule was applied to the row's tags, so a corrected title is
@@ -363,24 +365,32 @@ def _classification_problem(conn, meta_dir: Path | None, row: dict) -> str:  # t
     checked, and the stat check sees the already-retagged file, so only the
     tags can tell: re-apply the rule to what the file says now. An unchanged
     file that still matches stays eligible (CodeRabbit, #368).
+
+    Returns (problem, reason, tags). *reason* is the rule the current tags
+    match, and *tags* is the snapshot that matched, so the wanted line is
+    planned from the tags that authorize the delete (CodeRabbit, #369).
     """
     source = Path(row["file_path"])
     tags = _current_tags(source)
     if tags is None:
         return (
             f"the tags in {source.name} could not be read, so the junk rule "
-            "cannot be checked against the file"
+            "cannot be checked against the file",
+            "",
+            None,
         )
     if _song_key(tags["artist"], tags["title"]) in _kept_songs(meta_dir):
-        return "the file's own tags put it on tribute_keep.tsv"
+        return ("the file's own tags put it on tribute_keep.tsv", "", tags)
     known = comparison_key(tags["artist"]) in _library_artists(conn)
-    matched, _ = is_junk(tags["artist"], tags["title"], tags["album"], known_artist=known)
+    matched, reason = is_junk(tags["artist"], tags["title"], tags["album"], known_artist=known)
     if not matched:
         return (
             "the file's own tags no longer match a junk rule; kept so it is "
-            "catalogued with what it now says"
+            "catalogued with what it now says",
+            "",
+            tags,
         )
-    return ""
+    return ("", reason, tags)
 
 
 def _library_artists(conn) -> set[str]:  # type: ignore[no-untyped-def]
@@ -529,7 +539,8 @@ class TributeQuarantineStage(BaseStage):
             # The row's tags are a snapshot: a file whose tags were corrected
             # since the scan no longer matches by what it says now, and the
             # run keeps it for recataloguing (CodeRabbit, #368).
-            if _classification_problem(conn, cfg.meta_dir, row):
+            problem, _reason, _tags = _classification_problem(conn, cfg.meta_dir, row)
+            if problem:
                 retagged += 1
                 continue
             # The run also keeps a match when another row records its audio
@@ -629,16 +640,23 @@ class TributeQuarantineStage(BaseStage):
         return candidates, matches
 
     def _wanted_pairs(
-        self, ctx: RunContext, row: dict, reason: str, exclude_paths: set[str]
+        self,
+        ctx: RunContext,
+        row: dict,
+        reason: str,
+        exclude_paths: set[str],
+        tags: dict[str, str] | None = None,
     ) -> list[tuple[str, str]]:
         """The originals this knock-off names, as (artist, title) pairs.
 
         Grey may have retagged the arrival after the scan: the wanted line
         must name the original the file now credits, not the stale row tags
-        (CodeRabbit, #368).
+        (CodeRabbit, #368). *tags* is the snapshot that authorized the delete,
+        when the caller has one (CodeRabbit, #369).
         """
         source = Path(row.get("file_path") or "")
-        tags = _current_tags(source)
+        if tags is None:
+            tags = _current_tags(source)
         artist = tags["artist"] if tags else row.get("artist") or ""
         title = tags["title"] if tags else row.get("title") or ""
         if reason == "medley":
@@ -876,7 +894,7 @@ class TributeQuarantineStage(BaseStage):
         problem = identity_problem(row)
         if problem:
             return problem
-        problem = _classification_problem(ctx.conn, ctx.config.meta_dir, row)
+        problem, _reason, _tags = _classification_problem(ctx.conn, ctx.config.meta_dir, row)
         if problem:
             return problem
         if another_row_holds_it(ctx.conn, row) is None:
@@ -1074,7 +1092,16 @@ class TributeQuarantineStage(BaseStage):
         # already gone, so this is the only chance to record what it named
         # (CodeRabbit, #368).
         self._replay_wanted(ctx)
-        candidates, matches = self._matches(ctx)
+        try:
+            candidates, matches = self._matches(ctx)
+        except (OSError, UnicodeDecodeError) as exc:
+            # An existing keep list that cannot be read is not an empty one:
+            # nothing may be deleted on a guess. Send every arrival back
+            # through intake so a later stage cannot file it
+            # (CodeRabbit, #369).
+            for row in self._get_candidates(ctx):
+                self._defer(ctx, row, f"{KEEP_FILENAME} could not be read: {exc}")
+            raise
 
         result.notes.append(f"scanned: {len(candidates)}")
         result.notes.append(f"matched: {len(matches)}")
@@ -1131,14 +1158,11 @@ class TributeQuarantineStage(BaseStage):
         # Originals are added only for rows deleted in this run -- the same
         # rule whether or not the batch deletes anything (CodeRabbit, #368).
         every_match_path = [str(row["file_path"]) for row, _ in matches if row.get("file_path")]
+        # A kept knock-off is still junk: its tags must not make the original
+        # look owned for another row in this batch.
+        exclude = set(every_match_path)
         try:
-            wanted, named = self._plan_wanted(
-                ctx,
-                to_delete,
-                # A kept knock-off is still junk: its tags must not make the
-                # original look owned for another row in this batch.
-                set(every_match_path),
-            )
+            wanted, named = self._plan_wanted(ctx, to_delete, exclude)
             log_path = self._write_delete_list(ctx, to_delete, wanted)
         except UnicodeDecodeError as exc:
             # TuneMyMusic.csv is not valid UTF-8. Leave it untouched: it is
@@ -1201,8 +1225,14 @@ class TributeQuarantineStage(BaseStage):
                     # of what the file says now, so a title Grey corrected
                     # after the scan is not deleted on the old one
                     # (CodeRabbit, #368).
+                    current_reason = reason
+                    verified_tags = None
                     if not problem:
-                        problem = _classification_problem(ctx.conn, ctx.config.meta_dir, row)
+                        problem, verified_reason, verified_tags = _classification_problem(
+                            ctx.conn, ctx.config.meta_dir, row
+                        )
+                        if verified_reason:
+                            current_reason = verified_reason
                     holds: bool | None = False
                     if not problem:
                         # Asked again: an earlier unlink in this batch may
@@ -1243,40 +1273,32 @@ class TributeQuarantineStage(BaseStage):
                         result.notes.append(f"kept: {source.name} -- {why}")
                         self._defer(ctx, row, why, clear_hash=True)
                         continue
+                    # The tags that just authorized the delete are the ones
+                    # the wanted line must name: a retag between planning and
+                    # here would otherwise publish the old title
+                    # (CodeRabbit, #369).
+                    pairs = self._wanted_pairs(
+                        ctx, row, current_reason, exclude, tags=verified_tags
+                    )
                     ctx.log_event(
                         "FILE_DELETED",
                         file_path=str(source),
                         old_value="CATALOGUED",
                         new_value="DELETED",
                         stage=self.NAME,
-                        note=f"{reason}; junk deleted, list {log_path.name}",
+                        note=f"{current_reason}; junk deleted, list {log_path.name}",
                     )
                     ctx.conn.execute(
                         "UPDATE archive SET status = 'DELETED' WHERE id = ?", (row["id"],)
                     )
-                    if holds is False:
-                        deny_hash(
-                            ledger,
-                            row["audio_hash"],
-                            f"junk deleted ({reason})",
-                            str(source),
-                            replace_advisory=True,
-                        )
-                        # Durable before the file can go: a crash after the
-                        # unlink must not lose the refusal while the row
-                        # update rolls back. If the unlink then fails, the
-                        # denial stands and DenyList handles the file.
-                        ledger.commit()
                     # Publish the wanted line before unlinking, so an
                     # interrupt between the two cannot lose the original
                     # the knock-off named (CodeRabbit, #368). If publication
                     # fails, the file is kept and retried on the next run.
                     try:
-                        published += self._publish_wanted(ctx, wanted.get(row["id"], []), reason)
+                        published += self._publish_wanted(ctx, pairs, current_reason)
                     except Exception as exc:  # noqa: BLE001 -- file already gone
-                        retry_path = self._queue_wanted_retry(
-                            ctx, wanted.get(row["id"], []), reason, exc
-                        )
+                        retry_path = self._queue_wanted_retry(ctx, pairs, current_reason, exc)
                         if retry_path is None:
                             # The retry file could not be saved: the original
                             # the knock-off named is lost unless Grey acts.
@@ -1287,10 +1309,30 @@ class TributeQuarantineStage(BaseStage):
                         else:
                             result.notes.append(f"wanted list left for retry: {source.name}: {exc}")
                         # The file stays: without the wanted line, deleting
-                        # it would lose the original it named.
+                        # it would lose the original it named. The pending
+                        # FILE_DELETED event and DELETED status describe a
+                        # file that is still here, so roll them back before
+                        # the deferral commits (CodeRabbit, #369).
+                        ledger.rollback()
+                        ctx.conn.rollback()
                         self._defer(ctx, row, "wanted line not published", clear_hash=True)
                         result.files_skipped += 1
                         continue
+                    if holds is False:
+                        # After publication, before the unlink: a file kept
+                        # for a retry must not carry a committed denial, or
+                        # DenyList would quarantine it before Tribute can
+                        # retry the delete (CodeRabbit, #369). Durable before
+                        # the file can go: a crash after the unlink must not
+                        # lose the refusal while the row update rolls back.
+                        deny_hash(
+                            ledger,
+                            row["audio_hash"],
+                            f"junk deleted ({current_reason})",
+                            str(source),
+                            replace_advisory=True,
+                        )
+                        ledger.commit()
                     # Records, then the file, then one commit, as
                     # HoldExpiryStage moves: a crash before the commit leaves
                     # a row whose file is gone, which Ghost finds. The other

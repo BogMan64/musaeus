@@ -2816,23 +2816,18 @@ def _start_pipeline() -> int:
 
 
 def _start_build_lossless() -> int:
-    """Refresh ALAC_Library from the masters, after the run."""
-    from argparse import Namespace
+    """Refresh ALAC_Library from the masters, after the run.
 
-    return _cmd_edition_build(
-        Namespace(
-            name="lossless",
-            budget_gb=None,
-            genre=None,
-            artist=None,
-            dry_run=False,
-            rebuild_missing=False,
-            limit=None,
-            workers=2,
-            rebake_compressed=False,
-            lossy=None,
-        )
-    )
+    A separate process, as the console starts it. In-process, the build's
+    re-exec under systemd-inhibit would replay `musaeus start` and ask the
+    startup questions again (CodeRabbit, #369).
+    """
+    import subprocess
+
+    return subprocess.run(
+        [sys.executable, "-m", "musaeus.cli", "edition-build", "lossless"],
+        check=False,
+    ).returncode
 
 
 def _cmd_start() -> int:

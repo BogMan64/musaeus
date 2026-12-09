@@ -230,3 +230,29 @@ def test_backup_copies_newest_first_and_an_unplugged_drive_is_skipped(tmp_path):
     assert [c.parent.name for c in copies] == [
         "2.-MUSAEUS_ALAC_Archive_20261006", "2.-MUSAEUS_ALAC_Archive_20260924", "USB2"
     ]  # fmt: skip
+
+
+def test_an_aside_claimed_by_another_writer_is_not_deleted(vault, monkeypatch):
+    """A name claimed between the check and the copy is not this repair's
+    (CodeRabbit, #369)."""
+    ctx, master, _, _ = vault
+    _rot(master)
+    real_copy = bitrot_repair.copy_to_new
+
+    def link_refused(src, dst):
+        raise OSError("cross-device link not permitted")
+
+    def claimed(src, dst):
+        if "BITROT_DAMAGED" in str(dst):
+            Path(dst).write_bytes(b"another writer's file")
+            raise FileExistsError(f"{dst} was claimed")
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(bitrot_repair.os, "link", link_refused)
+    monkeypatch.setattr(bitrot_repair, "copy_to_new", claimed)
+
+    result = BitRotStage().execute(ctx)
+
+    assert result.success is True
+    kept = [p for p in (ctx.config.quarantine / "BITROT_DAMAGED").rglob("*") if p.is_file()]
+    assert kept and kept[0].read_bytes() == b"another writer's file", "the aside was deleted"

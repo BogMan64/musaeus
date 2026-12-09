@@ -58,7 +58,7 @@ def _identity_is_checkable(monkeypatch):
     # The files are fake and carry no tags, so the tag re-check would keep
     # every match. It is tested in test_tribute_quarantine.py.
     monkeypatch.setattr(
-        tribute_quarantine, "_classification_problem", lambda *a, **k: "", raising=False
+        tribute_quarantine, "_classification_problem", lambda *a, **k: ("", "", None), raising=False
     )
 
 
