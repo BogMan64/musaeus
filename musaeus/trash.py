@@ -39,15 +39,7 @@ from glob import escape as glob_escape
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from .publish import (
-    NO_LINK_ERRNOS as _NO_LINK_ERRNOS,
-)
-from .publish import (
-    no_hard_links as _no_hard_links,
-)
-from .publish import (
-    publish_without_replace as _publish_without_replace,
-)
+from .publish import publish_without_replace as _publish_without_replace
 
 #: The uid names the per-device trash. Windows has no topdir trash; the
 #: value only has to keep the module importable there.
@@ -285,40 +277,26 @@ def _move(source: Path, destination: Path) -> None:
     the name after plan().
     """
     try:
-        if os.name == "nt":
-            # Windows rename refuses an existing destination: already
-            # no-replace.
-            os.rename(source, destination)
-        else:
-            # A rename would replace a file that took the name after plan().
-            # link() refuses an existing name; the unlink then drops the
-            # source. A crash between the two leaves both copies, never none
-            # (CodeRabbit, #369).
-            os.link(source, destination, follow_symlinks=False)
-            try:
-                os.unlink(source)
-            except OSError:
-                with suppress(OSError):
-                    destination.unlink()
-                raise
+        # The publish refuses an existing name: a rename would replace a file
+        # that took the name after plan(). On POSIX it links, and the unlink
+        # then drops the source; a crash between the two leaves both copies,
+        # never none (CodeRabbit, #369). A filesystem without hard links
+        # refuses there too, so it never falls back to a rename.
+        _publish_without_replace(source, destination)
+        try:
+            source.unlink(missing_ok=True)  # Windows published it by rename
+        except OSError:
+            with suppress(OSError):
+                destination.unlink()
+            raise
         # No fsync here, unlike the copy below: both files and their contents
         # are already on disk. A lost link or rename puts the file back where
         # it was, so the next scan sees it in the library again -- nothing is
         # lost.
         return
-    except FileExistsError:
-        raise
-    except NotImplementedError:
-        # A platform without link(follow_symlinks=False): no no-replace move.
-        raise _no_hard_links(destination) from None
     except OSError as exc:
-        if exc.errno == errno.EXDEV:
-            pass
-        elif exc.errno in _NO_LINK_ERRNOS:
-            # A filesystem without hard links. A rename would publish, but it
-            # can replace, so this one refuses (CodeRabbit, #369).
-            raise _no_hard_links(destination) from None
-        else:
+        # EXDEV: the trash is on another filesystem, so copy below.
+        if exc.errno != errno.EXDEV:
             raise
     part = destination.with_name(destination.name + ".part")
     # execute() has already removed a stale part it owns. A .part that is a
