@@ -288,7 +288,7 @@ def test_a_moved_folder_is_offered_as_a_choice(cfg, monkeypatch, capsys) -> None
     assert "--rebuild-missing" in out, out
 
 
-def test_a_moved_folder_builds_again_with_the_flag(cfg, monkeypatch) -> None:
+def test_a_moved_folder_builds_again_with_the_flag(cfg, monkeypatch, capsys) -> None:
     """Choosing the rebuild runs the CLI with --rebuild-missing.
 
     Asserted against the command, not printed text: a screen that says it
@@ -301,6 +301,11 @@ def test_a_moved_folder_builds_again_with_the_flag(cfg, monkeypatch) -> None:
     assert cmd[-2:] == ["car", "--rebuild-missing"]
     assert "edition-build" in cmd
     assert "--limit" not in cmd
+    out = capsys.readouterr().out
+    # CodeRabbit (#372): a limit bakes only the selected prefix, and a copy
+    # whose master is gone cannot be made at all.
+    assert "remakes the missing copies it selects" in out, out
+    assert "every missing copy" not in out, out
 
 
 def test_a_limited_rebuild_passes_the_flag_and_the_limit(cfg, monkeypatch) -> None:
@@ -318,6 +323,92 @@ def test_a_folder_that_is_not_moved_builds_without_the_flag(cfg, monkeypatch) ->
     launched, _ = _run(cfg, monkeypatch, ["2", "1", "CAR"], free=10**12)
     assert len(launched) == 1
     assert "--rebuild-missing" not in launched[0]
+
+
+def test_eof_at_the_moved_menu_builds_nothing(cfg, monkeypatch, capsys) -> None:
+    """A pipe that ends at the moved menu picks Back, not a rebuild.
+
+    The safety rule is default="2", and no test asserted it (audit,
+    2026-12-10). The four inputs are the edition menu, Car, then EOF at the
+    rebuild menu: one answer only, so the menu's own input hits EOF.
+    """
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    con = Console()
+    con._config = cfg
+    answers = iter(["2"])
+
+    def feed(*a, **k):
+        try:
+            return next(answers)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", feed)
+    monkeypatch.setattr(edition_build, "pipeline_pids", lambda: [])
+    launched: list[list[str]] = []
+
+    def fake_run(cmd, *a, **k):
+        launched.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    con._edition_menu()
+    out = capsys.readouterr().out
+    assert "--rebuild-missing" in out, out
+    assert launched == []
+
+
+def test_a_moved_folder_with_no_bake_offers_no_rebuild(cfg, monkeypatch, capsys) -> None:
+    """No rebuild is offered when no master can be baked (audit, 2026-12-10).
+
+    In that state the build's only work is moving, removing or forgetting
+    copies -- the ledger record of the folder that looks moved. That is the
+    state of the vault while the masters are away.
+    """
+    from musaeus.edition_build import Master, Plan
+
+    master = Master(
+        path=cfg.alac_archive / "gone.m4a",
+        audio_hash="h1",
+        codec="alac",
+        lufs=-18.0,
+        lufs_tp=-1.0,
+        size_bytes=1000,
+        mtime_ns=1,
+    )
+    plan = Plan(kind_name="car", blocked=[(master, "master missing")])
+    con = Console()
+    con._config = cfg
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "cannot be made" in out, out
+    assert "Build everything again" not in out, out
+
+
+def test_a_moved_folder_with_only_removals_offers_no_rebuild(cfg, monkeypatch, capsys) -> None:
+    """A plan with no bakes is not sold as a rebuild (audit, 2026-12-10)."""
+    from musaeus.edition_build import Plan
+    from musaeus.edition_ledger import Copy
+
+    gone = Copy(
+        edition="car",
+        master_hash="gone",
+        master_path=str(cfg.alac_archive / "gone.m4a"),
+        master_mtime_ns=1,
+        output_path=str(cfg.car_library / "gone.m4a"),
+        built_at="2026-12-09 00:00:00",
+        achieved_lufs=-14.0,
+        mode="linear",
+    )
+    plan = Plan(kind_name="car", remove=[gone])
+    con = Console()
+    con._config = cfg
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "no rebuild to offer" in out, out
+    assert "Build everything again" not in out, out
 
 
 def test_a_stopped_move_is_not_planned_as_missing(cfg, monkeypatch, capsys) -> None:

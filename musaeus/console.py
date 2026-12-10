@@ -1554,9 +1554,10 @@ class Console:
         what it would cost and offers the build -- everything, or the first N
         (the build records each copy as it lands, so the next run carries on).
         It stops before the word is asked when a stopped build left copies
-        aside, when the masters folder looks moved, when another MUSAEUS job
-        is running, when free space is short for what was chosen, and when
-        there is nothing to do at all.
+        aside, when another MUSAEUS job is running, when free space is short
+        for what was chosen, and when there is nothing to do at all. A moved
+        masters folder offers a rebuild with --rebuild-missing instead, but
+        only when the plan has copies to bake.
         """
         import subprocess
 
@@ -1602,10 +1603,22 @@ class Console:
                 f"{pre.missing:,} of the {pre.recorded:,} copies the Car ledger records are "
                 f"not in {root}."
             )
-            _warn(
-                "Was the folder moved? Put it back: the files are there. If not, "
-                "choose a rebuild below."
-            )
+            _warn("Was the folder moved? Put it back: the files are there.")
+            if not plan.bake:
+                # A rebuild with no bakes would only move, remove or forget
+                # copies -- the record of a folder that looks moved (audit,
+                # 2026-12-10). Offer it only when there is a master to bake.
+                if plan.blocked:
+                    _warn(
+                        f"{len(plan.blocked):,} track(s) cannot be made (Not possible above). "
+                        "The edition is not up to date; nothing was built."
+                    )
+                else:
+                    _warn(
+                        "No master can be baked, so there is no rebuild to offer here. "
+                        "Nothing was changed."
+                    )
+                return
 
         if not (plan.bake or plan.move or plan.retag or plan.remove or plan.adopt):
             if plan.blocked:
@@ -1631,21 +1644,11 @@ class Console:
         # both builds pass --rebuild-missing, and only when chosen. default="2"
         # is still Back, so a piped or exhausted stdin chooses nothing. Same
         # idiom as the Misc menu.
-        if moved:
-            options = [
-                # No count here: pre.missing counts every ledger copy that is
-                # gone, and a copy whose master is gone too cannot be baked.
-                # The plan above already says how many this build would make.
-                "Build everything again (--rebuild-missing)",
-                "Build the first N now (--rebuild-missing)",
-                "Back — build nothing",
-            ]
-        else:
-            options = [
-                "Build everything",
-                "Build the first N now (resumable)",
-                "Back — build nothing",
-            ]
+        options = [
+            "Build everything" + (" again (--rebuild-missing)" if moved else ""),
+            "Build the first N now" + (" (--rebuild-missing)" if moved else " (resumable)"),
+            "Back — build nothing",
+        ]
         choice = _choose("Car edition", options, default="2")
         try:
             idx = int(choice)
@@ -1659,7 +1662,7 @@ class Console:
         limit = None
         if idx == 1:
             if not plan.bake:
-                _info("Nothing to bake; the moves and re-tags run as one build.")
+                _info("Nothing to bake; the other work in the plan runs as one build.")
             else:
                 raw = _prompt("How many tracks to bake now").strip()
                 try:
