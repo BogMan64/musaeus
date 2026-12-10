@@ -1691,9 +1691,10 @@ class Console:
             _warn("Nothing to encode; this will " + (", ".join(doing) or "update the record") + ".")
         deletes = len(pre.deletes)
         if plan.bake and deletes:
-            # A limited build still deletes every ordinary Remove copy
-            # (2026-12-10 review).
-            _warn(f"This will also delete {deletes:,} copy(ies): their master left the library.")
+            # A limited build still deletes every copy the plan removes,
+            # including the ones it makes again (CodeRabbit, #372): name the
+            # count, not a cause the plan cannot state.
+            _warn(f"This will also delete {deletes:,} copy(ies) before it bakes.")
         _info("It pauses while you use the machine, and a stopped build carries on next time.")
         if _prompt("Type CAR to confirm").strip() != "CAR":
             _info("Not built. The plan above is unchanged.")

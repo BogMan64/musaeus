@@ -370,7 +370,7 @@ def test_a_limited_build_says_what_it_deletes(cfg, monkeypatch, capsys) -> None:
     con._car_build(plan, None)
     out = capsys.readouterr().out
     assert "This will encode the first 2 of 4 track(s)." in out, out
-    assert "This will also delete 1" in out, out
+    assert "This will also delete 1 copy(ies) before it bakes." in out, out
 
 
 def test_the_car_screen_makes_one_plan(cfg, monkeypatch) -> None:
