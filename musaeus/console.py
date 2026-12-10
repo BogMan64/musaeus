@@ -1603,8 +1603,8 @@ class Console:
                 f"not in {root}."
             )
             _warn(
-                "Was the folder moved? Put it back: the files are there, and this "
-                "build would make them all again."
+                "Was the folder moved? Put it back: the files are there. If not, "
+                "choose a rebuild below."
             )
 
         if not (plan.bake or plan.move or plan.retag or plan.remove or plan.adopt):
@@ -1707,9 +1707,12 @@ class Console:
             # count, not a cause the plan cannot state.
             _warn(f"This will also delete {deletes:,} copy(ies) before it bakes.")
         if pre.rebuild_missing:
+            # Not "every missing copy" (CodeRabbit, #372): a limit bakes only
+            # the copies it selects, and a copy whose master is gone cannot be
+            # made at all.
             _warn(
-                "The folder looks moved: this build makes every missing copy again "
-                "(--rebuild-missing)."
+                "The folder looks moved: --rebuild-missing is on, so this build "
+                "remakes the missing copies it selects."
             )
         _info("It pauses while you use the machine, and a stopped build carries on next time.")
         if _prompt("Type CAR to confirm").strip() != "CAR":
