@@ -50,7 +50,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -675,24 +675,32 @@ def selection(
     charged first. The build, `musaeus edition` and the console all come
     here, so the preview and the build cannot disagree (cloud review of #53).
     """
-    whole, sel = _whole_and_selection(
+    whole, sel = plan_and_selection(
         conn, ledger, masters_root, edition_root, kind, budget_bytes, genres=genres, artists=artists
     )
     return sel
 
 
-def _whole_and_selection(
+def plan_and_selection(
     conn: sqlite3.Connection,
     ledger: sqlite3.Connection,
     masters_root: Path,
     edition_root: Path,
     kind: Kind,
-    budget_bytes: int | None,
+    budget_bytes: int | None = None,
     *,
     genres: set[str] | None = None,
     artists: set[str] | None = None,
+    click_allowed: frozenset[str] | None = None,
 ) -> tuple[Plan, editions.Selection]:
-    whole = make_plan(conn, ledger, masters_root, edition_root, kind=kind)
+    """The build's plan and the selection behind it, from one plan.
+
+    The screen shows both, so it must not plan twice: two scans can disagree
+    about a copy that changed between them (2026-12-10 review).
+    """
+    whole = make_plan(
+        conn, ledger, masters_root, edition_root, kind=kind, click_allowed=click_allowed
+    )
     if budget_bytes is not None:
         # What stays on the device whatever the budget: copies kept for
         # masters not in this catalogue, and the copies of masters that
@@ -727,7 +735,7 @@ def budgeted(
     for other genres stay in the edition folder, so picking a genre never
     costs hours of baking to get the others back (Grey, 2026-11-10).
     """
-    whole, sel = _whole_and_selection(
+    whole, sel = plan_and_selection(
         conn, ledger, masters_root, edition_root, kind, budget_bytes, genres=genres
     )
     # The masters that cannot be placed are let through the budget: blocked
@@ -1185,6 +1193,24 @@ def _publish_copy(
     tmp.unlink(missing_ok=True)
 
 
+def removals(plan: Plan, limit: int | None = None) -> list[Copy]:
+    """The copies this run deletes.
+
+    A copy removed only to be made again goes only when this run bakes it:
+    under --limit the rest wait for a later run (Codex review of #215). The
+    console's warning counts this same list, so its words and the build's
+    work cannot drift.
+    """
+    if limit is None:
+        return list(plan.remove)
+    baking = {m.audio_hash for m, _ in plan.bake[:limit]}
+    return [
+        c
+        for c in plan.remove
+        if c.master_hash not in plan.remove_then_bake or c.master_hash in baking
+    ]
+
+
 def execute(
     plan: Plan,
     ledger: sqlite3.Connection,
@@ -1224,10 +1250,7 @@ def execute(
 
     # A copy removed only to be made again goes only when this run makes it:
     # with --limit, the rest wait for a later run (Codex review of #215).
-    baking = {m.audio_hash for m, _ in (plan.bake[:limit] if limit is not None else plan.bake)}
-    for c in plan.remove:
-        if c.master_hash in plan.remove_then_bake and c.master_hash not in baking:
-            continue
+    for c in removals(plan, limit):
         p = Path(c.output_path)
         if p.exists():
             if edition_bake.read_marker(p) != marker_for(c.master_hash, kind):
@@ -1433,6 +1456,77 @@ def missing_copies(ledger: sqlite3.Connection, kind: Kind) -> tuple[int, int]:
 
 def looks_moved(missing: int, recorded: int) -> bool:
     return missing > MOVED_FLOOR and missing > recorded * MOVED_SHARE
+
+
+def limited(plan: Plan, limit: int | None) -> Plan:
+    """The plan with only the first *limit* bakes, for the space check."""
+    if limit is None:
+        return plan
+    return replace(plan, bake=plan.bake[:limit])
+
+
+@dataclass(frozen=True)
+class Preflight:
+    """What the build checks before it changes anything.
+
+    Built by :func:`preflight` from one plan; the screen and the build read
+    the same fields, so they cannot disagree about the space a build needs,
+    a moved folder, or what a limit deletes (2026-12-10 review).
+    """
+
+    plan: Plan
+    free: int
+    aside: int
+    missing: int
+    recorded: int
+    limit: int | None = None
+    rebuild_missing: bool = False
+
+    @property
+    def moved(self) -> bool:
+        return looks_moved(self.missing, self.recorded) and not self.rebuild_missing
+
+    @property
+    def needed(self) -> int:
+        return space_needed(limited(self.plan, self.limit))
+
+    @property
+    def fits(self) -> bool:
+        return self.needed <= self.free
+
+    @property
+    def deletes(self) -> list[Copy]:
+        return removals(self.plan, self.limit)
+
+    def with_limit(self, limit: int | None) -> Preflight:
+        return replace(self, limit=limit)
+
+
+def preflight(
+    plan: Plan,
+    ledger: sqlite3.Connection,
+    edition_root: Path,
+    kind: Kind,
+    *,
+    limit: int | None = None,
+    rebuild_missing: bool = False,
+) -> Preflight:
+    """The build's own checks, from one plan.
+
+    The command line and the console both come here, so what the screen
+    shows and what the build does use the same free space, moved-folder and
+    limit rules (2026-12-10 review).
+    """
+    missing, recorded = missing_copies(ledger, kind)
+    return Preflight(
+        plan=plan,
+        free=free_bytes(edition_root),
+        aside=stepped_aside(edition_root, ledger, kind),
+        missing=missing,
+        recorded=recorded,
+        limit=limit,
+        rebuild_missing=rebuild_missing,
+    )
 
 
 def plan_lines(plan: Plan, *, workers: int, free: int | None = None) -> list[str]:

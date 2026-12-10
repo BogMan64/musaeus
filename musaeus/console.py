@@ -1420,11 +1420,10 @@ class Console:
                 # the preview, the time and the build cannot disagree.
                 plan, sel = self._iphone_plan(conn, budget)
             elif spec.name == "car":
-                # The build's own plan as well as its selection: the old Car
-                # screen counted tracks and could not say how long the job
-                # would take, which is the one thing a long build must say.
-                sel = self._car_selection(conn)
-                plan = self._car_plan(conn)
+                # The build's own plan and the selection behind it, from one
+                # scan: the screen cannot show a plan the build will not do
+                # (2026-12-10 review).
+                plan, sel = self._car_plan(conn)
             else:
                 sel = select_edition(conn, spec, budget_bytes=budget)
         finally:
@@ -1513,30 +1512,15 @@ class Console:
         else:
             _err(f"Builder exited {rc} — see the output above.")
 
-    def _car_selection(self, conn):
-        """What the car build would hold: only masters it can make (cloud
-        review of #53 -- this screen counted every catalogued row)."""
-        from . import edition_build as eb
-        from .edition_ledger import ledger_path, open_for_reading
-
-        cfg = self._config
-        assert cfg is not None
-        ledger = open_for_reading(ledger_path(cfg))
-        try:
-            return eb.selection(
-                conn, ledger, Path(cfg.alac_archive), eb.CAR_KIND.root(cfg), eb.CAR_KIND
-            )
-        finally:
-            ledger.close()
-
     def _car_plan(self, conn):
-        """What the Car build would do, read-only, from the build's own rules.
+        """What the Car build would do, and the selection behind it.
 
-        plan.hours() already discounts a song whose measurement the ledger
-        keeps for this recipe family (the car and the iPhone share it), so
-        the same screen reads ~44 h the first time and a fraction of that
-        afterwards. Nothing here writes: the plan is computed, not carried
-        out.
+        Both come from one plan (2026-12-10 review): the screen used to plan
+        once for the summary and again for the build, so the two could
+        disagree. plan.hours() already discounts a song whose measurement
+        the ledger keeps for this recipe family (the car and the iPhone
+        share it), so the same screen reads ~44 h the first time and a
+        fraction of that afterwards. Nothing here writes.
         """
         from . import edition_build as eb
         from .edition_ledger import ledger_path, open_for_reading
@@ -1552,12 +1536,12 @@ class Console:
             click_allowed = eb.load_click_allowed(
                 cfg.meta_dir / "click_allowed.tsv", eb.CAR_KIND.name
             )
-            return eb.make_plan(
+            return eb.plan_and_selection(
                 conn,
                 ledger,
                 Path(cfg.alac_archive),
                 eb.CAR_KIND.root(cfg),
-                kind=eb.CAR_KIND,
+                eb.CAR_KIND,
                 click_allowed=click_allowed,
             )
         finally:
@@ -1569,19 +1553,37 @@ class Console:
         Grey, 2026-12-09: the screen the edition was refused from now shows
         what it would cost and offers the build -- everything, or the first N
         (the build records each copy as it lands, so the next run carries on).
-        Three things stop it before the word is asked: another MUSAEUS job
-        that could move the masters, not enough free space for what was
-        chosen, and nothing to do at all.
+        It stops before the word is asked when a stopped build left copies
+        aside, when the masters folder looks moved, when another MUSAEUS job
+        is running, when free space is short for what was chosen, and when
+        there is nothing to do at all.
         """
         import subprocess
 
         from . import edition_build as eb
-        from .cli import _limited
 
         cfg = self._config
         assert cfg is not None
         root = eb.CAR_KIND.root(cfg)
-        free = eb.free_bytes(root)
+
+        # The build's own preflight, from the same plan (2026-12-10 review):
+        # copies a stopped build left aside, a folder that looks moved, free
+        # space for the chosen limit, and the copies it would delete.
+        from .edition_ledger import ledger_path, open_for_reading
+
+        ledger = open_for_reading(ledger_path(cfg))
+        try:
+            pre = eb.preflight(plan, ledger, root, eb.CAR_KIND)
+        finally:
+            ledger.close()
+        free = pre.free
+        if pre.aside:
+            _warn(
+                f"A stopped build left {pre.aside:,} finished copy(ies) set aside. The next "
+                "build puts them back and plans again, so nothing is offered here."
+            )
+            _info("Finish that build first: musaeus edition-build car")
+            return
 
         _section("Car edition — what a build would do")
         print(f"  From the masters: {cfg.alac_archive}")
@@ -1590,8 +1592,31 @@ class Console:
             print(line)
         _info(f"  Measurements kept: {len(plan.measured):,} (those songs skip the measure pass)")
 
+        if pre.moved:
+            # Found by the 2026-12-10 review: the screen offered a build the
+            # CLI refuses when the folder looks moved, and said nothing about
+            # how to make the copies again on purpose.
+            _warn(
+                f"{pre.missing:,} of the {pre.recorded:,} copies the Car ledger records are "
+                f"not in {root}."
+            )
+            _warn(
+                "Was the folder moved? Put it back: the files are there, and this "
+                "build would make them all again."
+            )
+            _info("To make them all again on purpose: musaeus edition-build car --rebuild-missing")
+            return
+
         if not (plan.bake or plan.move or plan.retag or plan.remove or plan.adopt):
-            _ok("The Car edition is already up to date.")
+            if plan.blocked:
+                # Not "up to date": blocked masters are the ones the build
+                # cannot make (2026-12-10 review).
+                _warn(
+                    f"{len(plan.blocked):,} track(s) cannot be made (Not possible above). "
+                    "The edition is not up to date; nothing was built."
+                )
+            else:
+                _ok("The Car edition is already up to date.")
             return
 
         busy = eb.pipeline_pids()
@@ -1638,11 +1663,11 @@ class Console:
                     _info(f"Only {len(plan.bake):,} track(s) to bake; that is the whole build.")
                     limit = None
 
-        need = eb.space_needed(plan if limit is None else _limited(plan, limit))
-        if need > free:
+        pre = pre.with_limit(limit)
+        if not pre.fits:
             _warn(
-                f"Not enough free space: about {need / 1_000_000_000:.1f} GB needed, "
-                f"{free / 1_000_000_000:.1f} GB free."
+                f"Not enough free space: about {pre.needed / 1_000_000_000:.1f} GB needed, "
+                f"{pre.free / 1_000_000_000:.1f} GB free."
             )
             return
 
@@ -1664,6 +1689,11 @@ class Console:
                 if n:
                     doing.append(f"{label} {n:,} file{'' if n == 1 else 's'}")
             _warn("Nothing to encode; this will " + (", ".join(doing) or "update the record") + ".")
+        deletes = len(pre.deletes)
+        if plan.bake and deletes:
+            # A limited build still deletes every ordinary Remove copy
+            # (2026-12-10 review).
+            _warn(f"This will also delete {deletes:,} copy(ies): their master left the library.")
         _info("It pauses while you use the machine, and a stopped build carries on next time.")
         if _prompt("Type CAR to confirm").strip() != "CAR":
             _info("Not built. The plan above is unchanged.")

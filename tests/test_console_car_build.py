@@ -262,10 +262,131 @@ def test_the_car_plan_reads_the_click_allow_list(cfg) -> None:
     con = Console()
     con._config = cfg
     try:
-        plan = con._car_plan(conn)
+        plan, _sel = con._car_plan(conn)
     finally:
         conn.close()
     assert [c.master_hash for c in plan.remove] == [row["audio_hash"]]
     # The other three masters have no copies yet, so they are baked too: the
     # revoked copy must be among them, not counted as already there.
     assert row["audio_hash"] in [m.audio_hash for m, _ in plan.bake]
+
+
+def test_a_moved_masters_folder_is_refused_with_the_way_out(cfg, monkeypatch, capsys) -> None:
+    """A folder that looks moved is not offered as a build the CLI refuses.
+
+    Found by the 2026-12-10 review: the screen showed a plan and offered a
+    build; the child then printed "Was the folder moved?" and exited 1, with
+    no way forward in the console.
+    """
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    launched, untouched = _run(cfg, monkeypatch, ["2"])  # Car, then refused
+    out = capsys.readouterr().out
+    assert launched == []
+    assert untouched
+    assert "Was the folder moved?" in out, out
+    assert "--rebuild-missing" in out, out
+
+
+def test_a_stopped_move_is_not_planned_as_missing(cfg, monkeypatch, capsys) -> None:
+    """Copies a killed move left aside are not counted as bakes.
+
+    Found by the 2026-12-10 review: the build puts them back before it plans,
+    so its plan is smaller than the one the screen had just printed.
+    """
+    monkeypatch.setattr(edition_build, "stepped_aside", lambda root, ledger, kind: 3)
+    launched, untouched = _run(cfg, monkeypatch, ["2"])
+    out = capsys.readouterr().out
+    assert launched == []
+    assert untouched
+    assert "set aside" in out, out
+    assert "edition-build car" in out, out
+
+
+def test_blocked_tracks_are_not_called_up_to_date(cfg, monkeypatch, capsys) -> None:
+    """A plan the build cannot carry out is not "already up to date".
+
+    Found by the 2026-12-10 review: "Not possible : 1" printed directly above
+    "The Car edition is already up to date."
+    """
+    from musaeus.edition_build import Master, Plan
+
+    master = Master(
+        path=cfg.alac_archive / "gone.m4a",
+        audio_hash="h1",
+        codec="alac",
+        lufs=-18.0,
+        lufs_tp=-1.0,
+        size_bytes=1000,
+        mtime_ns=1,
+    )
+    plan = Plan(kind_name="car", blocked=[(master, "master missing")])
+    con = Console()
+    con._config = cfg
+    monkeypatch.setattr(edition_build, "pipeline_pids", lambda: [])
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "already up to date" not in out, out
+    assert "cannot be made" in out, out
+
+
+def test_a_limited_build_says_what_it_deletes(cfg, monkeypatch, capsys) -> None:
+    """The typed CAR must warn about deletes a limit does not stop.
+
+    Found by the 2026-12-10 review: under --limit the build still deletes
+    every ordinary Remove copy, while the screen said only what it encodes.
+    """
+    from musaeus.edition_build import Master, Plan
+    from musaeus.edition_ledger import Copy
+
+    bakes = []
+    for i in range(4):
+        master = Master(
+            path=cfg.alac_archive / f"b{i}.m4a",
+            audio_hash=f"b{i}",
+            codec="alac",
+            lufs=-18.0,
+            lufs_tp=-1.0,
+            size_bytes=1000,
+            mtime_ns=1,
+        )
+        bakes.append((master, cfg.car_library / f"b{i}.m4a"))
+    gone = Copy(
+        edition="car",
+        master_hash="gone",
+        master_path=str(cfg.alac_archive / "gone.m4a"),
+        master_mtime_ns=1,
+        output_path=str(cfg.car_library / "gone.m4a"),
+        built_at="2026-12-09 00:00:00",
+        achieved_lufs=-14.0,
+        mode="linear",
+    )
+    plan = Plan(kind_name="car", bake=bakes, remove=[gone])
+    con = Console()
+    con._config = cfg
+    responses = iter(["2", "2", "no"])  # first N, 2 tracks, then stop
+    monkeypatch.setattr("builtins.input", lambda *a, **k: next(responses))
+    monkeypatch.setattr(edition_build, "pipeline_pids", lambda: [])
+    monkeypatch.setattr(edition_build, "free_bytes", lambda path: 10**12)
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "This will encode the first 2 of 4 track(s)." in out, out
+    assert "This will also delete 1" in out, out
+
+
+def test_the_car_screen_makes_one_plan(cfg, monkeypatch) -> None:
+    """The summary and the build's plan come from one scan, not two.
+
+    Found by the 2026-12-10 review: _car_selection() planned for the summary
+    and _car_plan() planned again, so the two could disagree.
+    """
+    calls = []
+    real = edition_build.make_plan
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(edition_build, "make_plan", counting)
+    launched, _ = _run(cfg, monkeypatch, ["2", "3"])  # Car, then Back
+    assert launched == []
+    assert len(calls) == 1

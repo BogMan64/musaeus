@@ -1617,7 +1617,10 @@ def _cmd_edition_build_inner(args) -> int:
                 rebake_compressed=args.rebake_compressed,
                 click_allowed=click_allowed,
             )
-        free = eb.free_bytes(edition_root)
+        pre = eb.preflight(
+            plan, ledger, edition_root, kind, limit=args.limit, rebuild_missing=args.rebuild_missing
+        )
+        free = pre.free
         print()
         print(f"  {label} edition: {edition_root}")
         print(f"  From the masters: {masters_root}")
@@ -1653,26 +1656,24 @@ def _cmd_edition_build_inner(args) -> int:
                     if items:
                         fh.write(f"\n{title} ({len(items)})\n" + "\n".join(items) + "\n")
 
-        missing, recorded = eb.missing_copies(ledger, kind)
-        moved = eb.looks_moved(missing, recorded) and not args.rebuild_missing
-        if moved:
+        if pre.moved:
             print(
-                f"\n  {missing:,} of the {recorded:,} copies the {label} ledger records are not "
-                f"in {edition_root}.\n  Was the folder moved? Put it back: this build would "
-                f"make them all again. To make them again on purpose, add --rebuild-missing.",
+                f"\n  {pre.missing:,} of the {pre.recorded:,} copies the {label} ledger records "
+                f"are not in {edition_root}.\n  Was the folder moved? Put it back: this build "
+                f"would make them all again. To make them again on purpose, add "
+                f"--rebuild-missing.",
                 file=sys.stderr if not args.dry_run else sys.stdout,
             )
         if args.dry_run:
             _write_log()
             print(f"\n  Dry run -- nothing was written. List: {log}\n")
             return 0
-        if moved:
+        if pre.moved:
             return 1  # nothing built (a stopped build's copies may have been put back)
 
-        need = eb.space_needed(plan if args.limit is None else _limited(plan, args.limit))
-        if need > free:
+        if not pre.fits:
             print(
-                f"ERROR: about {need / 1e9:.0f} GB needed, {free / 1e9:.0f} GB free.",
+                f"ERROR: about {pre.needed / 1e9:.0f} GB needed, {pre.free / 1e9:.0f} GB free.",
                 file=sys.stderr,
             )
             return 1
@@ -1741,13 +1742,6 @@ def _cmd_edition_build_inner(args) -> int:
     finally:
         conn.close()
         ledger.close()
-
-
-def _limited(plan, limit: int):
-    """The plan with only the first *limit* bakes, for the space check."""
-    from dataclasses import replace
-
-    return replace(plan, bake=plan.bake[:limit])
 
 
 def _print_lossless_plan(cfg) -> int:
