@@ -262,10 +262,255 @@ def test_the_car_plan_reads_the_click_allow_list(cfg) -> None:
     con = Console()
     con._config = cfg
     try:
-        plan = con._car_plan(conn)
+        plan, _sel = con._car_plan(conn)
     finally:
         conn.close()
     assert [c.master_hash for c in plan.remove] == [row["audio_hash"]]
     # The other three masters have no copies yet, so they are baked too: the
     # revoked copy must be among them, not counted as already there.
     assert row["audio_hash"] in [m.audio_hash for m, _ in plan.bake]
+
+
+def test_a_moved_folder_is_offered_as_a_choice(cfg, monkeypatch, capsys) -> None:
+    """A folder that looks moved is a choice, not a dead end.
+
+    Found by the 2026-12-10 review: the screen showed a plan and offered a
+    build; the child then printed "Was the folder moved?" and exited 1. Grey
+    asked the screen for the choice the command line has, so the menu now
+    offers --rebuild-missing.
+    """
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    launched, untouched = _run(cfg, monkeypatch, ["2", "3"])  # Car, then Back
+    out = capsys.readouterr().out
+    assert launched == []
+    assert untouched
+    assert "Was the folder moved?" in out, out
+    assert "--rebuild-missing" in out, out
+
+
+def test_a_moved_folder_builds_again_with_the_flag(cfg, monkeypatch, capsys) -> None:
+    """Choosing the rebuild runs the CLI with --rebuild-missing.
+
+    Asserted against the command, not printed text: a screen that says it
+    rebuilds and launches a plain build would still be refused by the child.
+    """
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    launched, _ = _run(cfg, monkeypatch, ["2", "1", "CAR"], free=10**12)
+    assert len(launched) == 1
+    cmd = launched[0]
+    assert cmd[-2:] == ["car", "--rebuild-missing"]
+    assert "edition-build" in cmd
+    assert "--limit" not in cmd
+    out = capsys.readouterr().out
+    # CodeRabbit (#372): a limit bakes only the selected prefix, and a copy
+    # whose master is gone cannot be made at all.
+    assert "remakes the missing copies it selects" in out, out
+    assert "every missing copy" not in out, out
+
+
+def test_a_limited_rebuild_passes_the_flag_and_the_limit(cfg, monkeypatch) -> None:
+    """A first-N rebuild carries both switches, as the CLI takes them."""
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    launched, _ = _run(cfg, monkeypatch, ["2", "2", "2", "CAR"], free=10**12)
+    assert len(launched) == 1
+    cmd = launched[0]
+    assert "--rebuild-missing" in cmd
+    assert cmd[cmd.index("--limit") + 1] == "2"
+
+
+def test_a_folder_that_is_not_moved_builds_without_the_flag(cfg, monkeypatch) -> None:
+    """The flag stays off unless the folder looks moved and the rebuild is chosen."""
+    launched, _ = _run(cfg, monkeypatch, ["2", "1", "CAR"], free=10**12)
+    assert len(launched) == 1
+    assert "--rebuild-missing" not in launched[0]
+
+
+def test_eof_at_the_moved_menu_builds_nothing(cfg, monkeypatch, capsys) -> None:
+    """A pipe that ends at the moved menu picks Back, not a rebuild.
+
+    The safety rule is default="2", and no test asserted it (audit,
+    2026-12-10). The four inputs are the edition menu, Car, then EOF at the
+    rebuild menu: one answer only, so the menu's own input hits EOF.
+    """
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    con = Console()
+    con._config = cfg
+    answers = iter(["2"])
+
+    def feed(*a, **k):
+        try:
+            return next(answers)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", feed)
+    monkeypatch.setattr(edition_build, "pipeline_pids", lambda: [])
+    launched: list[list[str]] = []
+
+    def fake_run(cmd, *a, **k):
+        launched.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    con._edition_menu()
+    out = capsys.readouterr().out
+    assert "--rebuild-missing" in out, out
+    assert launched == []
+
+
+def test_a_moved_folder_with_no_bake_offers_no_rebuild(cfg, monkeypatch, capsys) -> None:
+    """No rebuild is offered when no master can be baked (audit, 2026-12-10).
+
+    In that state the build's only work is moving, removing or forgetting
+    copies -- the ledger record of the folder that looks moved. That is the
+    state of the vault while the masters are away.
+    """
+    from musaeus.edition_build import Master, Plan
+
+    master = Master(
+        path=cfg.alac_archive / "gone.m4a",
+        audio_hash="h1",
+        codec="alac",
+        lufs=-18.0,
+        lufs_tp=-1.0,
+        size_bytes=1000,
+        mtime_ns=1,
+    )
+    plan = Plan(kind_name="car", blocked=[(master, "master missing")])
+    con = Console()
+    con._config = cfg
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "cannot be made" in out, out
+    assert "Build everything again" not in out, out
+
+
+def test_a_moved_folder_with_only_removals_offers_no_rebuild(cfg, monkeypatch, capsys) -> None:
+    """A plan with no bakes is not sold as a rebuild (audit, 2026-12-10)."""
+    from musaeus.edition_build import Plan
+    from musaeus.edition_ledger import Copy
+
+    gone = Copy(
+        edition="car",
+        master_hash="gone",
+        master_path=str(cfg.alac_archive / "gone.m4a"),
+        master_mtime_ns=1,
+        output_path=str(cfg.car_library / "gone.m4a"),
+        built_at="2026-12-09 00:00:00",
+        achieved_lufs=-14.0,
+        mode="linear",
+    )
+    plan = Plan(kind_name="car", remove=[gone])
+    con = Console()
+    con._config = cfg
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "no rebuild to offer" in out, out
+    assert "Build everything again" not in out, out
+
+
+def test_a_stopped_move_is_not_planned_as_missing(cfg, monkeypatch, capsys) -> None:
+    """Copies a killed move left aside are not counted as bakes.
+
+    Found by the 2026-12-10 review: the build puts them back before it plans,
+    so its plan is smaller than the one the screen had just printed.
+    """
+    monkeypatch.setattr(edition_build, "stepped_aside", lambda root, ledger, kind: 3)
+    launched, untouched = _run(cfg, monkeypatch, ["2"])
+    out = capsys.readouterr().out
+    assert launched == []
+    assert untouched
+    assert "set aside" in out, out
+    assert "edition-build car" in out, out
+
+
+def test_blocked_tracks_are_not_called_up_to_date(cfg, monkeypatch, capsys) -> None:
+    """A plan the build cannot carry out is not "already up to date".
+
+    Found by the 2026-12-10 review: "Not possible : 1" printed directly above
+    "The Car edition is already up to date."
+    """
+    from musaeus.edition_build import Master, Plan
+
+    master = Master(
+        path=cfg.alac_archive / "gone.m4a",
+        audio_hash="h1",
+        codec="alac",
+        lufs=-18.0,
+        lufs_tp=-1.0,
+        size_bytes=1000,
+        mtime_ns=1,
+    )
+    plan = Plan(kind_name="car", blocked=[(master, "master missing")])
+    con = Console()
+    con._config = cfg
+    monkeypatch.setattr(edition_build, "pipeline_pids", lambda: [])
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "already up to date" not in out, out
+    assert "cannot be made" in out, out
+
+
+def test_a_limited_build_says_what_it_deletes(cfg, monkeypatch, capsys) -> None:
+    """The typed CAR must warn about deletes a limit does not stop.
+
+    Found by the 2026-12-10 review: under --limit the build still deletes
+    every ordinary Remove copy, while the screen said only what it encodes.
+    """
+    from musaeus.edition_build import Master, Plan
+    from musaeus.edition_ledger import Copy
+
+    bakes = []
+    for i in range(4):
+        master = Master(
+            path=cfg.alac_archive / f"b{i}.m4a",
+            audio_hash=f"b{i}",
+            codec="alac",
+            lufs=-18.0,
+            lufs_tp=-1.0,
+            size_bytes=1000,
+            mtime_ns=1,
+        )
+        bakes.append((master, cfg.car_library / f"b{i}.m4a"))
+    gone = Copy(
+        edition="car",
+        master_hash="gone",
+        master_path=str(cfg.alac_archive / "gone.m4a"),
+        master_mtime_ns=1,
+        output_path=str(cfg.car_library / "gone.m4a"),
+        built_at="2026-12-09 00:00:00",
+        achieved_lufs=-14.0,
+        mode="linear",
+    )
+    plan = Plan(kind_name="car", bake=bakes, remove=[gone])
+    con = Console()
+    con._config = cfg
+    responses = iter(["2", "2", "no"])  # first N, 2 tracks, then stop
+    monkeypatch.setattr("builtins.input", lambda *a, **k: next(responses))
+    monkeypatch.setattr(edition_build, "pipeline_pids", lambda: [])
+    monkeypatch.setattr(edition_build, "free_bytes", lambda path: 10**12)
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "This will encode the first 2 of 4 track(s)." in out, out
+    assert "This will also delete 1 copy(ies) before it bakes." in out, out
+
+
+def test_the_car_screen_makes_one_plan(cfg, monkeypatch) -> None:
+    """The summary and the build's plan come from one scan, not two.
+
+    Found by the 2026-12-10 review: _car_selection() planned for the summary
+    and _car_plan() planned again, so the two could disagree.
+    """
+    calls = []
+    real = edition_build.make_plan
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(edition_build, "make_plan", counting)
+    launched, _ = _run(cfg, monkeypatch, ["2", "3"])  # Car, then Back
+    assert launched == []
+    assert len(calls) == 1
