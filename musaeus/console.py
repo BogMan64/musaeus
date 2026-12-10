@@ -1545,12 +1545,20 @@ class Console:
         assert cfg is not None
         ledger = open_for_reading(ledger_path(cfg))
         try:
+            # The CLI build reads this list, so the plan must too: a copy
+            # taken off the click list is removed and made again, and a
+            # preview without the list would call it current and offer no
+            # build (second-agent review, 2026-12-09).
+            click_allowed = eb.load_click_allowed(
+                cfg.meta_dir / "click_allowed.tsv", eb.CAR_KIND.name
+            )
             return eb.make_plan(
                 conn,
                 ledger,
                 Path(cfg.alac_archive),
                 eb.CAR_KIND.root(cfg),
                 kind=eb.CAR_KIND,
+                click_allowed=click_allowed,
             )
         finally:
             ledger.close()
@@ -1638,10 +1646,24 @@ class Console:
             )
             return
 
-        if limit is None:
+        if limit is not None:
+            _warn(f"This will encode the first {limit:,} of {len(plan.bake):,} track(s).")
+        elif plan.bake:
             _warn(f"This will encode {len(plan.bake):,} track(s).")
         else:
-            _warn(f"This will encode the first {limit:,} of {len(plan.bake):,} track(s).")
+            # Moves, re-tags, removals and adopts only. "This will encode 0"
+            # would hide the work the typed word is confirming (second-agent
+            # review, 2026-12-09).
+            doing = []
+            for label, n in (
+                ("move", len(plan.move)),
+                ("re-tag", len(plan.retag)),
+                ("remove", len(plan.remove)),
+                ("adopt", len(plan.adopt)),
+            ):
+                if n:
+                    doing.append(f"{label} {n:,} file{'' if n == 1 else 's'}")
+            _warn("Nothing to encode; this will " + (", ".join(doing) or "update the record") + ".")
         _info("It pauses while you use the machine, and a stopped build carries on next time.")
         if _prompt("Type CAR to confirm").strip() != "CAR":
             _info("Not built. The plan above is unchanged.")
@@ -1658,7 +1680,10 @@ class Console:
             _warn("Stopped. Finished copies are kept; re-run to continue.")
             return
         if rc == 0:
-            _ok("Car edition built.")
+            if limit is None:
+                _ok("Car edition built.")
+            else:
+                _ok(f"Built the first {limit:,} track(s); run it again to carry on.")
         else:
             _err(f"The builder exited {rc} — see the output above.")
 

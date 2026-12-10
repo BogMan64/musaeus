@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from musaeus import edition_build
+from musaeus import edition_bake, edition_build
 from musaeus.config import MusicConfig
 from musaeus.console import Console
 from musaeus.db import open_db, upsert_archive
@@ -167,3 +167,105 @@ def test_no_build_when_free_space_is_short(cfg, monkeypatch, capsys) -> None:
     launched, _ = _run(cfg, monkeypatch, ["2", "1"], free=1_000_000)
     assert launched == []
     assert "free space" in capsys.readouterr().out
+
+
+def test_a_limited_build_does_not_claim_the_edition_is_built(cfg, monkeypatch, capsys) -> None:
+    """The closing line must not call a partial build finished.
+
+    Found in the second-agent review, 2026-12-09: after "the first 2 of 4"
+    the old code still ended with "Car edition built."
+    """
+    launched, _ = _run(cfg, monkeypatch, ["2", "2", "2", "CAR"])
+    assert len(launched) == 1
+    out = capsys.readouterr().out
+    assert "Built the first 2" in out, out
+    assert "Car edition built." not in out, out
+
+
+def test_a_move_only_build_says_what_it_will_do(cfg, monkeypatch, capsys) -> None:
+    """A plan with no bakes still moves files; the warning must say so.
+
+    Found in the second-agent review, 2026-12-09: the typed CAR gate was
+    confirming a build whose only work was a move, while the line above it
+    said "This will encode 0 track(s)."
+    """
+    from musaeus.edition_build import Master, Plan
+    from musaeus.edition_ledger import Copy
+
+    master = Master(
+        path=cfg.alac_archive / "old.m4a",
+        audio_hash="h1",
+        codec="alac",
+        lufs=-18.0,
+        lufs_tp=-1.0,
+        size_bytes=1000,
+        mtime_ns=1,
+    )
+    copy = Copy(
+        edition="car",
+        master_hash="h1",
+        master_path=str(master.path),
+        master_mtime_ns=1,
+        output_path=str(cfg.car_library / "old.m4a"),
+        built_at="2026-12-09 00:00:00",
+        achieved_lufs=-14.0,
+        mode="linear",
+    )
+    plan = Plan(kind_name="car", move=[(master, copy, cfg.car_library / "new.m4a")])
+    con = Console()
+    con._config = cfg
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "1")
+    monkeypatch.setattr(edition_build, "pipeline_pids", lambda: [])
+    con._car_build(plan, None)
+    out = capsys.readouterr().out
+    assert "Nothing to encode" in out, out
+    assert "move 1 file" in out, out
+    assert "This will encode 0 track(s)." not in out, out
+
+
+def test_the_car_plan_reads_the_click_allow_list(cfg) -> None:
+    """A copy taken off the click list is planned away, not counted current.
+
+    Found in the second-agent review, 2026-12-09: _car_plan omitted
+    click_allowed, so a revoked copy looked up to date and the screen
+    offered no build, while the CLI's own plan would remove and re-make it.
+    """
+    from musaeus.edition_ledger import Copy, ledger_path, open_ledger, record
+
+    conn = open_db(cfg.db_path)
+    row = conn.execute(
+        "SELECT file_path, audio_hash FROM archive ORDER BY file_path LIMIT 1"
+    ).fetchone()
+    master = Path(row["file_path"])
+    target = edition_build.CAR_KIND.place(cfg.alac_archive, cfg.car_library, master)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"x")  # the copy exists; the plan only needs that
+    ledger = open_ledger(ledger_path(cfg))
+    try:
+        record(
+            ledger,
+            Copy(
+                edition="car",
+                master_hash=row["audio_hash"],
+                master_path=str(master),
+                master_mtime_ns=master.stat().st_mtime_ns,
+                output_path=str(target),
+                built_at="2026-12-09 00:00:00",
+                achieved_lufs=-14.0,
+                mode="linear",
+                settings=edition_bake.aac_settings(noise=True) + edition_build.CLICK_ALLOWED_MARK,
+            ),
+        )
+    finally:
+        ledger.close()
+
+    con = Console()
+    con._config = cfg
+    try:
+        plan = con._car_plan(conn)
+    finally:
+        conn.close()
+    assert [c.master_hash for c in plan.remove] == [row["audio_hash"]]
+    # The other three masters have no copies yet, so they are baked too: the
+    # revoked copy must be among them, not counted as already there.
+    assert row["audio_hash"] in [m.audio_hash for m, _ in plan.bake]
