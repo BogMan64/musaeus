@@ -271,20 +271,53 @@ def test_the_car_plan_reads_the_click_allow_list(cfg) -> None:
     assert row["audio_hash"] in [m.audio_hash for m, _ in plan.bake]
 
 
-def test_a_moved_masters_folder_is_refused_with_the_way_out(cfg, monkeypatch, capsys) -> None:
-    """A folder that looks moved is not offered as a build the CLI refuses.
+def test_a_moved_folder_is_offered_as_a_choice(cfg, monkeypatch, capsys) -> None:
+    """A folder that looks moved is a choice, not a dead end.
 
     Found by the 2026-12-10 review: the screen showed a plan and offered a
-    build; the child then printed "Was the folder moved?" and exited 1, with
-    no way forward in the console.
+    build; the child then printed "Was the folder moved?" and exited 1. Grey
+    asked the screen for the choice the command line has, so the menu now
+    offers --rebuild-missing.
     """
     monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
-    launched, untouched = _run(cfg, monkeypatch, ["2"])  # Car, then refused
+    launched, untouched = _run(cfg, monkeypatch, ["2", "3"])  # Car, then Back
     out = capsys.readouterr().out
     assert launched == []
     assert untouched
     assert "Was the folder moved?" in out, out
     assert "--rebuild-missing" in out, out
+
+
+def test_a_moved_folder_builds_again_with_the_flag(cfg, monkeypatch) -> None:
+    """Choosing the rebuild runs the CLI with --rebuild-missing.
+
+    Asserted against the command, not printed text: a screen that says it
+    rebuilds and launches a plain build would still be refused by the child.
+    """
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    launched, _ = _run(cfg, monkeypatch, ["2", "1", "CAR"], free=10**12)
+    assert len(launched) == 1
+    cmd = launched[0]
+    assert cmd[-2:] == ["car", "--rebuild-missing"]
+    assert "edition-build" in cmd
+    assert "--limit" not in cmd
+
+
+def test_a_limited_rebuild_passes_the_flag_and_the_limit(cfg, monkeypatch) -> None:
+    """A first-N rebuild carries both switches, as the CLI takes them."""
+    monkeypatch.setattr(edition_build, "missing_copies", lambda ledger, kind: (60, 60))
+    launched, _ = _run(cfg, monkeypatch, ["2", "2", "2", "CAR"], free=10**12)
+    assert len(launched) == 1
+    cmd = launched[0]
+    assert "--rebuild-missing" in cmd
+    assert cmd[cmd.index("--limit") + 1] == "2"
+
+
+def test_a_folder_that_is_not_moved_builds_without_the_flag(cfg, monkeypatch) -> None:
+    """The flag stays off unless the folder looks moved and the rebuild is chosen."""
+    launched, _ = _run(cfg, monkeypatch, ["2", "1", "CAR"], free=10**12)
+    assert len(launched) == 1
+    assert "--rebuild-missing" not in launched[0]
 
 
 def test_a_stopped_move_is_not_planned_as_missing(cfg, monkeypatch, capsys) -> None:

@@ -1501,6 +1501,10 @@ class Preflight:
     def with_limit(self, limit: int | None) -> Preflight:
         return replace(self, limit=limit)
 
+    def with_rebuild_missing(self, rebuild_missing: bool = True) -> Preflight:
+        """The same checks, with a moved folder allowed on purpose."""
+        return replace(self, rebuild_missing=rebuild_missing)
+
 
 def preflight(
     plan: Plan,

@@ -1592,10 +1592,12 @@ class Console:
             print(line)
         _info(f"  Measurements kept: {len(plan.measured):,} (those songs skip the measure pass)")
 
-        if pre.moved:
+        moved = pre.moved
+        if moved:
             # Found by the 2026-12-10 review: the screen offered a build the
-            # CLI refuses when the folder looks moved, and said nothing about
-            # how to make the copies again on purpose.
+            # CLI refuses when the folder looks moved. It now offers the same
+            # way out the command line has -- a build with --rebuild-missing --
+            # as a choice below, never as an assumption (Grey, 2026-12-10).
             _warn(
                 f"{pre.missing:,} of the {pre.recorded:,} copies the Car ledger records are "
                 f"not in {root}."
@@ -1604,8 +1606,6 @@ class Console:
                 "Was the folder moved? Put it back: the files are there, and this "
                 "build would make them all again."
             )
-            _info("To make them all again on purpose: musaeus edition-build car --rebuild-missing")
-            return
 
         if not (plan.bake or plan.move or plan.retag or plan.remove or plan.adopt):
             if plan.blocked:
@@ -1627,23 +1627,34 @@ class Console:
             )
             return
 
-        # default="2" is Back, not the first entry: a piped or exhausted
-        # stdin must not choose a build. Same idiom as the Misc menu.
-        choice = _choose(
-            "Car edition",
-            [
+        # A moved folder gets the command line's way out as menu entries:
+        # both builds pass --rebuild-missing, and only when chosen. default="2"
+        # is still Back, so a piped or exhausted stdin chooses nothing. Same
+        # idiom as the Misc menu.
+        if moved:
+            options = [
+                # No count here: pre.missing counts every ledger copy that is
+                # gone, and a copy whose master is gone too cannot be baked.
+                # The plan above already says how many this build would make.
+                "Build everything again (--rebuild-missing)",
+                "Build the first N now (--rebuild-missing)",
+                "Back — build nothing",
+            ]
+        else:
+            options = [
                 "Build everything",
                 "Build the first N now (resumable)",
                 "Back — build nothing",
-            ],
-            default="2",
-        )
+            ]
+        choice = _choose("Car edition", options, default="2")
         try:
             idx = int(choice)
         except ValueError:
             return
         if idx == 2:
             return
+        if moved:
+            pre = pre.with_rebuild_missing()
 
         limit = None
         if idx == 1:
@@ -1695,6 +1706,11 @@ class Console:
             # including the ones it makes again (CodeRabbit, #372): name the
             # count, not a cause the plan cannot state.
             _warn(f"This will also delete {deletes:,} copy(ies) before it bakes.")
+        if pre.rebuild_missing:
+            _warn(
+                "The folder looks moved: this build makes every missing copy again "
+                "(--rebuild-missing)."
+            )
         _info("It pauses while you use the machine, and a stopped build carries on next time.")
         if _prompt("Type CAR to confirm").strip() != "CAR":
             _info("Not built. The plan above is unchanged.")
@@ -1703,6 +1719,8 @@ class Console:
         cmd = [sys.executable, "-m", "musaeus.cli", "edition-build", "car"]
         if limit is not None:
             cmd += ["--limit", str(limit)]
+        if pre.rebuild_missing:
+            cmd += ["--rebuild-missing"]
         _info("Running: " + " ".join(cmd[1:]))
         _info("Ctrl-C stops it; finished copies are kept and skipped next time.")
         try:
