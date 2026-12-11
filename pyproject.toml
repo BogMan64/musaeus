@@ -30,6 +30,7 @@ fuzzy = [
 bpm = [
     "essentia",
 ]
+llm = ["openai>=1.40"]  # for musaeus/freebuff_api.py only; the pipeline needs no SDK
 
 [project.scripts]
 musaeus = "musaeus.cli:main"
