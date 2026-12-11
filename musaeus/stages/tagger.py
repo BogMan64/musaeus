@@ -420,6 +420,31 @@ def _write_tags_in_place(path: Path, changes: dict[str, str], ext: str | None = 
     return True
 
 
+def album_change(db_row: dict, file_tags: dict[str, str]) -> str | None:
+    """The ALBUM tag the catalogue wants, or None when the file already says it.
+
+    One rule, two callers: the tagger writes it with the rest of the metadata,
+    and album-sync writes it alone after album-fill has corrected the catalogue
+    (a fill lands after the tagger has run, so the file would keep the old
+    album until the next run). "" in the value removes the tag.
+
+    The catalogue's album wins when it has one. When it has none, a playlist's
+    name in the tag is a source-folder artefact and is removed (Grey,
+    2026-10-03), and so is an album the arrival check cleared -- left in the
+    tag, a rebuild from the files would bring it back (Codex review of #229).
+    An empty catalogue album never clears a real one it did not clear.
+    """
+    db_val = str(db_row.get("album") or "").strip()
+    file_val = str(file_tags.get("album") or "").strip()
+    if db_val:
+        return db_val if db_val != file_val else None
+    if is_playlist_album(file_tags.get("album")):
+        return ""
+    if str(db_row.get("album_verified_at") or "").startswith(CLEARED_BY_CHECK) and file_val:
+        return ""
+    return None
+
+
 # ── Tagger Stage ──────────────────────────────────────────────────────────────
 
 
@@ -499,7 +524,6 @@ class TaggerStage(BaseStage):
         # tagger put it into the file on every pass, and a strip was undone by
         # the next run. Leaving it here would keep the numbers coming back.
         field_map = {
-            "album": "album",
             "title": "title",
             "genre": "genre",
             "year": "year",
@@ -510,22 +534,12 @@ class TaggerStage(BaseStage):
             if db_val and db_val != file_val:
                 changes[db_field] = db_val
 
-        # A playlist's name in the ALBUM tag is a source-folder artefact, not an
-        # album (Grey, 2026-10-03). Act 1 no longer lets one into the catalogue;
-        # where the catalogue has no album, the leftover tag is removed so it
-        # cannot come back on a rebuild from the files. A real album is never
-        # touched, and the catalogue's album, when there is one, wins above.
-        if not str(db_row.get("album") or "").strip() and is_playlist_album(file_tags.get("album")):
-            changes["album"] = ""
-        # The same for an album the arrival check cleared (album-fill): left in
-        # the tag, a rebuild from the files would bring it back (Codex review of
-        # #229). The organize that follows files the song as Unsorted.
-        if (
-            not str(db_row.get("album") or "").strip()
-            and str(db_row.get("album_verified_at") or "").startswith(CLEARED_BY_CHECK)
-            and str(file_tags.get("album") or "").strip()
-        ):
-            changes["album"] = ""
+        # album has its own rule: the catalogue's album wins, and a playlist
+        # name or a cleared arrival is removed when the catalogue holds none
+        # (album_change, shared with album-sync).
+        want_album = album_change(db_row, file_tags)
+        if want_album is not None:
+            changes["album"] = want_album
 
         # ── the two forms of the artist name ──────────────────────────────
         #

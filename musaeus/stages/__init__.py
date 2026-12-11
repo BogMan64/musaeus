@@ -86,8 +86,8 @@ Act 3, its original position:
   Act 3 (Canonicalize/Finalize): Canonicalize → Finalize → BPM → Forge →
          Tagger → Organize → Audit
   Enrichment (default-on, moved from on-demand-only 2026-08-17): Enrich →
-         MBEnrich → AcousticID → MBWork → AlbumFill → TitleComplete →
-         IdentityTag → HoldExpiry
+         MBEnrich → AcousticID → MBWork → AlbumFill → AlbumSync →
+         TitleComplete → IdentityTag → HoldExpiry
 (Order as run on 2026-11-11; the lists below are the authority.)
 See ACT1_INTAKE_CORRECTION / ACT2_DEDUP_STAGING / ACT3_CANONICALIZE_FINALIZE
 / ENRICHMENT below for the named building blocks and the reasoning behind
@@ -144,6 +144,7 @@ and before GenreValidate.
 from .acousticid import AcousticIDStage
 from .acoustid_name import AcoustIDNameStage
 from .album_fill import AlbumFillStage
+from .album_sync import AlbumSyncStage
 from .albumart import AlbumArtStage
 from .artist_consolidate import ArtistConsolidateStage
 from .audit import AuditStage
@@ -219,6 +220,7 @@ __all__ = [
     "NearDupeStage",
     "AcousticIDStage",
     "AlbumFillStage",
+    "AlbumSyncStage",
     "TitleCompleteStage",
     "IdentityTagStage",
     "HoldExpiryStage",
@@ -440,6 +442,12 @@ ENRICHMENT: list[type] = [
     # three album scripts of 2026-09, wired in). Before IdentityTag, so the
     # album is settled before identity is written to the files.
     AlbumFillStage,
+    # Immediately after the stage that changes the catalogue's album: AlbumFill
+    # runs after Act 3's tagger, so a fill (or a cleared arrival) reached the
+    # catalogue one pass late and the master and its copies kept the old album
+    # until the next run (measured 2026-12-11: 158 files in the 1,000-song
+    # trial). This writes the final album into the master and its copies now.
+    AlbumSyncStage,
     # Cut-short titles finished from the MusicBrainz recording (Grey, 2026-10-06).
     TitleCompleteStage,
     # LAST. It writes identity to the FILES, so it must run after everything
@@ -527,4 +535,5 @@ ENRICH_PIPELINE: list[type] = [
     AcousticIDStage,
     MBWorkStage,
     AlbumFillStage,
+    AlbumSyncStage,
 ]

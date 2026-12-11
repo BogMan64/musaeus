@@ -245,6 +245,33 @@ def record(conn: sqlite3.Connection, copy: Copy) -> None:
     conn.commit()
 
 
+def record_master_mtime(
+    conn: sqlite3.Connection, edition: str, master_hash: str, mtime_ns: int
+) -> bool:
+    """Say a copy has caught up with its master, and commit. True when it changed.
+
+    A build retags a copy whose recorded master mtime differs from the
+    master's -- the whole copy rewritten for tags it may already hold. A copy
+    brought current OUTSIDE a build (album-sync writes the settled album into
+    it) records the master's mtime here, so that retag never happens.
+
+    False for a record that is already current, or is not there at all: there
+    is nothing to update, and nothing to invent.
+    """
+    row = conn.execute(
+        "SELECT master_mtime_ns FROM edition_copies WHERE edition = ? AND master_hash = ?",
+        (edition, master_hash),
+    ).fetchone()
+    if row is None or row[0] == mtime_ns:
+        return False
+    conn.execute(
+        "UPDATE edition_copies SET master_mtime_ns = ? WHERE edition = ? AND master_hash = ?",
+        (mtime_ns, edition, master_hash),
+    )
+    conn.commit()
+    return True
+
+
 def forget(conn: sqlite3.Connection, edition: str, master_hash: str) -> None:
     conn.execute(
         "DELETE FROM edition_copies WHERE edition = ? AND master_hash = ?", (edition, master_hash)

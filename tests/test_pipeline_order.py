@@ -19,6 +19,7 @@ from musaeus.stages import DEFAULT_PIPELINE
 from musaeus.stages.acousticid import AcousticIDStage
 from musaeus.stages.acoustid_name import AcoustIDNameStage
 from musaeus.stages.album_fill import AlbumFillStage
+from musaeus.stages.album_sync import AlbumSyncStage
 from musaeus.stages.albumart import AlbumArtStage
 from musaeus.stages.artist_consolidate import ArtistConsolidateStage
 from musaeus.stages.audit import AuditStage
@@ -120,6 +121,10 @@ def test_enrichment_is_default_on_and_positioned_last():
     # Album fill reads the fingerprint AcoustID stores, and must settle the
     # album before identity is written to the files.
     assert _index(AcousticIDStage) < _index(AlbumFillStage) < _index(IdentityTagStage)
+    # The catalogue's final album reaches the files in the same run: album-fill
+    # settles it AFTER the tagger, so without this the master and its copies
+    # kept the old album until the next run (2026-12-11).
+    assert _index(AlbumFillStage) < _index(AlbumSyncStage) < _index(IdentityTagStage)
     assert _index(MBEnrichStage) < _index(IdentityTagStage), (
         "identity is written to the files last, after everything that "
         "resolves it -- otherwise it writes what the run is about to learn"
@@ -195,6 +200,10 @@ def test_full_default_pipeline_order_matches_current_design():
         # Grey, 2026-10-03: the 2026-09 album scripts wired in, after the
         # fingerprint they read and before identity is written to the files.
         AlbumFillStage,
+        # Writes the album album-fill has just settled into the masters and
+        # their edition copies: the tagger ran long before it, so the file
+        # would otherwise keep the old album for a whole run.
+        AlbumSyncStage,
         # Grey, 2026-10-06: titles cut short at the source finished from the
         # MusicBrainz recording, before identity is written to the files.
         TitleCompleteStage,

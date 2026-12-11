@@ -510,6 +510,36 @@ def copy_tags(master: Path, copy: Path, marker: str | None) -> None:
     dst.save()
 
 
+def carries_master_tags(master: Path, copy: Path) -> bool:
+    """True when *copy* already holds every tag copy_tags would give it.
+
+    A copy's record says how old it is by its master's mtime, and a build
+    retags the WHOLE copy when they differ. So that record may be moved to the
+    master's current mtime only when the copy has really caught up -- every
+    tag copy_tags would copy is there, unchanged. The master's gain and
+    measurement tags are never expected on a copy, and the copy's own marker
+    and encoder notes (iTunSMPB) are its own.
+    """
+    from mutagen.mp4 import MP4
+
+    from .master_measurements import KEY as MEASURED_KEY
+
+    try:
+        src = MP4(master).tags or {}
+        dst = MP4(copy).tags or {}
+    except Exception:  # noqa: BLE001 -- unreadable: not a copy we may call current
+        return False
+    # Exactly what copy_tags would leave: the master's tags less the ones a
+    # copy must never carry, plus the copy's own marker and encoder notes.
+    expected = {
+        k for k in src if not _GAIN_TAG_RE.match(k) and k not in (MEASURED_KEY, MARKER_KEY)
+    }
+    own = {k for k in dst if k == MARKER_KEY or (_GAIN_TAG_RE.match(k) and "itunsmpb" in k.lower())}
+    if set(dst) - own != expected:
+        return False
+    return all(dst[k] == src[k] for k in expected)
+
+
 def read_marker(path: Path) -> str | None:
     """The edition marker on *path*, or None when it carries none."""
     from mutagen.mp4 import MP4

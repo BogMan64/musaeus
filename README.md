@@ -208,7 +208,7 @@ stage.
 | **Act 1** intake | preflight, ingest, permissions, sentinel, deny-list, scholar, acoustid-name, health, corrupt, albumart, normalize, spellcheck, sanitize, artist-consolidate, various-artists-fix, tribute-quarantine, genre-validate | files are registered, hashed by their decoded audio, read for tags; damaged files go to QUARANTINE; names and genres are settled |
 | **Act 2** duplicates | cross-dupe, neardupe, dupe-resolver, classical-composer | copies of one recording are found; the keep rule picks one; the others move to the system trash |
 | **Act 3** library | canonicalize, finalize, bpm, forge, tagger, organize, audit | lossless → ALAC, lossy → AAC; the file becomes a master in `ALAC-Archival`; loudness is measured; tags and folders are set |
-| **Enrichment** | enrich, mb_enrich, acousticid, mb-work, album-fill, title-complete, identity-tag, hold-expiry | genres, MusicBrainz ids, missing albums; last, the 30-day hold |
+| **Enrichment** | enrich, mb_enrich, acousticid, mb-work, album-fill, album-sync, title-complete, identity-tag, hold-expiry | genres, MusicBrainz ids, missing albums (written to the masters and their copies at once); last, the 30-day hold |
 
 Stages skip what they have already done, so a second run is short. Each run
 writes a report to `RUNS/HANDOFFS/` that names every problem and what it
