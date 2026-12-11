@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from musaeus import edition_build as eb
+from musaeus.db import SET_ASIDE_STATUSES
 from musaeus.edition_ledger import Copy, open_ledger, record
 
 pytestmark = pytest.mark.skipif(
@@ -185,3 +186,56 @@ def test_a_symlinked_directory_inside_the_edition_cannot_escape_it(
     assert any(m.path == inside and "outside the edition" in why for m, why in plan.blocked)
     assert any(m.path == other for m, _ in plan.bake), "the other master is still planned"
     _assert_contained(plan, edition)
+
+
+def test_a_record_outside_the_edition_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record can name a copy outside the edition and still carry this
+    master's marker. The build must not move it in, retag it or remove it:
+    the copy is not its to touch, so the master is baked into the edition.
+    """
+    masters = tmp_path / "Libraries" / "ALAC-Archival"
+    edition = tmp_path / "Libraries" / "ALAC_Library"
+    elsewhere = tmp_path / "elsewhere"
+    for d in (masters / "A" / "Al", edition, elsewhere):
+        d.mkdir(parents=True)
+    master = masters / "A" / "Al" / "T.m4a"
+    master.write_bytes(b"a real master")
+    stray = elsewhere / "T.m4a"
+    stray.write_bytes(b"its copy, outside the edition")
+
+    conn = _archive([(str(master), "h1")])
+    ledger = open_ledger(tmp_path / "editions.db")
+    record(
+        ledger,
+        Copy(
+            edition="lossless",
+            master_hash="h1",
+            master_path=str(master),
+            master_mtime_ns=None,
+            output_path=str(stray),
+            built_at="2026-12-10T00:00:00Z",
+            achieved_lufs=None,
+            mode="alac",
+        ),
+    )
+    # The stray carries this master's marker, so the record reads as trusted.
+    monkeypatch.setattr(eb.edition_bake, "read_marker", lambda p: eb.marker_for("h1"))
+    try:
+        plan = eb.make_plan(conn, ledger, masters, edition)
+        assert plan.move == [], "a copy outside the edition must not be moved in"
+        assert plan.retag == [] and plan.adopt == []
+        assert str(stray) in plan.outside_edition, "the record is reported, not used"
+        assert any(t == edition / "A" / "Al" / "T.m4a" for _, t in plan.bake), (
+            "the master is baked into the edition again"
+        )
+
+        # Set aside, its master's copy would be removed. Not this one.
+        conn.execute("UPDATE archive SET status = ?", (SET_ASIDE_STATUSES[0],))
+        plan = eb.make_plan(conn, ledger, masters, edition)
+        assert plan.remove == [], "a copy outside the edition must not be removed"
+        assert str(stray) in plan.outside_edition
+    finally:
+        conn.close()
+        ledger.close()

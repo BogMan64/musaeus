@@ -253,6 +253,8 @@ class Plan:
     cannot_place: dict[str, Copy | None] = field(default_factory=dict)
     same_audio: list[Master] = field(default_factory=list)
     outside_masters: list[str] = field(default_factory=list)
+    #: Records whose copy path is outside the edition: left alone, made again.
+    outside_edition: list[str] = field(default_factory=list)
     blocked: list[tuple[Master, str]] = field(default_factory=list)
     #: Damaged copies in the way of a bake, made again over (review of #88,
     #: finding 4).
@@ -388,12 +390,23 @@ def make_plan(
         include_lossy = kind.include_lossy
     plan = Plan(kind_name=kind.name, target_lufs=float(kind.target_i))
     plan.measured = measured_hashes(ledger, kind.recipe_family)
-    recorded = copies(ledger, kind.name)
+    real_edition = Path(os.path.realpath(edition_root))
+    # A record can name a copy outside the edition: the edition was copied to
+    # a new folder and the ledger went with it, or an older build pointed rows
+    # at the library. That copy is not the build's to move or delete, so the
+    # record is dropped here and the master is baked into the edition again
+    # (2026-12-10 review). A moved folder is a different case: its records
+    # name missing files, which looks_moved stops (cli, missing_copies).
+    recorded: dict[str, Copy] = {}
+    for h, c in copies(ledger, kind.name).items():
+        if Path(os.path.realpath(c.output_path)).is_relative_to(real_edition):
+            recorded[h] = c
+        else:
+            plan.outside_edition.append(c.output_path)
     # Resolve both sides: a symlink under the masters root can point outside
     # it. A plain is_relative_to passes the link, and the bake would read a
     # file that is not in the library (2026-12-10 security review).
     real_masters = Path(os.path.realpath(masters_root))
-    real_edition = Path(os.path.realpath(edition_root))
     # Which master holds each place so far, and whose copy the record puts
     # there: two masters meeting at one place, the one already built keeps it.
     place_holder: dict[str, Master] = {}
@@ -1625,6 +1638,11 @@ def plan_lines(plan: Plan, *, workers: int, free: int | None = None) -> list[str
         lines.append(
             f"  Not in masters: {len(plan.outside_masters):,} catalogued row(s) outside "
             f"ALAC-Archival -- skipped"
+        )
+    if plan.outside_edition:
+        lines.append(
+            f"  Not in edition: {len(plan.outside_edition):,} record(s) name a copy outside "
+            f"it -- left alone, made again"
         )
     if free is not None:
         lines.append(f"  Free space    : {free / 1_000_000_000:,.0f} GB")
