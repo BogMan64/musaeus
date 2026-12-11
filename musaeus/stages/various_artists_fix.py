@@ -618,6 +618,9 @@ class VariousArtistsFixStage(BaseStage):
                     "UPDATE archive SET artist = ?, title = ?, file_path = ? WHERE id = ?",
                     (real_artist, clean_title, str(target), row["id"]),
                 )
+            from ..db import repath_validation_issues
+
+            repath_validation_issues(ctx.conn, source, target)
             try:
                 if target != source:
                     target.parent.mkdir(parents=True, exist_ok=True)

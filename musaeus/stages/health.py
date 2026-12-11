@@ -183,6 +183,19 @@ class HealthStage(BaseStage):
             for code, count in sorted(issue_counts.items(), key=lambda x: -x[1]):
                 result.notes.append(f"  {code}: {count}")
 
+        if not dry_run:
+            # A retired check leaves its rows behind for ever otherwise: the
+            # 2026-12-08 audit found 6,581 MISSING_TRACK rows still being
+            # counted after the code stopped emitting them.
+            from ..db import RETIRED_ISSUE_CODES, purge_retired_issues
+
+            purged = purge_retired_issues(ctx.conn)
+            if purged:
+                result.notes.append(
+                    f"Removed {purged} row(s) left by retired check(s): "
+                    f"{', '.join(RETIRED_ISSUE_CODES)}."
+                )
+
         ctx.record_stage(result)
         return result
 

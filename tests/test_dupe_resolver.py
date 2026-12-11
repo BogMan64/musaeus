@@ -183,6 +183,42 @@ def _stage_duplicate_pair(
     ctx.conn.commit()
 
 
+class TestMovesCarryTheirHealthRows:
+    def test_a_losers_issues_follow_it_to_review(self, ctx):
+        """The loser physically moves, so its validation rows must move too.
+
+        This stage rewrote file_path without them until 2026-12-08; by then
+        14,111 DUPE_MOVED_FOR_REVIEW rows had piled up in validation_issues
+        naming paths that no longer existed.
+        """
+        high = _make_archive_row(
+            ctx, "keep.flac", "Artist", "Album", "Title", bitrate=900_000, size_bytes=500
+        )
+        low = _make_archive_row(
+            ctx, "lose.m4a", "Artist", "Album", "Title", bitrate=128_000, size_bytes=200
+        )
+        _stage_duplicate_pair(ctx, "health_rows", high, low)
+        ctx.conn.execute(
+            "INSERT INTO validation_issues (file_path, issue, severity) VALUES (?,?,?)",
+            (str(low), "LOW_QUALITY", "warning"),
+        )
+        ctx.conn.commit()
+
+        DupeResolverStage().execute(ctx)
+
+        moved = ctx.conn.execute(
+            "SELECT file_path FROM archive WHERE status = 'DUPE_REVIEW'"
+        ).fetchone()
+        assert moved is not None, "the loser should have been set aside"
+        assert not Path(moved[0]).is_relative_to(ctx.inbox), "it should have moved"
+        issues = [
+            (r[0], r[1]) for r in ctx.conn.execute("SELECT file_path, issue FROM validation_issues")
+        ]
+        assert issues == [(moved[0], "LOW_QUALITY")], (
+            f"issues should be at {moved[0]}, not the path that no longer exists"
+        )
+
+
 class TestDupeResolverSameBatchGroup:
     def test_plan_names_loser_without_moving_it(self, ctx):
         from musaeus.planner import build_plan

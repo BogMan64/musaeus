@@ -217,6 +217,12 @@ class HoldExpiryStage(BaseStage):
         try:
             ctx.log_event("HOLD_EXPIRED", file_path=str(path), stage=self.NAME, note=reason)
             ctx.conn.execute("DELETE FROM archive_tier_hashes WHERE path = ?", (str(path),))
+            # The file is about to stop existing, so its health rows must go
+            # too: left behind they outlive the file and are reported for ever
+            # (78,093 such rows by 2026-12-08).
+            from ..db import drop_validation_issues
+
+            drop_validation_issues(ctx.conn, path)
             ctx.conn.execute("DELETE FROM archive WHERE id = ?", (row["id"],))
             path.unlink()
         except (OSError, sqlite3.Error):

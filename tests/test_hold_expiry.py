@@ -203,6 +203,26 @@ def test_every_held_folder_is_covered_and_nothing_goes_early(ctx, monkeypatch, p
     assert not song.exists()
 
 
+def test_expiring_a_row_takes_its_health_rows_with_it(ctx, past_the_hold):
+    """The row goes, so the issues have nothing left to describe.
+
+    Before 2026-12-08 they stayed for ever, keyed by a path nothing owned any
+    more; 3,216 ZERO_DURATION/TITLE/ARTIST rows were the deleted-cohort tail.
+    """
+    song = _held(ctx, ctx.config.quarantine / "corrupted", "x.flac", "QUARANTINED", "h1")
+    ctx.conn.execute(
+        "INSERT INTO validation_issues (file_path, issue, severity) VALUES (?,?,?)",
+        (str(song), "ZERO_DURATION", "error"),
+    )
+    ctx.conn.commit()
+
+    HoldExpiryStage().run(ctx)
+
+    assert not song.exists()
+    left = ctx.conn.execute("SELECT COUNT(*) FROM validation_issues").fetchone()[0]
+    assert left == 0, f"{left} issue row(s) survived the file and the row"
+
+
 def test_a_damaged_file_is_not_denied_so_its_replacement_can_arrive(ctx, past_the_hold):
     song = _held(ctx, ctx.config.quarantine / "corrupted", "x.flac", "QUARANTINED", "h1")
 

@@ -587,6 +587,11 @@ class FinalizeStage(BaseStage):
             "UPDATE archive SET file_path = ?, finalized_at = datetime('now') WHERE id = ?",
             (str(dest), row["id"]),
         )
+        # The row moved, so its validation rows move with it. Without this,
+        # every adopted file left its issues at the old path for ever.
+        from ..db import repath_validation_issues
+
+        repath_validation_issues(ctx.conn, source, dest)
         ctx.log_event(
             "FINALIZE_ADOPTED",
             file_path=str(dest),
@@ -824,6 +829,11 @@ class FinalizeStage(BaseStage):
                         """,
                         (str(target), row["id"]),
                     )
+                    # Keep the health rows on the file. finalize was the
+                    # largest source of stranded issues (13,489 moves).
+                    from ..db import repath_validation_issues
+
+                    repath_validation_issues(ctx.conn, source, target)
                 except sqlite3.IntegrityError as exc:
                     logger.error(
                         "[finalize] DB collision for row %s -> %s (%s); "

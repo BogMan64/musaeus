@@ -1075,3 +1075,64 @@ def mb_cache_put_release(conn: sqlite3.Connection, artist_mbid: str, album_key: 
         (artist_mbid, album_key, mbid, 1 if mbid else 0),
     )
     conn.commit()
+
+
+#: A validation row is live when its file is still in the catalogue, and stale
+#: when the path has left it (moved, deleted, purged). One definition, because
+#: the health report, `musaeus report`, `musaeus status` and the cleanup script
+#: all ask this question, and five hand-written copies of it had begun to
+#: drift (2026-12-10 review).
+LIVE_ISSUES = "validation_issues v JOIN archive a ON a.file_path = v.file_path"
+STALE_ISSUES = "validation_issues v LEFT JOIN archive a ON a.file_path = v.file_path"
+
+
+# ── validation issues follow their file ──────────────────────────────────────
+# validation_issues is keyed by file_path. Until 2026-12-08 only organize kept
+# that key true, and 92,389 of 99,413 rows ended up naming files that had moved
+# or gone -- every one of the reports' 12,860 "errors" among them. A stage that
+# rewrites archive.file_path calls the first helper; one that deletes an
+# archive row calls the second. See docs/HEALTH_ISSUES.md.
+
+
+def repath_validation_issues(conn: sqlite3.Connection, old_path, new_path) -> int:
+    """Carry a file's validation rows to its new path; return rows moved.
+
+    The moved file's rows win: a row already at the destination for one of
+    the same issues belongs to whatever was there before, and the FILE THAT
+    NOW SITS THERE is described by the rows that followed it. It is dropped,
+    not moved, because the table is UNIQUE(file_path, issue); without this the
+    UPDATE would raise on the constraint and fail the move just made on disk.
+    """
+    old, new = str(old_path), str(new_path)
+    if old == new:
+        return 0
+    conn.execute(
+        "DELETE FROM validation_issues WHERE file_path = ? AND issue IN "
+        "(SELECT issue FROM validation_issues WHERE file_path = ?)",
+        (new, old),
+    )
+    return conn.execute(
+        "UPDATE validation_issues SET file_path = ? WHERE file_path = ?", (new, old)
+    ).rowcount
+
+
+def drop_validation_issues(conn: sqlite3.Connection, path) -> int:
+    """Remove the validation rows for a file whose archive row is going away."""
+    return conn.execute("DELETE FROM validation_issues WHERE file_path = ?", (str(path),)).rowcount
+
+
+#: Codes no longer emitted by any stage. `health` stopped reporting
+#: MISSING_TRACK when Grey ruled track numbers out (2026-11-27); rows it had
+#: already written stayed behind, and 6,581 were still being counted on
+#: 2026-12-08 because removing a check never removed its rows. This is the one
+#: list: the stage purges it, the report labels it, the cleanup counts it.
+RETIRED_ISSUE_CODES = ("MISSING_TRACK",)
+
+
+def purge_retired_issues(conn: sqlite3.Connection) -> int:
+    """Delete rows written by checks that no longer exist; return the count."""
+    marks = ",".join("?" for _ in RETIRED_ISSUE_CODES)
+    return conn.execute(
+        f"DELETE FROM validation_issues WHERE issue IN ({marks})",
+        RETIRED_ISSUE_CODES,
+    ).rowcount

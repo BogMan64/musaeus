@@ -788,6 +788,11 @@ class CorruptStage(BaseStage):
                                 "file_path=? WHERE file_path=?",
                                 (str(dest), str(file_path)),
                             )
+                            # The row now points at QUARANTINE; its issues must
+                            # follow, or they name a path that no longer exists.
+                            from ..db import repath_validation_issues
+
+                            repath_validation_issues(conn, file_path, dest)
                             # Under the NEW path, where the row now is:
                             # verify_effect joins on it (review of slice B,
                             # finding 3 -- CORRUPT_DETECTED names the old path,
@@ -1014,6 +1019,9 @@ class CorruptStage(BaseStage):
                     "UPDATE archive SET status='QUARANTINED', file_path=? WHERE file_path=?",
                     (str(dest), str(file_path)),
                 )
+                from ..db import repath_validation_issues
+
+                repath_validation_issues(conn, file_path, dest)
             except (sqlite3.IntegrityError, sqlite3.OperationalError) as exc:
                 # The file moved but its row could not follow: put the file
                 # back, so disk and database agree (review of slice B,

@@ -313,6 +313,9 @@ class ClassicalComposerStage(BaseStage):
                 "UPDATE archive SET artist=?, file_path=? WHERE id=?",
                 (composer, str(dst), row["id"]),
             )
+            from ..db import repath_validation_issues
+
+            repath_validation_issues(ctx.conn, src, dst)
             if dst != src:
                 try:
                     shutil.move(str(src), str(dst))

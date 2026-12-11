@@ -282,6 +282,9 @@ class DenyListStage(BaseStage):
                     "finalized_at=NULL WHERE file_path=?",
                     (str(target), str(src)),
                 )
+                from ..db import repath_validation_issues
+
+                repath_validation_issues(ctx.conn, src, target)
                 try:
                     quarantine_dir.mkdir(parents=True, exist_ok=True)
                     if src.exists():

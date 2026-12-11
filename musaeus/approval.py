@@ -477,6 +477,13 @@ def apply_approved_fixes(
                         "AND status NOT IN ('GHOST', 'DELETED')",
                         (entry.suggested_value, entry.current_value),
                     ).rowcount
+                if changed and col == "file_path":
+                    # The sheet may name any archive column, file_path included:
+                    # approving one moved the row and left its validation rows
+                    # at a path that no longer exists (2026-12-08 audit).
+                    from .db import repath_validation_issues
+
+                    repath_validation_issues(conn, entry.file_path, entry.suggested_value)
                 if not changed:
                     report.errors.append(
                         f"{entry.field_name} {entry.current_value!r} -> "

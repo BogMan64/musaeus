@@ -89,6 +89,7 @@ from pathlib import Path
 from ..artist_form import ampersand, folder_artist, sort_form
 from ..canon.protected_artists import PROTECTED_ARTIST_NAMES
 from ..context import RunContext, StageResult
+from ..db import repath_validation_issues
 from ..filing import load as filing_load
 from ..filing import ruling_for
 from ..only_files import scope_sql
@@ -1093,14 +1094,11 @@ class OrganizeStage(BaseStage):
                             f"DELETE FROM {table} WHERE {col} = ?", (str(target_path),)
                         ).rowcount
                     elif table == "validation_issues":
-                        # The moved file's own row wins over a stale twin at the
-                        # destination: it carries the current severity and
-                        # details (Codex review of #208).
-                        stale = ctx.conn.execute(
-                            "DELETE FROM validation_issues WHERE file_path = ? AND issue IN "
-                            "(SELECT issue FROM validation_issues WHERE file_path = ?)",
-                            (str(target_path), str(current_path)),
-                        ).rowcount
+                        # The rule every other mover uses, in one place: the
+                        # destination's own row wins over a stale twin, and the
+                        # moved file's rows follow it (Codex review of #208).
+                        repath_validation_issues(ctx.conn, current_path, target_path)
+                        continue
                     else:
                         stale = 0
                     if stale:

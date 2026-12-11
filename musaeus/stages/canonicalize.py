@@ -1065,7 +1065,7 @@ class CanonicalizeStage(BaseStage):
                            audio_hash_is_arrival = MAX(
                                COALESCE(audio_hash_is_arrival, 0), ?
                            )
-                     WHERE id = ?
+                      WHERE id = ?
                     """,
                     (
                         new_path,
@@ -1076,6 +1076,9 @@ class CanonicalizeStage(BaseStage):
                         row["id"],
                     ),
                 )
+                from ..db import repath_validation_issues
+
+                repath_validation_issues(ctx.conn, old_path, new_path)
             except sqlite3.IntegrityError as exc:
                 logger.error(
                     "[canonicalize] DB collision for row %s -> %s (%s); "

@@ -1678,6 +1678,12 @@ class DupeResolverStage(BaseStage):
                 "UPDATE archive SET status = 'DUPE_REVIEW', file_path = ? WHERE file_path = ?",
                 (str(target), str(source)),
             )
+            # The loser moved, so its health rows move with it. Skipped here
+            # once, this was the second-largest source of stranded issues
+            # (14,111 DUPE_MOVED_FOR_REVIEW events).
+            from ..db import repath_validation_issues
+
+            repath_validation_issues(ctx.conn, source, target)
             try:
                 if self._log is not None:
                     self._log.before_move(str(source), str(target))  # on disk first
