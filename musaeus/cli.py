@@ -3113,7 +3113,13 @@ def main() -> None:
             cfg = get_config()
             conn = open_db(cfg.db_path)
             try:
-                data = _gather(conn)
+                # cfg, not just conn: the car-export count lives in
+                # editions.db since 2026-09-28, and car_copy_count cannot
+                # find that ledger without the config. Called without it, the
+                # report fell back to archive.car_export_path (empty since the
+                # ledger took over) and printed "Car export 0" beside
+                # `musaeus status`'s 7,972.
+                data = _gather(conn, cfg)
             finally:
                 conn.close()
             if getattr(args, "json", False):

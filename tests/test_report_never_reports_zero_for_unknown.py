@@ -23,6 +23,7 @@ has to say so.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sqlite3
 from pathlib import Path
@@ -59,13 +60,13 @@ def db_with_pending(tmp_path) -> sqlite3.Connection:
     return conn
 
 
-def test_pending_duplicates_are_counted_not_swallowed(db_with_pending) -> None:
+def test_pending_duplicates_are_counted_not_swallowed(db_with_pending, tmp_path) -> None:
     """Three groups pending, one exact and two near.
 
     Under the old code every one of these read 0: the `type` query raised
     and the shared handler zeroed the two that had worked.
     """
-    d = report._gather(db_with_pending)
+    d = report._gather(db_with_pending, _FakeConfig(tmp_path))
     assert d["dupe_pending"] == 3
     assert d["dupe_exact"] == 1
     assert d["dupe_near"] == 2
@@ -74,7 +75,7 @@ def test_pending_duplicates_are_counted_not_swallowed(db_with_pending) -> None:
 def test_the_report_actually_prints_the_warning(db_with_pending, capsys, tmp_path) -> None:
     """The count reaching the dict is not enough -- the renderer drops the
     line when the count is falsy, which is how a zero hid 2,862 groups."""
-    d = report._gather(db_with_pending)
+    d = report._gather(db_with_pending, _FakeConfig(tmp_path))
     report._print_report(d, _FakeConfig(tmp_path))
     out = capsys.readouterr().out
     assert "dupe group(s) pending" in out
@@ -88,7 +89,7 @@ def test_a_count_that_cannot_be_taken_is_unknown_not_zero(tmp_path, capsys) -> N
     conn.execute("DROP TABLE duplicates")
     conn.commit()
 
-    d = report._gather(conn)
+    d = report._gather(conn, _FakeConfig(tmp_path))
     assert d["dupe_pending"] is None, "a failed count must be None, not 0"
 
     report._print_report(d, _FakeConfig(tmp_path))
@@ -107,12 +108,57 @@ def test_one_broken_query_does_not_zero_the_others(tmp_path) -> None:
         ("grp-1", "/x/a.m4a", None, 1.0, "pending", "run-1", "2026-09-01T00:00:00Z"),
     )
     conn.commit()
-    d = report._gather(conn)
+    d = report._gather(conn, _FakeConfig(tmp_path))
     # duplicate_type IS NULL, so the EXACT/NEAR counts are legitimately 0
     # while the overall pending count is 1. The overall count must survive.
     assert d["dupe_pending"] == 1
     assert d["dupe_exact"] == 0
     assert d["dupe_near"] == 0
+
+
+def test_the_report_command_passes_the_config_to_gather() -> None:
+    """Another confident zero, found 2026-12-08 by comparing two screens.
+
+    `musaeus report` printed "Car export 0" while `musaeus status` printed
+    7,972 for the same library. The count comes from editions.db, and
+    car_copy_count needs the config to find it; the report's call site
+    passed only the connection, so it fell back to archive.car_export_path
+    -- a column the car builder stopped writing when the ledger took over.
+
+    No unit test of _gather could catch that: passing (conn, cfg) was always
+    correct. The defect was the argument at the CLI call site, so that is
+    what this guard reads.
+    """
+    cli_path = Path(__file__).resolve().parent.parent / "musaeus" / "cli.py"
+    tree = ast.parse(cli_path.read_text(encoding="utf-8"))
+
+    branches = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare)
+        and isinstance(node.test.left, ast.Name)
+        and node.test.left.id == "command"
+        and any(
+            isinstance(side, ast.Constant) and side.value == "report"
+            for side in node.test.comparators
+        )
+    ]
+    assert branches, "the report command branch moved; update this guard"
+
+    calls = [
+        call
+        for branch in branches
+        for call in ast.walk(ast.Module(body=branch.body, type_ignores=[]))
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "_gather"
+    ]
+    assert calls, "the report command no longer calls _gather"
+    assert all(len(call.args) == 2 for call in calls), (
+        "the report command must pass the config: car counts are recorded in "
+        "editions.db, and without it the report prints a confident 0"
+    )
 
 
 class _FakeConfig:

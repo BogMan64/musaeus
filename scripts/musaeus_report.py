@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import get_config
-from musaeus.db import open_db
+from musaeus.db import LIVE_ISSUES, STALE_ISSUES, open_db
 from musaeus.dedupe import ACTED_ON_SQL
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -53,7 +53,16 @@ def _row(label: str, value: int, total: int, width: int = 28) -> str:
 # ── Data gathering ────────────────────────────────────────────────────────────
 
 
-def _gather(conn, cfg=None) -> dict:  # type: ignore[type-arg]
+def _gather(conn, cfg) -> dict:  # type: ignore[type-arg]
+    """Collect the dashboard's numbers.
+
+    `cfg` is required rather than optional on purpose. The car-export count
+    lives in editions.db, and a None config made car_copy_count fall back to
+    archive.car_export_path — a column the car builder stopped writing when
+    the ledger took over — so the report printed a confident "0" beside
+    `musaeus status`'s 7,972 (2026-12-08). A caller that cannot supply a
+    config should fail here, loudly, rather than report a zero.
+    """
     d: dict = {}
 
     # ── Pipeline status ───────────────────────────────────────────────────────
@@ -182,15 +191,21 @@ def _gather(conn, cfg=None) -> dict:  # type: ignore[type-arg]
             d[key] = None
 
     # ── Health / validation issues ────────────────────────────────────────────
+    # Live rows only. A row whose path left the catalogue describes a file that
+    # is gone; counting it made this dashboard report 12,860 "errors" against
+    # a library with none (docs/HEALTH_ISSUES.md).
     try:
         d["health_errors"] = conn.execute(
-            "SELECT COUNT(*) FROM validation_issues WHERE severity='error'"
+            f"SELECT COUNT(*) FROM {LIVE_ISSUES} WHERE v.severity='error'"
         ).fetchone()[0]
         d["health_warnings"] = conn.execute(
-            "SELECT COUNT(*) FROM validation_issues WHERE severity='warning'"
+            f"SELECT COUNT(*) FROM {LIVE_ISSUES} WHERE v.severity='warning'"
+        ).fetchone()[0]
+        d["health_stale"] = conn.execute(
+            f"SELECT COUNT(*) FROM {STALE_ISSUES} WHERE a.id IS NULL"
         ).fetchone()[0]
     except Exception:
-        d["health_errors"] = d["health_warnings"] = 0
+        d["health_errors"] = d["health_warnings"] = d["health_stale"] = 0
 
     # Auditor flagged (may not exist yet)
     try:
@@ -295,6 +310,11 @@ def _print_report(d: dict, cfg, wide: bool = False) -> None:
     if d["health_warnings"]:
         pending_items.append(
             f"  ⚠  {d['health_warnings']} health warning(s)  → `musaeus health-report`"
+        )
+    if d.get("health_stale"):
+        pending_items.append(
+            f"  ↳  {d['health_stale']:,} stale issue row(s) for files no longer in the "
+            "catalogue  → `python3 scripts/musaeus_health_cleanup.py`"
         )
     if d["auditor_flagged"]:
         pending_items.append(
