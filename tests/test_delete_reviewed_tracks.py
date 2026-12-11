@@ -50,6 +50,10 @@ def vault(tmp_path, monkeypatch):
         "CREATE TABLE events (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, ts TEXT, "
         "event_type TEXT, file_path TEXT, old_value TEXT, new_value TEXT, note TEXT)"
     )
+    conn.execute(
+        "CREATE TABLE validation_issues (file_path TEXT, issue TEXT, severity TEXT, "
+        "PRIMARY KEY (file_path, issue))"
+    )
     conn.commit()
     conn.close()
     led = tmp_path / "_db_backups" / "hash_index.db"
@@ -506,6 +510,34 @@ def test_every_editions_copy_goes_with_the_master(vault):
     led = sqlite3.connect(vault / "_db_backups" / "editions.db")
     assert led.execute("SELECT COUNT(*) FROM edition_copies").fetchone()[0] == 0
     led.close()
+
+
+def test_the_files_health_issues_go_with_its_row(vault):
+    """validation_issues is keyed by file_path: a row left behind describes a
+    file that no longer exists, which by 2026-12-08 was 78,093 rows."""
+    rel = "Rock/Blur/Parklife/Blur - Song 2.m4a"
+    master = vault / "Libraries" / "ALAC-Archival" / rel
+    hb = _tone(master, "b")
+    conn = sqlite3.connect(vault / "musaeus.db")
+    conn.execute(
+        "INSERT INTO archive (id, artist, title, status, audio_hash, file_path) "
+        "VALUES (1, 'Blur', 'Song 2', 'CATALOGUED', ?, ?)",
+        (hb, str(master)),
+    )
+    conn.execute(
+        "INSERT INTO validation_issues (file_path, issue, severity) VALUES (?,?,?)",
+        (str(master), "MISSING_ALBUM", "warning"),
+    )
+    conn.commit()
+    conn.close()
+
+    r = _run(vault, [1])
+
+    assert r.returncode == 0, r.stderr
+    conn = sqlite3.connect(vault / "musaeus.db")
+    left = conn.execute("SELECT COUNT(*) FROM validation_issues").fetchone()[0]
+    conn.close()
+    assert left == 0, f"{left} issue row(s) outlived their archive row"
 
 
 def _marked(path: Path, edition: str, h: str) -> Path:

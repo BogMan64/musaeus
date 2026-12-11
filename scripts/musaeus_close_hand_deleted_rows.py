@@ -54,7 +54,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from musaeus.config import get_config  # noqa: E402
-from musaeus.db import deny_hash, ensure_deny_list, log_event, open_hash_index  # noqa: E402
+from musaeus.db import (  # noqa: E402
+    deny_hash,
+    drop_validation_issues,
+    ensure_deny_list,
+    log_event,
+    open_hash_index,
+)
 from musaeus.stages.hold_expiry import keeper_in_library  # noqa: E402
 
 # The folders come from the MUSAEUS settings (no personal paths in the repository).
@@ -220,6 +226,8 @@ def main() -> int:
                 note=NOTE,
             )
             conn.execute("DELETE FROM archive_tier_hashes WHERE path = ?", (r["file_path"],))
+            # The row goes, so its health rows have nothing left to describe.
+            drop_validation_issues(conn, r["file_path"])
             conn.execute("DELETE FROM archive WHERE id = ?", (r["id"],))
     except (OSError, sqlite3.Error):
         ledger.rollback()

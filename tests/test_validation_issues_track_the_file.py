@@ -78,6 +78,20 @@ def _assigns_file_path(sql: str) -> bool:
     return False
 
 
+def _deletes_an_archive_row(sql: str) -> bool:
+    """True for a DELETE that selects archive rows; a table wipe is not one."""
+    return bool(re.search(r"DELETE\s+FROM\s+archive\b[^;]*?\bWHERE\b", sql, re.I | re.S))
+
+
+def _calls(node: ast.AST, name: str) -> bool:
+    """True when the function body calls *name*, as `name(...)` or `db.name(...)`."""
+    return any(
+        isinstance(n, ast.Call)
+        and (getattr(n.func, "id", None) or getattr(n.func, "attr", None)) == name
+        for n in ast.walk(node)
+    )
+
+
 def test_every_function_that_rewrites_a_path_carries_the_issues() -> None:
     """The guard for the tenth mover.
 
@@ -110,16 +124,47 @@ def test_every_function_that_rewrites_a_path_carries_the_issues() -> None:
             ]
             if not rewrites:
                 continue
-            carries = any(
-                isinstance(n, ast.Call)
-                and (getattr(n.func, "id", None) or getattr(n.func, "attr", None))
-                == "repath_validation_issues"
-                for n in ast.walk(node)
-            )
-            if not carries:
+            if not _calls(node, "repath_validation_issues"):
                 offenders.append(f"{source.name}:{node.lineno} {node.name}")
     assert not offenders, (
         f"these functions rewrite archive.file_path without carrying validation_issues: {offenders}"
+    )
+
+
+def test_every_function_that_deletes_an_archive_row_drops_its_issues() -> None:
+    """The guard for the deleter, as the one above is for the mover.
+
+    A row and its issues must not outlive each other: four purge scripts
+    deleted archive rows and left the issues behind, and by 2026-12-08 that was
+    most of the 78,093 rows naming files that no longer existed. A function
+    that deletes a row calls drop_validation_issues for its path.
+
+    A whole-table wipe is not a row delete: rebuild.py clears the table and
+    replays the events, so the paths that come back keep their rows.
+    """
+    repo = Path(__file__).resolve().parent.parent
+    exempt = {"musaeus/rebuild.py"}
+    offenders: list[str] = []
+    for folder in ("musaeus", "scripts"):
+        for source in sorted((repo / folder).rglob("*.py")):
+            rel = source.relative_to(repo).as_posix()
+            if rel in exempt:
+                continue
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                deletes = [
+                    n.value
+                    for n in ast.walk(node)
+                    if isinstance(n, ast.Constant)
+                    and isinstance(n.value, str)
+                    and _deletes_an_archive_row(n.value)
+                ]
+                if deletes and not _calls(node, "drop_validation_issues"):
+                    offenders.append(f"{rel}:{node.lineno} {node.name}")
+    assert not offenders, (
+        f"these functions delete archive rows without dropping validation_issues: {offenders}"
     )
 
 

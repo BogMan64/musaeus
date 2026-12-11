@@ -71,7 +71,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from musaeus.config import MusicConfig  # noqa: E402
-from musaeus.db import deny_hash  # noqa: E402
+from musaeus.db import deny_hash, drop_validation_issues  # noqa: E402
 from musaeus.editions import master_path_for  # noqa: E402
 from musaeus.recording_identity import not_this_recording  # noqa: E402
 
@@ -478,6 +478,8 @@ def main() -> int:
                         conn.execute(
                             "DELETE FROM duplicates WHERE audio_hash = ?" + not_decided, (h,)
                         )
+            # The row goes, so its health rows have nothing left to describe.
+            drop_validation_issues(conn, row["file_path"])
             conn.execute("DELETE FROM archive WHERE id=?", (i,))
         n_rows += 1
 

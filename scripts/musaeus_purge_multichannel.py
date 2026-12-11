@@ -50,7 +50,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import MusicConfig, get_config  # noqa: E402
-from musaeus.db import open_db  # noqa: E402
+from musaeus.db import drop_validation_issues, open_db  # noqa: E402
 
 CSV_FIELDS = ["reason", "codec", "bitrate_kbps", "sample_rate", "channels", "duration_sec", "path"]
 
@@ -207,7 +207,7 @@ def _purge_row(
     channels: int | None,
     note: str,
 ) -> None:
-    """Remove one archive row, its duplicates entries and its ledger entry.
+    """Remove one archive row, its health rows, its duplicates entries and its ledger entry.
 
     All three together: a row removed while its ledger entry survives is
     precisely the condition that produced the 2026-08-17/18 dupe cascade
@@ -215,6 +215,7 @@ def _purge_row(
     and quarantined the next honest copy of that audio.
     """
     path = str(row["file_path"])
+    drop_validation_issues(conn, path)
     conn.execute("DELETE FROM archive WHERE rowid = ?", (row["rid"],))
     conn.execute("DELETE FROM duplicates WHERE file_path = ?", (path,))
     conn.execute(

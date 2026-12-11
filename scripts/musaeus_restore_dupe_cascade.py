@@ -64,6 +64,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import MusicConfig, get_config  # noqa: E402
+from musaeus.db import drop_validation_issues  # noqa: E402
 
 QUARANTINE_SEGMENT = "DUPES_MOVED"  # pre-2026-09-20: DUPES_MOVED_FOR_REVIEW
 
@@ -188,6 +189,8 @@ def _prune_stale_quarantine_rows(
             continue
         dropped += 1
         if apply:
+            # The row goes, so its health rows have nothing left to describe.
+            drop_validation_issues(conn, r["file_path"])
             conn.execute("DELETE FROM archive WHERE rowid = ?", (r["rid"],))
             conn.execute("DELETE FROM duplicates WHERE file_path = ?", (r["file_path"],))
             if cfg.hash_index_path.exists():
