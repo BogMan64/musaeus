@@ -32,6 +32,7 @@ from musaeus.safety.manifest import (
     read_tags,
 )
 from musaeus.safety.mutation import (
+    ROLLBACK_FAILED,
     MutationBoundary,
     PreconditionError,
     RollbackFailedError,
@@ -344,6 +345,51 @@ class TestF1_RestoreTags:
         boundary.rollback()
 
         assert read_tags(song) == before
+
+    def test_a_tag_restore_failure_is_recorded_and_the_other_operations_are_restored(
+        self, tmp_path, monkeypatch
+    ):
+        lib = tmp_path / "lib"
+        song = _tagged_audio(lib / "song.m4a")
+        other = lib / "other.txt"
+        other.write_bytes(b"ORIGINAL")
+        boundary, journal = _boundary(lib, tmp_path / "rec", lib, capture_tags=True)
+
+        write_op = boundary.write_bytes(other, b"REPLACEMENT")
+        _retitle(song, "MANGLED")
+        # The tag write is the last operation, so rollback meets it first and
+        # must then go on to restore the byte write behind it.
+        tag_entry = journal.append(
+            operation_kind=OP_TAG_WRITE,
+            item_ref=item_ref_for("song.m4a"),
+            detail={"relative_path": "song.m4a"},
+        )
+        tag_op = tag_entry.operation_id
+
+        def fail(self, target, tags):
+            raise OSError("mutagen refused")
+
+        monkeypatch.setattr(MutationBoundary, "_restore_tags", fail)
+
+        with pytest.raises(RollbackFailedError) as caught:
+            boundary.rollback()
+
+        failures = caught.value.details["failures"]
+        assert len(failures) == 1
+        failure = failures[0]
+        assert failure["operation_id"] == tag_op
+        assert failure["operation_kind"] == OP_TAG_WRITE
+        assert failure["error_type"] == "OSError"
+        assert failure["reason_code"] == "unexpected_error"
+        assert "mutagen refused" in failure["message"]
+
+        result = caught.value.details["result"]
+        assert result.outcome == ROLLBACK_FAILED
+        assert write_op in result.restored
+        assert tag_op not in result.restored
+        assert other.read_bytes() == b"ORIGINAL", (
+            "the earlier byte write must be restored after the tag failure"
+        )
 
     def test_mp3_is_checkpointed_by_copy_and_restored(self, tmp_path):
         """ID3 frames are not plain values; putting them back from the
