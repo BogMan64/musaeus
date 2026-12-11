@@ -198,6 +198,10 @@ def _restore_network_policy():
         yield
     finally:
         gateway.policy = previous
+        # The record of attempts and denials is process-wide as well, so it is
+        # cleared here: no test has to remember, and none inherits evidence
+        # (or a stale denial) from the test before it.
+        gateway.reset()
 
 
 @pytest.fixture(scope="session")

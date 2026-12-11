@@ -19,6 +19,7 @@ from musaeus.network_policy import (
     NetworkDenied,
     NetworkPolicy,
     get_gateway,
+    is_loopback,
     set_policy,
 )
 from tests.transport_denial import TransportAttempted, deny_transport
@@ -61,6 +62,78 @@ class TestGateway:
         with pytest.raises(NetworkDenied):
             gw.check("http://example.com")
         assert not gw.clean
+
+
+class TestLoopbackIsNotEgress:
+    """LOCAL_ONLY names what the policy is for: this machine.
+
+    A model server or a local proxy runs here, so it is allowed and not
+    recorded -- there is no external lookup to evidence. The rule is loopback,
+    never "looks local": a LAN address is a different machine and is still
+    refused, which is the property that keeps this from becoming a hole.
+    """
+
+    def test_a_loopback_target_is_allowed_when_the_caller_asks(self):
+        gw = Gateway()
+        gw.check("http://127.0.0.1:11434/v1", allow_loopback=True)
+        assert gw.clean
+        assert gw.attempts == []
+
+    def test_loopback_without_the_opt_in_is_still_refused(self):
+        """The allowance is named at the call site, never assumed.
+
+        art_sources fetches artwork URLs straight out of iTunes, Deezer and
+        Wikipedia replies, so a caller like that cannot know where a URL
+        points. A global allowance would let a hostile upstream steer a
+        preview into a local service.
+        """
+        gw = Gateway()
+        with pytest.raises(NetworkDenied):
+            gw.check("http://127.0.0.1:11434/v1")
+        assert gw.denials == ["http://127.0.0.1:11434/v1"]
+
+    def test_a_lan_address_is_still_egress_even_when_the_caller_asks(self):
+        """The flag allows this machine only: it must not open the LAN."""
+        gw = Gateway()
+        with pytest.raises(NetworkDenied):
+            gw.check("http://192.168.1.50:11434/v1", allow_loopback=True)
+        assert gw.denials == ["http://192.168.1.50:11434/v1"]
+
+    def test_a_hostname_that_resolves_to_loopback_is_not_assumed_local(self):
+        """No DNS in the policy: only the literal addresses are local."""
+        gw = Gateway()
+        with pytest.raises(NetworkDenied):
+            gw.check("http://localhost.evil.test/v1", allow_loopback=True)
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://127.5.9.4:11434/v1",
+            "http://[::1]:11434/v1",
+            "http://[::ffff:127.0.0.1]:11434/v1",
+            "http://127.1:11434/v1",
+            "http://2130706433:11434/v1",
+            "https://user:pass@127.0.0.1:11434/v1",
+        ],
+    )
+    def test_the_spellings_that_mean_this_machine(self, target):
+        assert is_loopback(target)
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "https://freebuff.com/api/v1/paid",
+            "http://192.168.1.50:11434/v1",
+            "http://10.0.0.5:11434/v1",
+            "http://169.254.169.254/latest/meta-data",  # link-local, not loopback
+            "http://localhost.evil.test/v1",
+            "not a url at all",
+        ],
+    )
+    def test_everything_else_is_egress(self, target):
+        assert not is_loopback(target)
 
 
 class TestTransportDenialHarness:

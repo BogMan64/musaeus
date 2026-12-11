@@ -9,7 +9,9 @@ network today and nothing stops a fourth being added tomorrow without
 anyone remembering this rule.
 
 So the policy is a gateway rather than a convention. Code asks permission
-before connecting, and under LOCAL_ONLY the answer is no.
+before connecting, and under LOCAL_ONLY the answer is no -- unless the
+caller names this machine as its own target, which it has to ask for (see
+`allow_loopback` below).
 
 One detail that matters, learned from the disposable-vault work: several
 stages wrap their network calls in `except Exception`. mb_enrich._search_artist
@@ -27,16 +29,28 @@ Two things follow:
   2. The denial is reported as an attempt, not a failure -- because from
      the policy's point of view, code trying to reach the network during a
      preview is the finding, whether or not the caller noticed.
+
+"Local-only" names what the policy is FOR: this machine. A loopback target
+-- a model server, a local proxy -- is therefore not egress, and a caller
+that knows it means loopback (the LLM client does) may say so by passing
+`allow_loopback=True`. That is opt-in and deliberately not the default:
+several callers fetch URLs that arrive in third-party JSON -- art_sources
+takes artwork URLs straight out of iTunes, Deezer and Wikipedia replies --
+and a global allowance would let a hostile upstream steer a preview into a
+local service. A LAN address is a different machine: egress, always refused.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
+from urllib.parse import urlsplit
 
 
 class NetworkPolicy(Enum):
@@ -62,6 +76,41 @@ class NetworkDenied(RuntimeError):
     """Raised when code attempts transport under LOCAL_ONLY."""
 
 
+def is_loopback(target: str) -> bool:
+    """True when *target* is this machine: 127.0.0.0/8, ::1, or `localhost`.
+
+    Loopback only. A LAN address is another machine and stays egress, so a
+    model server on 192.168.1.50 is still refused under LOCAL_ONLY.
+
+    The odd spellings are deliberate: the resolver accepts `127.1`,
+    `2130706433` and `[::ffff:127.0.0.1]` as this machine, so a policy that
+    called them remote would refuse a connection that never leaves the box
+    and demand a credential for a server that has none.
+    """
+    try:
+        host = urlsplit(target).hostname or ""
+    except ValueError:  # malformed: not local, and the request will say so
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        addr: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(host)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        return addr.is_loopback
+    # inet_aton is the OS's own parser, so it accepts the short and decimal
+    # forms above. A name that is not an address raises OSError.
+    try:
+        return socket.inet_aton(host)[0] == 127
+    except OSError:
+        return False
+
+
 @dataclass
 class Gateway:
     """Holds the policy and records every attempt made through it."""
@@ -71,13 +120,20 @@ class Gateway:
     denials: list[str] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def check(self, target: str) -> None:
+    def check(self, target: str, *, allow_loopback: bool = False) -> None:
         """Ask permission to reach *target*. Raises under LOCAL_ONLY.
 
         The attempt is recorded BEFORE raising, so a caller that wraps this
         in `except Exception` cannot erase the evidence -- see the module
         docstring.
+
+        `allow_loopback` lets a caller whose own target is this machine
+        through without a record: it is not egress. It is off by default and
+        named at the call site, because a caller that fetches URLs from
+        third-party data cannot know where they point.
         """
+        if allow_loopback and is_loopback(target):
+            return
         shown = redact(target)
         with self._lock:
             self.attempts.append(shown)
@@ -91,7 +147,12 @@ class Gateway:
 
     @property
     def clean(self) -> bool:
-        """True when nothing even tried to reach the network."""
+        """True when nothing even tried to reach the network.
+
+        A loopback target a caller explicitly allowed with `allow_loopback`
+        is not recorded here: it never reaches the network, which is the
+        claim this property makes.
+        """
         return not self.attempts
 
     def reset(self) -> None:
@@ -113,9 +174,9 @@ def set_policy(policy: NetworkPolicy) -> None:
     _gateway.policy = policy
 
 
-def check(target: str) -> None:
+def check(target: str, *, allow_loopback: bool = False) -> None:
     """Module-level convenience for call sites."""
-    _gateway.check(target)
+    _gateway.check(target, allow_loopback=allow_loopback)
 
 
 @contextmanager

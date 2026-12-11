@@ -518,3 +518,21 @@ def test_the_composer_is_found_however_the_credit_writes_him(composer, credit):
 def test_our_band_name_is_not_cut_to_a_word_that_matches_another_act(ours, theirs):
     canon = _alias({"paul": "Paul & Paula", "kool": "Kool & The Gang"})
     assert not A._is_ours(theirs, A.Asked(ours, alias=canon)), (ours, theirs)
+
+
+class TestArtworkUrlsFromThirdParties:
+    """Artwork URLs arrive inside iTunes, Deezer and Wikipedia replies.
+
+    The LLM client may reach 127.0.0.1 because it names that allowance
+    itself. This module cannot: it fetches whatever a third party put in its
+    JSON, so a hostile or compromised reply naming a local address must be
+    refused, not fetched. That is the one line that keeps a preview from
+    being steered into a local service.
+    """
+
+    def test_a_loopback_artwork_url_is_refused_under_local_only(self):
+        from musaeus.network_policy import NetworkPolicy, get_gateway, policy
+
+        with policy(NetworkPolicy.LOCAL_ONLY), pytest.raises(A.ArtUnavailable):
+            A._get("http://127.0.0.1:11434/api/version")
+        assert get_gateway().denials == ["http://127.0.0.1:11434/api/version"]
