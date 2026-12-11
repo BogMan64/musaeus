@@ -99,6 +99,11 @@ mode needs locking that Docker Desktop's bind mounts do not reliably give.
 | `ifuse`, `rsync` | `musaeus iphone-sync` | no phone copy |
 | `rich`, `psutil` (Python) | progress bars, memory figure | plain output |
 
+MUSAEUS is tested with ffmpeg 5.1 (Debian 12) and 6.1. There is no
+run-time version pin: `preflight` runs a decode self-test once per installed
+version and stops a real run if it fails. Treat 5.1 as the oldest tested
+version, not a guarantee for older releases.
+
 `musaeus preflight` lists what is missing and the package that provides it.
 
 ---

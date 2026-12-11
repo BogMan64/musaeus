@@ -389,6 +389,10 @@ def make_plan(
     plan = Plan(kind_name=kind.name, target_lufs=float(kind.target_i))
     plan.measured = measured_hashes(ledger, kind.recipe_family)
     recorded = copies(ledger, kind.name)
+    # Resolve both sides: a symlink under the masters root can point outside
+    # it. A plain is_relative_to passes the link, and the bake would read a
+    # file that is not in the library (2026-12-10 security review).
+    real_masters = Path(os.path.realpath(masters_root))
     # Which master holds each place so far, and whose copy the record puts
     # there: two masters meeting at one place, the one already built keeps it.
     place_holder: dict[str, Master] = {}
@@ -412,7 +416,13 @@ def make_plan(
         if h:
             live_hashes.add(h)
         path = Path(r["file_path"])
-        if not path.is_relative_to(masters_root):
+        contained = path.is_relative_to(masters_root) and Path(
+            os.path.realpath(path)
+        ).is_relative_to(real_masters)
+        # The liveness bookkeeping above includes this row on purpose: a
+        # skipped master still counts as live, so its existing copy is kept,
+        # not removed (the test pins this).
+        if not contained:
             plan.outside_masters.append(r["file_path"])
             continue
         mtime = _mtime_ns(path)
