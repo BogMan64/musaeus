@@ -8,6 +8,7 @@ that is not in the library. The planner compares the real paths instead.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -85,3 +86,102 @@ def test_a_symlink_that_points_outside_the_masters_tree_is_skipped(tmp_path: Pat
     assert any(c.master_hash == "h-link" for c in plan.kept), (
         "a skipped master still counts as live, so its existing copy is kept"
     )
+
+
+def _plan(
+    tmp_path: Path,
+    masters: Path,
+    edition: Path,
+    rows: list[tuple[str, str]],
+) -> eb.Plan:
+    conn = _archive(rows)
+    ledger = open_ledger(tmp_path / "editions.db")
+    try:
+        return eb.make_plan(conn, ledger, masters, edition)
+    finally:
+        conn.close()
+        ledger.close()
+
+
+def _assert_contained(plan: eb.Plan, edition: Path) -> None:
+    """Every bake writes under the edition."""
+    real_edition = Path(os.path.realpath(edition))
+    for _, target in plan.bake:
+        real_target = Path(os.path.realpath(target))
+        assert real_target.is_relative_to(real_edition), (
+            f"bake target {target} resolves outside the edition: {real_target}"
+        )
+
+
+def test_a_parent_step_in_the_recorded_path_cannot_escape_the_edition(
+    tmp_path: Path,
+) -> None:
+    """``ALAC-Archival/../ALAC-Archival/x`` passes a plain prefix check.
+
+    Its place is ``edition/../ALAC-Archival/x``, which is the master again:
+    the bake would overwrite the library file. The planner refuses the place.
+    """
+    masters = tmp_path / "Libraries" / "ALAC-Archival"
+    edition = tmp_path / "Libraries" / "ALAC_Library"
+    masters.mkdir(parents=True)
+    edition.mkdir(parents=True)
+
+    inside = masters / "A" / "Al" / "T.m4a"
+    inside.parent.mkdir(parents=True)
+    inside.write_bytes(b"a real master")
+    escaped = masters / ".." / "ALAC-Archival" / "A" / "Al" / "T.m4a"
+
+    other = masters / "B" / "Bl" / "U.m4a"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"another master")
+
+    plan = _plan(
+        tmp_path,
+        masters,
+        edition,
+        [(str(escaped), "h-escaped"), (str(other), "h-other")],
+    )
+
+    assert all(m.path != escaped for m, _ in plan.bake), (
+        "a path with a parent step must not be baked at the master"
+    )
+    assert any(m.path == escaped and "outside the edition" in why for m, why in plan.blocked)
+    assert str(escaped) not in plan.makeable, "a refused place must not go to a budget"
+    assert any(m.path == other for m, _ in plan.bake), "the real master is still planned"
+    _assert_contained(plan, edition)
+
+
+def test_a_symlinked_directory_inside_the_edition_cannot_escape_it(
+    tmp_path: Path,
+) -> None:
+    """``edition/A`` is a link: the place for ``A/Al/T.m4a`` resolves outside."""
+    masters = tmp_path / "Libraries" / "ALAC-Archival"
+    edition = tmp_path / "Libraries" / "ALAC_Library"
+    elsewhere = tmp_path / "elsewhere"
+    masters.mkdir(parents=True)
+    edition.mkdir(parents=True)
+    (elsewhere / "Al").mkdir(parents=True)
+
+    inside = masters / "A" / "Al" / "T.m4a"
+    inside.parent.mkdir(parents=True)
+    inside.write_bytes(b"a real master")
+    other = masters / "B" / "Bl" / "U.m4a"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(b"another master")
+
+    (edition / "A").symlink_to(elsewhere, target_is_directory=True)
+
+    plan = _plan(
+        tmp_path,
+        masters,
+        edition,
+        [(str(inside), "h-inside"), (str(other), "h-other")],
+    )
+
+    escaped_target = edition / "A" / "Al" / "T.m4a"
+    assert all(target != escaped_target for _, target in plan.bake), (
+        "a bake must not follow a directory link out of the edition"
+    )
+    assert any(m.path == inside and "outside the edition" in why for m, why in plan.blocked)
+    assert any(m.path == other for m, _ in plan.bake), "the other master is still planned"
+    _assert_contained(plan, edition)

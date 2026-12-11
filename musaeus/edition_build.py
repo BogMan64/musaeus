@@ -393,6 +393,7 @@ def make_plan(
     # it. A plain is_relative_to passes the link, and the bake would read a
     # file that is not in the library (2026-12-10 security review).
     real_masters = Path(os.path.realpath(masters_root))
+    real_edition = Path(os.path.realpath(edition_root))
     # Which master holds each place so far, and whose copy the record puts
     # there: two masters meeting at one place, the one already built keeps it.
     place_holder: dict[str, Master] = {}
@@ -455,6 +456,14 @@ def make_plan(
             plan.same_audio.append(m)
         else:
             target = kind.place(masters_root, edition_root, path)
+            # A place is a place only under the edition: a ".." step in the
+            # recorded path, or a directory link inside the edition, puts the
+            # target outside it, and the bake would write there (2026-12-10
+            # security review). A place that lands on an existing file is
+            # refused further down by the file-in-the-way rule.
+            if not Path(os.path.realpath(target)).is_relative_to(real_edition):
+                plan.blocked.append((m, f"its place is outside the edition: {target}"))
+                continue
             holder = place_holder.get(str(target))
             if holder is not None:
                 # Two masters, one place: the AAC layout drops the genre
