@@ -1278,59 +1278,17 @@ def _cmd_health_report() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
+    # Live vs stale, with ages: counting rows alone made the report lead with
+    # 12,860 "errors" whose files were all gone (docs/HEALTH_ISSUES.md).
+    from .health_report import collect, render
+
     conn = open_db(cfg.db_path)
     try:
-        # Overall counts
-        total_issues = conn.execute("SELECT COUNT(*) FROM validation_issues").fetchone()[0]
-        error_count = conn.execute(
-            "SELECT COUNT(*) FROM validation_issues WHERE severity='error'"
-        ).fetchone()[0]
-        warn_count = conn.execute(
-            "SELECT COUNT(*) FROM validation_issues WHERE severity='warning'"
-        ).fetchone()[0]
-
-        # Issue breakdown
-        rows = conn.execute(
-            """
-            SELECT issue, severity, COUNT(*) as cnt
-            FROM validation_issues
-            GROUP BY issue, severity
-            ORDER BY severity DESC, cnt DESC
-            """
-        ).fetchall()
-
-        # Files with most issues
-        bad_files = conn.execute(
-            """
-            SELECT file_path, COUNT(*) as cnt
-            FROM validation_issues
-            GROUP BY file_path
-            ORDER BY cnt DESC
-            LIMIT 10
-            """
-        ).fetchall()
+        summary = collect(conn)
     finally:
         conn.close()
 
-    print("\nMusaeus Health Report")
-    print(f"  Total issues : {total_issues:,}")
-    print(f"    Errors     : {error_count:,}")
-    print(f"    Warnings   : {warn_count:,}")
-
-    if rows:
-        print("\n  Issue breakdown:")
-        for row in rows:
-            sev_icon = "✗" if row["severity"] == "error" else "⚠"
-            print(f"    {sev_icon} {row['issue']:<28} {row['cnt']:>6}")
-
-    if bad_files:
-        print("\n  Files with most issues (top 10):")
-        for row in bad_files:
-            from pathlib import Path
-
-            print(f"    [{row['cnt']}] {Path(row['file_path']).name}")
-
-    print()
+    print(render(summary))
     return 0
 
 

@@ -306,7 +306,12 @@ class Console:
             dupes = conn.execute(
                 f"SELECT COUNT(DISTINCT group_id) FROM duplicates WHERE {ACTED_ON_SQL}"
             ).fetchone()[0]
-            issues = conn.execute("SELECT COUNT(*) FROM validation_issues").fetchone()[0]
+            # Live rows: a row whose file has left the catalogue describes a
+            # file that is gone, and made this screen show 99,413 issues for a
+            # library with none (docs/HEALTH_ISSUES.md).
+            from .db import LIVE_ISSUES
+
+            issues = conn.execute(f"SELECT COUNT(*) FROM {LIVE_ISSUES}").fetchone()[0]
             last_run = conn.execute(
                 "SELECT MAX(ts) FROM events WHERE event_type='RUN_START'"
             ).fetchone()[0]
