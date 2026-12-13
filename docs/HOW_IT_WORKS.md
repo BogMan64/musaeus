@@ -58,7 +58,7 @@ comments there say why each stage sits where it does.
 | Protection | `stages/bitrot.py`, `bitrot_repair.py`, `music_backup.py`, `deep_scan.py`, `doctor.py` | bit rot, backup, decode check, the integrity report |
 | Network | `network_policy.py`, `stages/mb_enrich.py`, `discogs.py`, `art_sources.py` | every lookup goes through one gate that refuses by default |
 | Reports | `handoff.py`, `run_records.py` | the per-run document; run logs |
-| Tools | `scripts/` | one-off repairs and reports. Four are loaded by the CLI |
+| Tools | `scripts/` | one-off repairs and reports. Five are loaded by the CLI |
 
 ## Decisions worth knowing before you change anything
 

@@ -74,6 +74,14 @@ Usage:
     python3 scripts/strip_track.py --apply --disc --comment
     python3 scripts/strip_track.py --apply --max-strip 100
     python3 scripts/strip_track.py --undo JOURNAL.jsonl
+
+The same job through MUSAEUS, which removes all three by default (Grey,
+2026-12-13: track, disc and comment are old process tags):
+
+    musaeus strip-tags
+    musaeus strip-tags --apply
+    musaeus strip-tags --apply --max-strip 100
+    musaeus strip-tags --undo JOURNAL.jsonl
 """
 
 from __future__ import annotations
@@ -657,7 +665,7 @@ def _sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -686,7 +694,7 @@ def main() -> int:
     )
     ap.add_argument("--journal", type=Path, help="where to record the numbers removed")
     ap.add_argument("--undo", type=Path, metavar="JOURNAL", help="put recorded numbers back")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     from musaeus.config import MusicConfig
 
@@ -740,7 +748,13 @@ def main() -> int:
 
 
 def _fields_from_args(args: argparse.Namespace) -> tuple[str, ...]:
-    """The tags this run was asked to remove. Track is always one of them."""
+    """The tags this run was asked to remove. Track is always one of them.
+
+    The script's default is deliberately conservative (track only); the
+    `musaeus strip-tags` front door passes --disc and --comment because Grey
+    ruled on 2026-12-13 that all three are old process tags. A bare script
+    run still removes only what it was asked for.
+    """
     fields = ["track"]
     if getattr(args, "disc", False):
         fields.append("disc")

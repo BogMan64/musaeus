@@ -38,6 +38,8 @@ Pipeline commands:
                      edition's songs and playlists); read-only otherwise
     forge            Measure EBU R128 loudness + write ReplayGain tags
     tagger           Write normalised DB metadata back to file tags
+    strip-tags       Remove old track, disc and comment tags from the masters
+                     (dry run by default; 10-file batches)
     auditor          Pre-forge LUFS audit (flags out-of-window files)
     curator          Build car-library export (--export-root, or set
                      MUSAEUS_CURATOR_EXPORT_ROOT / exports.curator.root)
@@ -93,6 +95,8 @@ Examples:
     musaeus run --enrich
     musaeus forge --dry-run
     musaeus tagger
+    musaeus strip-tags
+    musaeus strip-tags --apply
     musaeus curator --export-root /mnt/USB --noise dual
     musaeus ghost
     musaeus health
@@ -1825,7 +1829,7 @@ def _cmd_edition(args) -> int:
 def _scripts_beside_the_package() -> None:
     """Make `scripts.*` mean the folder beside this package, wherever you stand.
 
-    The four helper commands live in scripts/, which is not part of the
+    The five helper commands live in scripts/, which is not part of the
     package. Outside the checkout the name was not found at all, or another
     folder of that name (~/scripts) was found first, and `musaeus report`
     crashed (first run in a clean home folder, 2026-11-11).
@@ -1842,6 +1846,35 @@ def _scripts_beside_the_package() -> None:
         package = types.ModuleType("scripts")
         package.__path__ = [here]
         sys.modules["scripts"] = package
+
+
+def _cmd_strip_tags(args) -> int:
+    """`musaeus strip-tags`: the safe batch remover, all three tags by default.
+
+    The script is the mechanism; this command is the front door. It passes
+    --disc and --comment because Grey ruled on 2026-12-13 that track, disc
+    and comment are all old process tags with no use in the library. --undo
+    restores what a journal recorded and takes none of the removal flags.
+    """
+    _scripts_beside_the_package()
+    from scripts.strip_track import main as strip_track_main
+
+    argv: list[str] = []
+    if getattr(args, "root", None) is not None:
+        argv += ["--root", str(args.root)]
+    if getattr(args, "apply", False):
+        argv.append("--apply")
+    if getattr(args, "limit", None) is not None:
+        argv += ["--limit", str(args.limit)]
+    if getattr(args, "max_strip", None) is not None:
+        argv += ["--max-strip", str(args.max_strip)]
+    if getattr(args, "journal", None) is not None:
+        argv += ["--journal", str(args.journal)]
+    if getattr(args, "undo", None) is not None:
+        argv += ["--undo", str(args.undo)]
+    else:
+        argv += ["--disc", "--comment"]
+    return strip_track_main(argv)
 
 
 def _cmd_upgrade_check(write_csv: bool = False, min_gap: int = 0) -> int:
@@ -2143,6 +2176,31 @@ def _build_parser() -> argparse.ArgumentParser:
             "path per line, # for comments. Fails on an unknown or ambiguous "
             "entry before anything is written."
         ),
+    )
+
+    # strip-tags
+    strip_tags_p = sub.add_parser(
+        "strip-tags",
+        help="Remove old track, disc and comment tags from the masters "
+        "(dry run by default; 10-file batches)",
+    )
+    strip_tags_p.add_argument(
+        "--apply", action="store_true", help="write; without this nothing changes"
+    )
+    strip_tags_p.add_argument(
+        "--root", type=Path, help="library root (default: the vault's ARCHIVE)"
+    )
+    strip_tags_p.add_argument("--limit", type=int, help="stop after this many audio files")
+    strip_tags_p.add_argument(
+        "--max-strip",
+        type=int,
+        default=10,
+        metavar="N",
+        help="stop after changing N files (default 10); the next run carries on",
+    )
+    strip_tags_p.add_argument("--journal", type=Path, help="where to record the values removed")
+    strip_tags_p.add_argument(
+        "--undo", type=Path, metavar="JOURNAL", help="put the recorded values back"
     )
 
     # ghost
@@ -2989,6 +3047,9 @@ def main() -> None:
 
         elif command == "tagger":
             sys.exit(_run_pipeline([TaggerStage], dry_run=dry_run, stash=_only_file_request(args)))
+
+        elif command == "strip-tags":
+            sys.exit(_cmd_strip_tags(args))
 
         elif command == "ghost":
             sys.exit(_run_pipeline([GhostStage], dry_run=dry_run))

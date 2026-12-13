@@ -8,9 +8,10 @@ Fields written: artist, album, title, genre, year, albumartist.
 The track number is NOT written (Grey, 2026-11-27: "Strip them, and have
 tagger stop writing them back"). It was written from 2026-10-03 to
 2026-11-27 at his earlier request ("Track numbers please return"); that is
-reversed. An existing track tag is left alone by this stage -- removing it
-is `scripts/strip_track.py`'s job, so the tagger never silently rewrites a
-file it was asked only to normalise.
+reversed. An existing track, disc or comment tag is left alone by this stage --
+removing them is `musaeus strip-tags`'s job (the safe batch tool in
+`scripts/strip_track.py`), so the tagger never mass-rewrites the library
+just to clear old process tags.
 
 albumartist is a special case. It has no archive column, so unlike every
 other field here it is not driven by the DB -- it is only *repaired*, and

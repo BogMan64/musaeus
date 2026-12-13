@@ -81,10 +81,10 @@ was only read.
 
 ## Shortcuts taken
 
-- **Four commands load code from `scripts/`** (`report`, `upgrade-check`,
-  `spec-scout`, `canon-review`). They now find it from any folder, but a
-  plain `pip install .` still does not ship it. Moving the four helpers
-  into the package would end this for good.
+- **Five commands load code from `scripts/`** (`report`, `upgrade-check`,
+  `spec-scout`, `canon-review`, `strip-tags`). They now find it from any
+  folder, but a plain `pip install .` still does not ship it. Moving the
+  five helpers into the package would end this for good.
 - **About 60 functions have no caller in the program** (`vulture`, 60%
   confidence), most in `state/`, `scheduling.py` and `reporting.py`. Known
   and accepted in `docs/REVIEW_BRIEF.md`; tests keep them alive.

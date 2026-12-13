@@ -53,9 +53,9 @@ pip install -e ".[fuzzy]"
 ```
 
 Use a virtual environment: Debian 12 refuses `pip3 install --user` with
-"externally-managed-environment". Keep the `-e`: four commands (`report`,
-`upgrade-check`, `spec-scout`, `canon-review`) load helpers from `scripts/`
-in the checkout, which a plain `pip install .` does not copy.
+"externally-managed-environment". Keep the `-e`: five commands (`report`,
+`upgrade-check`, `spec-scout`, `canon-review`, `strip-tags`) load helpers
+from `scripts/` in the checkout, which a plain `pip install .` does not copy.
 
 ### Debian package
 

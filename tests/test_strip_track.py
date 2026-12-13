@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from mutagen.mp4 import MP4
@@ -66,9 +67,9 @@ def test_the_track_number_goes_and_the_audio_does_not(tmp_path):
 
 
 def test_the_disc_number_and_the_comment_are_left_alone(tmp_path):
-    """Nine of the 7,975 masters carry a disc number, and 2,229 carry a
-    comment (5,091 edition copies lost a comment their master still has) --
-    neither is junk."""
+    """The script's default is track only; disc and comment need --disc and
+    --comment. `musaeus strip-tags` passes both. This guards the script's
+    conservative default, not the command's all-three policy."""
     song = tmp_path / "song.m4a"
     _make_m4a(song, track=5)
     audio = MP4(str(song))
@@ -205,6 +206,119 @@ def test_a_file_that_cannot_be_read_is_not_called_clean(tmp_path):
 
     with pytest.raises(st.Unreadable):
         st.read_track(bad)
+
+
+def test_the_musaeus_command_removes_all_three_tags_by_default(monkeypatch):
+    """Grey, 2026-12-13: track, disc and comment are all old process tags.
+
+    The script keeps its own two opt-in flags; the command is the front door
+    and always asks for all three. --undo takes none of them.
+    """
+    from musaeus.cli import _cmd_strip_tags
+
+    seen: list[list[str]] = []
+
+    def fake_main(argv):
+        seen.append(argv)
+        return 0
+
+    monkeypatch.setattr("scripts.strip_track.main", fake_main)
+    args = SimpleNamespace(apply=True, root=None, limit=None, max_strip=10, journal=None, undo=None)
+
+    assert _cmd_strip_tags(args) == 0
+    assert "--apply" in seen[-1]
+    assert "--disc" in seen[-1] and "--comment" in seen[-1]
+
+    args.undo = Path("journal.jsonl")
+    assert _cmd_strip_tags(args) == 0
+    assert "--disc" not in seen[-1] and "--comment" not in seen[-1]
+
+
+def test_the_musaeus_command_removes_all_three_then_undoes(tmp_path):
+    """One real process: the command, all three tags, the journal, undo."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=5)
+    audio = MP4(str(song))
+    audio.tags["disk"] = [(1, 2)]
+    audio.tags["\xa9cmt"] = ["Dee"]
+    audio.save()
+    journal = tmp_path / "journal.jsonl"
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MUSAEUS_")}
+    env.update(
+        {
+            "MUSAEUS_VAULT_ROOT": str(root),
+            "MUSAEUS_RUNS_ROOT": str(tmp_path / "RUNS"),
+            "PYTHONPATH": str(REPO),
+        }
+    )
+    apply = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "musaeus",
+            "strip-tags",
+            "--root",
+            str(root),
+            "--apply",
+            "--journal",
+            str(journal),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=180,
+        check=False,
+    )
+    assert apply.returncode == 0, apply.stderr
+    assert "Track numbers removed: 1" in apply.stdout
+    assert "Disc numbers removed: 1" in apply.stdout
+    assert "Comments removed: 1" in apply.stdout
+    tags = MP4(str(song)).tags or {}
+    assert "trkn" not in tags
+    assert "disk" not in tags
+    assert "\xa9cmt" not in tags
+
+    undo = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "musaeus",
+            "strip-tags",
+            "--root",
+            str(root),
+            "--undo",
+            str(journal),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=180,
+        check=False,
+    )
+    assert undo.returncode == 0, undo.stderr
+    tags = MP4(str(song)).tags or {}
+    assert tags["trkn"] == [(5, 0)]
+    assert tags["disk"] == [(1, 2)]
+    assert tags["\xa9cmt"] == ["Dee"]
+
+
+def test_musaeus_help_lists_strip_tags():
+    """The command is advertised, not only reachable by a remembered path."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MUSAEUS_")}
+    env["PYTHONPATH"] = str(REPO)
+    r = subprocess.run(
+        [sys.executable, "-m", "musaeus", "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "strip-tags" in r.stdout
 
 
 def test_the_cli_counts_an_unreadable_file_and_keeps_going(tmp_path, monkeypatch, capsys):
