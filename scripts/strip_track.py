@@ -102,7 +102,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.strip_tags import (  # noqa: E402
     LABELS,
-    SCRIPT_FIELDS,
+    OPTIONAL_FIELDS,
     add_arguments,
     fields_from_args,
 )
@@ -737,12 +737,9 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-_LABEL = LABELS
-
-
 def _examine(
-    root: Path, files: list[Path], tally: Counter, fields: tuple[str, ...] = SCRIPT_FIELDS
-) -> tuple[list[tuple[Path, dict[str, Any]]], list[tuple[Path, str]]]:
+    root: Path, files: list[Path], tally: Counter, fields: tuple[str, ...]
+) -> list[tuple[Path, dict[str, Any]]]:
     """Print what was found, and what could not be read at all."""
     print(f"Root: {root}")
     print(f"Audio files: {len(files):,}")
@@ -765,7 +762,7 @@ def _examine(
             found.append((p, values))
     print(f"Files carrying at least one of these: {len(found):,}")
     for field in fields:
-        print(f"With a {_LABEL[field]}: {per_field[field]:,}")
+        print(f"With a {LABELS[field]}: {per_field[field]:,}")
     if unreadable:
         print(f"Unreadable: {len(unreadable):,}  (NOT examined; nothing was assumed)")
         for path, why in unreadable[:10]:
@@ -780,7 +777,7 @@ def _examine(
             print(f"  ... and {len(found) - 10:,} more")
     else:
         print("\nNothing to do.")
-    return found, unreadable
+    return found
 
 
 def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
@@ -806,7 +803,7 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
 
     fields = fields_from_args(args)
     files, tally = scan(root, args.limit)
-    numbered, _ = _examine(root, files, tally, fields)
+    numbered = _examine(root, files, tally, fields)
     if not numbered:
         return 0
 
@@ -838,17 +835,17 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
     # number and no comment counted as a comment removal in every field's line
     # (CodeRabbit on #342).
     removed: Counter = Counter()
-    # What is left, per field. The old summary subtracted `changed` from every
-    # file that carried ANY of the three tags and called the result "still
-    # numbered": batch 2 removed 0 track numbers and it said 6,972, while
-    # 1,411 files had one (review, 2026-12-14).
+    # What is left, per field. The old summary called every file with any of
+    # the three tags "still numbered": batch 2 removed 0 track numbers and it
+    # said 6,972, while 1,411 files had one (review, 2026-12-14).
     remaining: Counter = Counter()
-    attempted = 0
+    for _path, values in numbered:
+        for found_field in values:
+            remaining[found_field] += 1
     with fh:
         for path, values in numbered:
             if changed >= args.max_strip:
                 break
-            attempted += 1
             try:
                 # Durable before the file is touched: every value that is about
                 # to go, not only the track number.
@@ -857,27 +854,23 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
                     changed += 1
                     for found_field in values:
                         removed[found_field] += 1
+                        remaining[found_field] -= 1
                     print(f"  removed {changed:>4}  {path.relative_to(root)}")
                 else:
                     not_removed += 1
-                    for found_field in values:
-                        remaining[found_field] += 1
             except Exception as exc:
                 print(f"\nSTOPPED on {path}: {exc}", file=sys.stderr)
                 print(f"  Journal: {journal_path}  (--undo puts them back)", file=sys.stderr)
                 return 1
-    for _path, values in numbered[attempted:]:
-        for found_field in values:
-            remaining[found_field] += 1
 
     print(f"\nTrack numbers removed: {removed['track']:,}")
-    for extra in ("disc", "comment"):
+    for extra in OPTIONAL_FIELDS:
         if extra in fields:
-            print(f"{_LABEL[extra].capitalize()}s removed: {removed[extra]:,}")
+            print(f"{LABELS[extra].capitalize()}s removed: {removed[extra]:,}")
     if not_removed:
         print(f"Not removed: {not_removed:,}  (the write was refused; the file is as it was)")
     for field in fields:
-        print(f"Still with a {_LABEL[field]}: {remaining[field]:,}")
+        print(f"Still with a {LABELS[field]}: {remaining[field]:,}")
     if any(remaining.values()):
         print(f"Batch limit reached ({args.max_strip}). Run again to carry on.")
     print(f"Journal: {journal_path}")

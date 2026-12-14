@@ -1854,11 +1854,10 @@ def _cmd_strip_tags(args) -> int:
     """`musaeus strip-tags`: the safe batch remover, all three tags by default.
 
     The script is the mechanism; this command is the front door. Both take
-    their options, types and defaults from `musaeus.strip_tags`, so this
-    function passes the parsed namespace on instead of rebuilding a command
-    line from copied options. The namespace defaults to all three tags
-    because Grey ruled on 2026-12-13 that track, disc and comment are old
-    process tags; --undo restores what a journal recorded and removes nothing.
+    their options and defaults from `musaeus.strip_tags`, so this passes the
+    parsed namespace straight to the script's run. All three tags are the
+    command's default (Grey, 2026-12-13); --undo restores a journal and
+    removes nothing.
     """
     _scripts_beside_the_package()
     from scripts.strip_track import run as strip_track_run

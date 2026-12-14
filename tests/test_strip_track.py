@@ -234,13 +234,15 @@ def test_one_declaration_sets_the_batch_and_refuses_zero_too():
     """
     from musaeus.cli import _build_parser
 
-    assert _build_parser().parse_args(["strip-tags"]).max_strip == 10
-    assert st.build_parser().parse_args([]).max_strip == 10
+    command = _build_parser()
+    script = st.build_parser()
+    assert command.parse_args(["strip-tags"]).max_strip == 10
+    assert script.parse_args([]).max_strip == 10
 
     for parser, argv in (
-        (_build_parser(), ["strip-tags", "--limit", "0"]),
-        (st.build_parser(), ["--limit", "0"]),
-        (_build_parser(), ["strip-tags", "--max-strip", "0"]),
+        (command, ["strip-tags", "--limit", "0"]),
+        (script, ["--limit", "0"]),
+        (command, ["strip-tags", "--max-strip", "0"]),
     ):
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(argv)
