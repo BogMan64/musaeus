@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import inspect
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -173,7 +174,16 @@ def test_execute_adds_the_file_and_closes_the_ghost(tmp_path, capsys):
         conn.close()
 
     assert list((cfg.runs_root / "reports").glob("recatalogue_orphans_*.jsonl"))
-    assert list(cfg.db_history_dir.glob("musaeus_pre_recatalogue-orphans_*.db"))
+    backups = list(cfg.db_history_dir.glob("musaeus_pre_recatalogue-orphans_*.db"))
+    assert len(backups) == 1
+    bconn = sqlite3.connect(backups[0])
+    try:
+        assert bconn.execute("SELECT COUNT(*) FROM archive").fetchone()[0] == 2
+        assert bconn.execute(
+            "SELECT 1 FROM archive WHERE file_path=?", (str(ghost_path),)
+        ).fetchone()
+    finally:
+        bconn.close()
 
 
 def test_a_ghost_whose_audio_is_still_catalogued_is_kept(tmp_path, capsys):
@@ -234,6 +244,70 @@ def test_the_script_reuses_the_rebuild_row_builder():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
     assert not (called & forbidden), called & forbidden
+
+
+def test_a_ghost_without_an_audio_hash_is_kept(tmp_path, capsys):
+    cfg = _cfg(tmp_path)
+    live = cfg.alac_archive / "Pop" / "Artist" / "Album" / "Artist - Song.m4a"
+    _audio(live, artist="Artist", title="Song", album="Album")
+    ghost_path = cfg.alac_archive / "Pop" / "Gone" / "Gone - Missing.m4a"
+
+    conn = open_db(cfg.db_path)
+    upsert_archive(
+        conn,
+        {"file_path": str(live), "status": "CATALOGUED", "artist": "Artist", "title": "Song"},
+    )
+    upsert_archive(
+        conn,
+        {
+            "file_path": str(ghost_path),
+            "status": "CATALOGUED",
+            "artist": "Gone",
+            "title": "Missing",
+        },
+    )
+    conn.commit()
+    conn.close()
+
+    assert _script().main(["--execute"], cfg=cfg) == 0
+    assert "kept: no audio hash" in capsys.readouterr().out
+
+    conn = open_db(cfg.db_path)
+    try:
+        assert conn.execute(
+            "SELECT 1 FROM archive WHERE file_path=?", (str(ghost_path),)
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+def test_a_plan_that_changed_is_refused(tmp_path, capsys):
+    cfg, orphan, ghost_path = _vault_with_orphan_and_ghost(tmp_path)
+    script = _script()
+    ro = script._read_only(cfg.db_path)
+    try:
+        plan = script.build_plan(cfg, ro)
+    finally:
+        ro.close()
+
+    _audio(cfg.alac_archive / "Pop" / "Artist" / "Album" / "Artist - Late.m4a", title="Late")
+
+    assert script.apply_plan(cfg, plan) == 1
+    assert "changed since the plan was made" in capsys.readouterr().err
+
+    conn = open_db(cfg.db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM archive").fetchone()[0] == 2
+        assert (
+            conn.execute("SELECT 1 FROM archive WHERE file_path=?", (str(orphan),)).fetchone()
+            is None
+        )
+        assert (
+            conn.execute("SELECT 1 FROM archive WHERE file_path=?", (str(ghost_path),)).fetchone()
+            is not None
+        )
+    finally:
+        conn.close()
 
 
 def test_a_rebuild_uses_the_same_row_builder():

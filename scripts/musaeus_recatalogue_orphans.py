@@ -93,7 +93,7 @@ def close_blocker(conn: sqlite3.Connection, ghost: sqlite3.Row) -> str:
         return "a duplicates row refers to it"
     h = ghost["audio_hash"] or ""
     if not h:
-        return ""
+        return "no audio hash, so its safety cannot be proved"
     other = conn.execute(
         "SELECT file_path FROM archive WHERE audio_hash = ? AND id <> ? LIMIT 1",
         (h, ghost["id"]),
@@ -262,11 +262,12 @@ def recheck(cfg: MusicConfig, conn: sqlite3.Connection, plan: dict[str, Any]) ->
     if len(plan["rows"]) != len(plan["orphan_paths"]):
         raise PlanChanged("a file could not be read, so no row was built for it")
 
-    now_missing = {r["id"] for r in missing_file_rows(conn, cfg)}
+    now_missing = {r["id"]: r for r in missing_file_rows(conn, cfg)}
     for ghost in plan["to_close"]:
-        if ghost["id"] not in now_missing:
+        current = now_missing.get(ghost["id"])
+        if current is None:
             raise PlanChanged(f"row {ghost['id']} no longer points at a missing file")
-        why = close_blocker(conn, ghost)
+        why = close_blocker(conn, current)
         if why:
             raise PlanChanged(f"row {ghost['id']} now has a reason to keep: {why}")
 
@@ -343,8 +344,8 @@ def apply_plan(cfg: MusicConfig, plan: dict[str, Any]) -> int:
             src.backup(dst)
 
         try:
-            recheck(cfg, conn, plan)
             conn.execute("BEGIN IMMEDIATE")
+            recheck(cfg, conn, plan)
             cols = {r[1] for r in conn.execute("PRAGMA table_info(archive)")}
             for row in plan["rows"]:
                 insert_row(conn, "archive", row, cols)
