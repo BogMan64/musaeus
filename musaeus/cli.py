@@ -180,6 +180,8 @@ from .stages import (
 )
 from .stages.base import BaseStage
 from .stages.preflight import stop_message, stops_the_run
+from .strip_tags import COMMAND_FIELDS
+from .strip_tags import add_arguments as add_strip_tags_arguments
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 
@@ -1851,30 +1853,17 @@ def _scripts_beside_the_package() -> None:
 def _cmd_strip_tags(args) -> int:
     """`musaeus strip-tags`: the safe batch remover, all three tags by default.
 
-    The script is the mechanism; this command is the front door. It passes
-    --disc and --comment because Grey ruled on 2026-12-13 that track, disc
-    and comment are all old process tags with no use in the library. --undo
-    restores what a journal recorded and takes none of the removal flags.
+    The script is the mechanism; this command is the front door. Both take
+    their options, types and defaults from `musaeus.strip_tags`, so this
+    function passes the parsed namespace on instead of rebuilding a command
+    line from copied options. The namespace defaults to all three tags
+    because Grey ruled on 2026-12-13 that track, disc and comment are old
+    process tags; --undo restores what a journal recorded and removes nothing.
     """
     _scripts_beside_the_package()
-    from scripts.strip_track import main as strip_track_main
+    from scripts.strip_track import run as strip_track_run
 
-    argv: list[str] = []
-    if getattr(args, "root", None) is not None:
-        argv += ["--root", str(args.root)]
-    if getattr(args, "apply", False):
-        argv.append("--apply")
-    if getattr(args, "limit", None) is not None:
-        argv += ["--limit", str(args.limit)]
-    if getattr(args, "max_strip", None) is not None:
-        argv += ["--max-strip", str(args.max_strip)]
-    if getattr(args, "journal", None) is not None:
-        argv += ["--journal", str(args.journal)]
-    if getattr(args, "undo", None) is not None:
-        argv += ["--undo", str(args.undo)]
-    else:
-        argv += ["--disc", "--comment"]
-    return strip_track_main(argv)
+    return strip_track_run(args)
 
 
 def _cmd_upgrade_check(write_csv: bool = False, min_gap: int = 0) -> int:
@@ -2178,30 +2167,17 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    # strip-tags
+    # strip-tags -- the options are the script's, declared once in
+    # musaeus/strip_tags.py. Only the three-tag default is the command's own.
     strip_tags_p = sub.add_parser(
         "strip-tags",
         help="Remove old track, disc and comment tags from the masters "
         "(dry run by default; 10-file batches)",
+        description="Remove old track, disc and comment tags from the masters. "
+        "Dry run by default: --apply writes, 10 files per batch. "
+        "--undo puts back everything a journal recorded.",
     )
-    strip_tags_p.add_argument(
-        "--apply", action="store_true", help="write; without this nothing changes"
-    )
-    strip_tags_p.add_argument(
-        "--root", type=Path, help="library root (default: the vault's ARCHIVE)"
-    )
-    strip_tags_p.add_argument("--limit", type=int, help="stop after this many audio files")
-    strip_tags_p.add_argument(
-        "--max-strip",
-        type=int,
-        default=10,
-        metavar="N",
-        help="stop after changing N files (default 10); the next run carries on",
-    )
-    strip_tags_p.add_argument("--journal", type=Path, help="where to record the values removed")
-    strip_tags_p.add_argument(
-        "--undo", type=Path, metavar="JOURNAL", help="put the recorded values back"
-    )
+    add_strip_tags_arguments(strip_tags_p, fields=COMMAND_FIELDS)
 
     # ghost
     ghost_p = sub.add_parser("ghost", help="Sweep archive for files missing from disk")

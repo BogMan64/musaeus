@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from mutagen.mp4 import MP4
@@ -68,8 +67,9 @@ def test_the_track_number_goes_and_the_audio_does_not(tmp_path):
 
 def test_the_disc_number_and_the_comment_are_left_alone(tmp_path):
     """The script's default is track only; disc and comment need --disc and
-    --comment. `musaeus strip-tags` passes both. This guards the script's
-    conservative default, not the command's all-three policy."""
+    --comment. `musaeus strip-tags` asks for all three (see
+    test_the_musaeus_command_removes_all_three_tags_by_default). This guards
+    the script's conservative default, not the command's all-three policy."""
     song = tmp_path / "song.m4a"
     _make_m4a(song, track=5)
     audio = MP4(str(song))
@@ -208,30 +208,65 @@ def test_a_file_that_cannot_be_read_is_not_called_clean(tmp_path):
         st.read_track(bad)
 
 
-def test_the_musaeus_command_removes_all_three_tags_by_default(monkeypatch):
+def test_the_musaeus_command_removes_all_three_tags_by_default():
     """Grey, 2026-12-13: track, disc and comment are all old process tags.
 
-    The script keeps its own two opt-in flags; the command is the front door
-    and always asks for all three. --undo takes none of them.
+    The command asks for all three; a bare script run still removes the track
+    number only. Both parsers are built from the one declaration in
+    `musaeus.strip_tags`, so a default cannot be changed on one side only.
     """
-    from musaeus.cli import _cmd_strip_tags
+    from musaeus.cli import _build_parser
+    from musaeus.strip_tags import COMMAND_FIELDS, SCRIPT_FIELDS, fields_from_args
 
-    seen: list[list[str]] = []
+    command = _build_parser().parse_args(["strip-tags", "--apply"])
+    script = st.build_parser().parse_args([])
 
-    def fake_main(argv):
-        seen.append(argv)
-        return 0
+    assert fields_from_args(command) == COMMAND_FIELDS == ("track", "disc", "comment")
+    assert fields_from_args(script) == SCRIPT_FIELDS == ("track",)
 
-    monkeypatch.setattr("scripts.strip_track.main", fake_main)
-    args = SimpleNamespace(apply=True, root=None, limit=None, max_strip=10, journal=None, undo=None)
 
-    assert _cmd_strip_tags(args) == 0
-    assert "--apply" in seen[-1]
-    assert "--disc" in seen[-1] and "--comment" in seen[-1]
+def test_one_declaration_sets_the_batch_and_refuses_zero_too():
+    """The command used to declare its own copy of every option.
 
-    args.undo = Path("journal.jsonl")
-    assert _cmd_strip_tags(args) == 0
-    assert "--disc" not in seen[-1] and "--comment" not in seen[-1]
+    `--limit 0` and `--max-strip 0` were valid there and refused by the script
+    only after they were passed on. One declaration sets one batch size and
+    one rule for both front doors.
+    """
+    from musaeus.cli import _build_parser
+
+    assert _build_parser().parse_args(["strip-tags"]).max_strip == 10
+    assert st.build_parser().parse_args([]).max_strip == 10
+
+    for parser, argv in (
+        (_build_parser(), ["strip-tags", "--limit", "0"]),
+        (st.build_parser(), ["--limit", "0"]),
+        (_build_parser(), ["strip-tags", "--max-strip", "0"]),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(argv)
+        assert exc.value.code == 2, f"{argv} was accepted"
+
+
+def test_each_front_door_help_states_its_own_default(capsys):
+    """A shared declaration must not make the help claim the wrong default."""
+    from musaeus.cli import _build_parser
+
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["strip-tags", "--help"])
+    command_help = capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        st.build_parser().parse_args(["--help"])
+    script_help = capsys.readouterr().out
+
+    for option in ("--apply", "--root", "--limit", "--max-strip", "--journal", "--undo"):
+        assert option in command_help, f"the command's help hides {option}"
+    assert "Remove old track, disc and comment tags" in " ".join(command_help.split())
+    for option in ("--disc", "--comment"):
+        # Already removed by the command: a flag there could only change nothing.
+        assert option not in command_help, f"the command offers a no-op {option}"
+        assert option in script_help, f"the script's help hides {option}"
+    # argparse wraps the help text, so compare it as one line.
+    assert "also remove the disc number (off by default)" in " ".join(script_help.split())
 
 
 def test_the_musaeus_command_removes_all_three_then_undoes(tmp_path):
@@ -303,6 +338,62 @@ def test_the_musaeus_command_removes_all_three_then_undoes(tmp_path):
     assert tags["trkn"] == [(5, 0)]
     assert tags["disk"] == [(1, 2)]
     assert tags["\xa9cmt"] == ["Dee"]
+
+
+def test_a_comment_only_batch_reports_the_real_track_count(tmp_path):
+    """Batch 2 removed 0 track numbers and the summary said 6,972 were left.
+
+    It subtracted `changed` from every file carrying any of the three tags, so
+    a comment-only batch looked like it had stripped thousands of track
+    numbers (review, 2026-12-14). What remains is counted per field now.
+    """
+    root = tmp_path / "vault"
+    root.mkdir()
+    comment_only = root / "a - comment only.m4a"
+    numbered = root / "b - numbered.m4a"
+    _make_m4a(comment_only)
+    _make_m4a(numbered, track=9)
+    audio = MP4(str(comment_only))
+    audio.tags["\xa9cmt"] = ["TId"]
+    audio.save()
+    journal = tmp_path / "journal.jsonl"
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MUSAEUS_")}
+    env.update(
+        {
+            "MUSAEUS_VAULT_ROOT": str(root),
+            "MUSAEUS_RUNS_ROOT": str(tmp_path / "RUNS"),
+            "PYTHONPATH": str(REPO),
+        }
+    )
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "musaeus",
+            "strip-tags",
+            "--root",
+            str(root),
+            "--apply",
+            "--max-strip",
+            "1",
+            "--journal",
+            str(journal),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=180,
+        check=False,
+    )
+
+    assert r.returncode == 0, r.stderr
+    assert "Track numbers removed: 0" in r.stdout
+    assert "Comments removed: 1" in r.stdout
+    assert "Still with a track number: 1" in r.stdout
+    assert "Still numbered after this run" not in r.stdout
+    assert "Batch limit reached (1)" in r.stdout
+    assert MP4(str(numbered)).tags["trkn"] == [(9, 0)], "the next batch's file was touched"
 
 
 def test_musaeus_help_lists_strip_tags():
@@ -383,7 +474,7 @@ def test_a_batch_stops_at_the_limit_and_the_next_run_carries_on(tmp_path):
     )
     assert first.returncode == 0, first.stderr[-400:]
     assert "Track numbers removed: 2" in first.stdout
-    assert "Still numbered after this run: 3" in first.stdout
+    assert "Still with a track number: 3" in first.stdout
     assert "Batch limit reached (2)" in first.stdout
     left = [p for p in songs if MP4(str(p)).tags.get("trkn")]
     assert len(left) == 3, "the batch removed more or fewer than its limit"
@@ -393,7 +484,7 @@ def test_a_batch_stops_at_the_limit_and_the_next_run_carries_on(tmp_path):
     )
     assert second.returncode == 0, second.stderr[-400:]
     assert "Track numbers removed: 2" in second.stdout
-    assert "Still numbered after this run: 1" in second.stdout
+    assert "Still with a track number: 1" in second.stdout
     assert len([p for p in songs if MP4(str(p)).tags.get("trkn")]) == 1
 
     third = _cli(
@@ -401,7 +492,7 @@ def test_a_batch_stops_at_the_limit_and_the_next_run_carries_on(tmp_path):
     )
     assert third.returncode == 0, third.stderr[-400:]
     assert "Track numbers removed: 1" in third.stdout
-    assert "Still numbered after this run: 0" in third.stdout
+    assert "Still with a track number: 0" in third.stdout
     assert not [p for p in songs if MP4(str(p)).tags.get("trkn")]
 
     # Every batch keeps its own journal, so any batch can be undone alone.
@@ -638,7 +729,7 @@ def test_an_apply_run_with_no_batch_size_stops_at_ten(tmp_path):
 
     assert r.returncode == 0, r.stderr[-400:]
     assert "Track numbers removed: 10" in r.stdout, r.stdout[-600:]
-    assert "Still numbered after this run: 11" in r.stdout
+    assert "Still with a track number: 11" in r.stdout
     assert "Batch limit reached (10)" in r.stdout
     assert len([s for s in songs if MP4(str(s)).tags.get("trkn")]) == 11
 

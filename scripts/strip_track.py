@@ -76,7 +76,9 @@ Usage:
     python3 scripts/strip_track.py --undo JOURNAL.jsonl
 
 The same job through MUSAEUS, which removes all three by default (Grey,
-2026-12-13: track, disc and comment are old process tags):
+2026-12-13: track, disc and comment are old process tags). Both front doors
+take their options from `musaeus.strip_tags`, so the list and the batches
+cannot drift apart:
 
     musaeus strip-tags
     musaeus strip-tags --apply
@@ -97,6 +99,13 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from musaeus.strip_tags import (  # noqa: E402
+    LABELS,
+    SCRIPT_FIELDS,
+    add_arguments,
+    fields_from_args,
+)
 
 _AUDIO_SUFFIXES = (".m4a", ".mp4", ".alac", ".flac", ".mp3")
 
@@ -599,14 +608,6 @@ def undo(journal_path: Path) -> Counter:
     return counts
 
 
-def _at_least_one(text: str) -> int:
-    """An argparse type for a count that only makes sense as 1 or more."""
-    value = int(text)
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"must be 1 or more, not {value}")
-    return value
-
-
 def _no_config(error: Exception | None, *, doing: str) -> None:
     """Say what to set, not something that cannot help.
 
@@ -665,37 +666,26 @@ def _sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """This script's own command line: the track number, and nothing else."""
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--root", type=Path, help="library root (default: the vault's ARCHIVE)")
-    ap.add_argument("--apply", action="store_true", help="write; without this nothing changes")
-    ap.add_argument(
-        "--limit", type=_at_least_one, help="stop after this many audio files (1 or more)"
-    )
-    ap.add_argument(
-        "--max-strip",
-        type=_at_least_one,
-        default=10,
-        metavar="N",
-        help="stop after changing N files (a batch, 10 by default); "
-        "the next run carries on where this one stopped",
-    )
-    ap.add_argument(
-        "--disc",
-        action="store_true",
-        help="also remove the disc number (off by default)",
-    )
-    ap.add_argument(
-        "--comment",
-        action="store_true",
-        help="also remove the comment (off by default)",
-    )
-    ap.add_argument("--journal", type=Path, help="where to record the numbers removed")
-    ap.add_argument("--undo", type=Path, metavar="JOURNAL", help="put recorded numbers back")
-    args = ap.parse_args(argv)
+    add_arguments(ap)
+    return ap
 
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse this script's command line and run it."""
+    return run(build_parser().parse_args(argv))
+
+
+def run(args: argparse.Namespace) -> int:
+    """One strip-tags run, from an already-parsed command line.
+
+    `musaeus strip-tags` calls this with its own namespace, so the command and
+    the script take the same path and read the same declaration.
+    """
     from musaeus.config import MusicConfig
 
     cfg = None
@@ -742,32 +732,16 @@ def main(argv: list[str] | None = None) -> int:
     # The fields, not the default: a dry run that says "1,402 files" while
     # 2,229 comments are also in scope under-reports what is about to go
     # (found by running the new dry run on the real ARCHIVE, 2026-11-29).
-    _examine(root, files, tally, _fields_from_args(args))
+    _examine(root, files, tally, fields_from_args(args))
     print("\nDRY RUN -- nothing written. Add --apply to remove them.")
     return 0
 
 
-def _fields_from_args(args: argparse.Namespace) -> tuple[str, ...]:
-    """The tags this run was asked to remove. Track is always one of them.
-
-    The script's default is deliberately conservative (track only); the
-    `musaeus strip-tags` front door passes --disc and --comment because Grey
-    ruled on 2026-12-13 that all three are old process tags. A bare script
-    run still removes only what it was asked for.
-    """
-    fields = ["track"]
-    if getattr(args, "disc", False):
-        fields.append("disc")
-    if getattr(args, "comment", False):
-        fields.append("comment")
-    return tuple(fields)
-
-
-_LABEL = {"track": "track number", "disc": "disc number", "comment": "comment"}
+_LABEL = LABELS
 
 
 def _examine(
-    root: Path, files: list[Path], tally: Counter, fields: tuple[str, ...] = ("track",)
+    root: Path, files: list[Path], tally: Counter, fields: tuple[str, ...] = SCRIPT_FIELDS
 ) -> tuple[list[tuple[Path, dict[str, Any]]], list[tuple[Path, str]]]:
     """Print what was found, and what could not be read at all."""
     print(f"Root: {root}")
@@ -830,7 +804,7 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
         )
         return 2
 
-    fields = _fields_from_args(args)
+    fields = fields_from_args(args)
     files, tally = scan(root, args.limit)
     numbered, _ = _examine(root, files, tally, fields)
     if not numbered:
@@ -864,10 +838,17 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
     # number and no comment counted as a comment removal in every field's line
     # (CodeRabbit on #342).
     removed: Counter = Counter()
+    # What is left, per field. The old summary subtracted `changed` from every
+    # file that carried ANY of the three tags and called the result "still
+    # numbered": batch 2 removed 0 track numbers and it said 6,972, while
+    # 1,411 files had one (review, 2026-12-14).
+    remaining: Counter = Counter()
+    attempted = 0
     with fh:
         for path, values in numbered:
             if changed >= args.max_strip:
                 break
+            attempted += 1
             try:
                 # Durable before the file is touched: every value that is about
                 # to go, not only the track number.
@@ -879,10 +860,15 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
                     print(f"  removed {changed:>4}  {path.relative_to(root)}")
                 else:
                     not_removed += 1
+                    for found_field in values:
+                        remaining[found_field] += 1
             except Exception as exc:
                 print(f"\nSTOPPED on {path}: {exc}", file=sys.stderr)
                 print(f"  Journal: {journal_path}  (--undo puts them back)", file=sys.stderr)
                 return 1
+    for _path, values in numbered[attempted:]:
+        for found_field in values:
+            remaining[found_field] += 1
 
     print(f"\nTrack numbers removed: {removed['track']:,}")
     for extra in ("disc", "comment"):
@@ -890,9 +876,9 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
             print(f"{_LABEL[extra].capitalize()}s removed: {removed[extra]:,}")
     if not_removed:
         print(f"Not removed: {not_removed:,}  (the write was refused; the file is as it was)")
-    left = len(numbered) - changed
-    print(f"Still numbered after this run: {left:,}")
-    if left:
+    for field in fields:
+        print(f"Still with a {_LABEL[field]}: {remaining[field]:,}")
+    if any(remaining.values()):
         print(f"Batch limit reached ({args.max_strip}). Run again to carry on.")
     print(f"Journal: {journal_path}")
     return 0
