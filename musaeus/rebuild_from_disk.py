@@ -284,6 +284,98 @@ def _status_for(path: Path, alac_library: Path, cfg: MusicConfig | None = None) 
     return "CATALOGUED"
 
 
+def row_for_file(
+    path: Path,
+    cfg: MusicConfig,
+    *,
+    decided: dict[str, tuple[Any, Any]] | None = None,
+    compute_hashes: bool = True,
+    now: str | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Build the catalogue row for one file from the file itself.
+
+    The one row builder: scan_and_rebuild() calls it for every master, and
+    scripts/musaeus_recatalogue_orphans.py calls it for the files that have
+    no row. A second copy would drift -- the recurring cost this codebase
+    already pays for duplicated mechanisms (AGENTS.md).
+
+    Returns the row and the read errors met on the way. A probe or hash
+    failure leaves that field out and still returns a row, as a rebuild
+    does; a stat failure raises.
+    """
+    row: dict[str, Any] = {}
+    errors: list[str] = []
+    st = path.stat()
+    stamp = now or datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+    row.update(
+        file_path=str(path),
+        filename=path.name,
+        ext=path.suffix.lower(),
+        size_bytes=st.st_size,
+        last_modified=datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(
+            timespec="seconds"
+        ),
+        status=_status_for(path, cfg.alac_archive, cfg),
+        date_added=stamp,
+        last_seen=stamp,
+    )
+
+    try:
+        row.update(_extract_meta(_probe(path)))
+    except Exception as exc:
+        errors.append(f"{path.name}: probe failed: {exc}")
+
+    row.update(_read_all_tags(path, row.get("duration")))
+
+    if compute_hashes:
+        # Hashed from the master itself. The masters are the un-baked
+        # originals the stored hashes were taken from, so the PCM hash
+        # matches hash_index.db. (It used to look for a "pristine twin"
+        # under ALAC_Library, from when the library held the baked copies;
+        # the scan walks the masters, so no twin was ever found -- review of
+        # slice E, finding 11.)
+        ah, err = audio_hash_safe(path)
+        if ah:
+            row["audio_hash"] = ah
+        elif err:
+            errors.append(f"{path.name}: audio_hash: {err}")
+        try:
+            row["full_hash"] = file_hash(path)
+        except OSError as exc:
+            errors.append(f"{path.name}: full_hash: {exc}")
+
+    # Live library content necessarily passed Finalize/Canonicalize. The
+    # timestamp is not recoverable, so record the file's own mtime rather
+    # than inventing "now" and implying it just happened.
+    if row["status"] == "CATALOGUED":
+        row["finalized_at"] = row["last_modified"]
+        row["canonicalized_at"] = row["last_modified"]
+        # Library songs, not arrivals: the album check (album-fill) must not
+        # ask MusicBrainz about the whole library after a rebuild.
+        if decided and str(path) in decided:
+            row["album"], row["album_verified_at"] = decided[str(path)]
+        elif str(row.get("album") or "").strip():
+            row["album_verified_at"] = ALBUM_BEFORE_THE_CHECK
+    return row, errors
+
+
+def insert_row(
+    conn: sqlite3.Connection,
+    table: str,
+    row: dict[str, Any],
+    cols: set[str] | None = None,
+) -> None:
+    """INSERT one built row, keeping only the columns *table* has."""
+    if cols is None:
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    usable = {k: v for k, v in row.items() if k in cols}
+    placeholders = ", ".join("?" for _ in usable)
+    conn.execute(
+        f"INSERT INTO {table} ({', '.join(usable)}) VALUES ({placeholders})",
+        list(usable.values()),
+    )
+
+
 def create_rebuild_table(conn: sqlite3.Connection, table: str) -> None:
     # Mirror archive's shape so the result is directly comparable, and so a
     # later --replace is a rename rather than a schema translation.
@@ -408,65 +500,12 @@ def scan_and_rebuild(
     now = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
 
     for i, path in enumerate(files, 1):
-        row: dict[str, Any] = {}
         try:
-            st = path.stat()
-            row.update(
-                file_path=str(path),
-                filename=path.name,
-                ext=path.suffix.lower(),
-                size_bytes=st.st_size,
-                last_modified=datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(
-                    timespec="seconds"
-                ),
-                status=_status_for(path, lib, cfg),
-                date_added=now,
-                last_seen=now,
+            row, read_errors = row_for_file(
+                path, cfg, decided=decided, compute_hashes=compute_hashes, now=now
             )
-
-            try:
-                row.update(_extract_meta(_probe(path)))
-            except Exception as exc:
-                summary["errors"].append(f"{path.name}: probe failed: {exc}")
-
-            row.update(_read_all_tags(path, row.get("duration")))
-
-            if compute_hashes:
-                # Hashed from the master itself. The masters are the un-baked
-                # originals the stored hashes were taken from, so the PCM hash
-                # matches hash_index.db. (It used to look for a "pristine
-                # twin" under ALAC_Library, from when the library held the
-                # baked copies; the scan walks the masters, so no twin was
-                # ever found -- review of slice E, finding 11.)
-                ah, err = audio_hash_safe(path)
-                if ah:
-                    row["audio_hash"] = ah
-                elif err:
-                    summary["errors"].append(f"{path.name}: audio_hash: {err}")
-                try:
-                    row["full_hash"] = file_hash(path)
-                except OSError as exc:
-                    summary["errors"].append(f"{path.name}: full_hash: {exc}")
-
-            # Live library content necessarily passed Finalize/Canonicalize.
-            # The timestamp is not recoverable, so record the file's own mtime
-            # rather than inventing "now" and implying it just happened.
-            if row["status"] == "CATALOGUED":
-                row["finalized_at"] = row["last_modified"]
-                row["canonicalized_at"] = row["last_modified"]
-                # Library songs, not arrivals: the album check (album-fill) must
-                # not ask MusicBrainz about the whole library after a rebuild.
-                if str(path) in decided:
-                    row["album"], row["album_verified_at"] = decided[str(path)]
-                elif str(row.get("album") or "").strip():
-                    row["album_verified_at"] = ALBUM_BEFORE_THE_CHECK
-
-            usable = {k: v for k, v in row.items() if k in cols}
-            placeholders = ", ".join("?" for _ in usable)
-            conn.execute(
-                f"INSERT INTO {table} ({', '.join(usable)}) VALUES ({placeholders})",
-                list(usable.values()),
-            )
+            summary["errors"].extend(read_errors)
+            insert_row(conn, table, row, cols)
             summary["rebuilt"] += 1
 
         except Exception as exc:  # one bad file must not end the rebuild
