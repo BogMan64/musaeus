@@ -109,6 +109,22 @@ CREATE TABLE IF NOT EXISTS validation_issues (
     UNIQUE(file_path, issue)
 );
 
+-- Health warnings a person marked accepted, with a reason. Keyed by
+-- (audio_hash, issue), not by file_path: the ruling is about the audio and
+-- must follow the file through a move or rename. Only warnings may be
+-- accepted; errors stay active (musaeus/accepted_warnings.py).
+CREATE TABLE IF NOT EXISTS accepted_warnings (
+    audio_hash  TEXT NOT NULL,
+    issue       TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    file_path   TEXT,               -- where it was when accepted (context only)
+    accepted_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (audio_hash, issue),
+    CHECK (length(trim(audio_hash)) > 0),
+    CHECK (length(trim(issue)) > 0),
+    CHECK (length(trim(reason)) > 0)
+);
+
 -- Metadata cache: raw ffprobe results, always rebuildable.
 CREATE TABLE IF NOT EXISTS metadata_cache (
     file_path       TEXT PRIMARY KEY,
@@ -1084,6 +1100,25 @@ def mb_cache_put_release(conn: sqlite3.Connection, artist_mbid: str, album_key: 
 #: drift (2026-12-10 review).
 LIVE_ISSUES = "validation_issues v JOIN archive a ON a.file_path = v.file_path"
 STALE_ISSUES = "validation_issues v LEFT JOIN archive a ON a.file_path = v.file_path"
+
+#: Live warnings a person accepted: one accepted_warnings row for this audio
+#: hash and issue, and the row is a warning (errors can never be accepted).
+#: Both fragments carry no WHERE, so a caller can add its own filter or
+#: ORDER BY without colliding with one already there.
+ACCEPTED_ISSUES = (
+    "validation_issues v JOIN archive a ON a.file_path = v.file_path "
+    "JOIN accepted_warnings w ON w.audio_hash = a.audio_hash "
+    "AND w.issue = v.issue AND v.severity = 'warning'"
+)
+#: Live issues that are not accepted warnings: every error, and every warning
+#: with no accepted_warnings row for its audio hash and issue.
+ACTIVE_ISSUES = (
+    "validation_issues v JOIN archive a ON a.file_path = v.file_path "
+    "AND NOT EXISTS ("
+    "SELECT 1 FROM accepted_warnings w "
+    "WHERE w.audio_hash = a.audio_hash AND w.issue = v.issue "
+    "AND v.severity = 'warning')"
+)
 
 
 # ── validation issues follow their file ──────────────────────────────────────

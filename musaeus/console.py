@@ -306,12 +306,14 @@ class Console:
             dupes = conn.execute(
                 f"SELECT COUNT(DISTINCT group_id) FROM duplicates WHERE {ACTED_ON_SQL}"
             ).fetchone()[0]
-            # Live rows: a row whose file has left the catalogue describes a
+            # Active rows: a row whose file has left the catalogue describes a
             # file that is gone, and made this screen show 99,413 issues for a
-            # library with none (docs/HEALTH_ISSUES.md).
-            from .db import LIVE_ISSUES
+            # library with none (docs/HEALTH_ISSUES.md). An accepted warning
+            # is shown separately, not counted as an issue.
+            from .db import ACCEPTED_ISSUES, ACTIVE_ISSUES
 
-            issues = conn.execute(f"SELECT COUNT(*) FROM {LIVE_ISSUES}").fetchone()[0]
+            issues = conn.execute(f"SELECT COUNT(*) FROM {ACTIVE_ISSUES}").fetchone()[0]
+            accepted = conn.execute(f"SELECT COUNT(*) FROM {ACCEPTED_ISSUES}").fetchone()[0]
             last_run = conn.execute(
                 "SELECT MAX(ts) FROM events WHERE event_type='RUN_START'"
             ).fetchone()[0]
@@ -331,6 +333,8 @@ class Console:
             _info(f"  CAR EXPORT  : {car_exported}")
             _info(f"Dupe groups   : {_c(str(dupes), _YELLOW) if dupes else '0'}")
             _info(f"Issues        : {_c(str(issues), _YELLOW) if issues else '0'}")
+            if accepted:
+                _info(f"Accepted      : {accepted}  (warnings marked accepted)")
             _info(f"Last run      : {last_run or 'never'}")
 
             # Inbox snapshot

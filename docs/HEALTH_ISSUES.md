@@ -102,6 +102,32 @@ identity. The trial was rolled back from the backup, the repath step was
 removed, and the dead rows are deleted; a health run recreates a row for any
 file that still fails.
 
+## Accepting a warning
+
+Some warnings will never be fixed: an old recording at a low bitrate, a single
+with no album. You can mark such a warning accepted, with a reason.
+
+- `accepted_warnings` holds one row per `(audio_hash, issue)` with `reason`,
+the `file_path` at the time, and `accepted_at`. The key is the audio, not the
+path, so the ruling follows the file through a move or rename.
+- Only warnings can be accepted. Errors stay active even if an accepted row
+for that issue exists.
+- Health still writes the warning to `validation_issues`. Acceptance does not
+hide the fact; it records that a person looked at it and ruled.
+- `health-report`, `musaeus report` and the console status count active issues
+separately from accepted warnings.
+
+Review-sheet workflow:
+
+1. `python3 scripts/health_review/write_warning_sheet.py` writes
+   `~/Desktop/MUSAEUS_health_warnings_REVIEW.csv` (active warnings only, one
+   row per audio hash and issue; warnings on files with no audio hash are
+   counted and left off).
+2. Set `accept=yes` and type a `reason` on the rows you accept.
+3. `python3 scripts/health_review/apply_warning_sheet.py SHEET.csv` shows a dry
+   run; add `--live` to store the rows. Each write is logged as
+   `WARNING_ACCEPTED` in the events table.
+
 ## Rules that follow
 
 - A stage that changes `archive.file_path` must call

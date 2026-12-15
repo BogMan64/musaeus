@@ -127,6 +127,13 @@ def _report(actions: dict, before: dict) -> None:
     print(f"  delete  {actions['retired']:>7}  retired-code row(s) {RETIRED_ISSUE_CODES}")
     print(f"  delete  {len(actions['fixed']):>7}  row(s) that no longer reproduce")
     print(f"\n  live issues now: {before['live_total']:,} on {before['live_paths']:,} file(s)")
+    print(
+        f"    active       : {before['active_total']:,} on {before['active_paths']:,} file(s)"
+    )
+    print(
+        f"    accepted     : {before['accepted_total']:,} on "
+        f"{before['accepted_paths']:,} file(s)"
+    )
     print(f"  stale rows now : {before['stale_total']:,}")
 
 
@@ -156,8 +163,9 @@ def main() -> int:
             raise
         after = collect(conn)
         print(
-            f"Applied. Live issues: {after['live_total']:,} on "
-            f"{after['live_paths']:,} file(s); stale rows: {after['stale_total']:,}."
+            f"Applied. Active issues: {after['active_total']:,}; "
+            f"accepted warnings: {after['accepted_total']:,}; "
+            f"stale rows: {after['stale_total']:,}."
         )
     finally:
         conn.close()

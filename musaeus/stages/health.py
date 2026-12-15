@@ -183,6 +183,14 @@ class HealthStage(BaseStage):
             for code, count in sorted(issue_counts.items(), key=lambda x: -x[1]):
                 result.notes.append(f"  {code}: {count}")
 
+        from ..db import ACCEPTED_ISSUES
+
+        accepted = ctx.conn.execute(f"SELECT COUNT(*) FROM {ACCEPTED_ISSUES}").fetchone()[0]
+        if accepted:
+            result.notes.append(
+                f"  {accepted} warning(s) are marked accepted (not counted as active)."
+            )
+
         if not dry_run:
             # A retired check leaves its rows behind for ever otherwise: the
             # 2026-12-08 audit found 6,581 MISSING_TRACK rows still being

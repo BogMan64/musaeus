@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import get_config
-from musaeus.db import LIVE_ISSUES, STALE_ISSUES, open_db
+from musaeus.db import ACCEPTED_ISSUES, ACTIVE_ISSUES, STALE_ISSUES, open_db
 from musaeus.dedupe import ACTED_ON_SQL
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -191,21 +191,28 @@ def _gather(conn, cfg) -> dict:  # type: ignore[type-arg]
             d[key] = None
 
     # ── Health / validation issues ────────────────────────────────────────────
-    # Live rows only. A row whose path left the catalogue describes a file that
-    # is gone; counting it made this dashboard report 12,860 "errors" against
-    # a library with none (docs/HEALTH_ISSUES.md).
+    # Active rows only for the error and warning counts: a row whose path left
+    # the catalogue is history (docs/HEALTH_ISSUES.md), and a warning marked
+    # accepted with a reason is not pending work. Accepted warnings are shown
+    # separately.
     try:
         d["health_errors"] = conn.execute(
-            f"SELECT COUNT(*) FROM {LIVE_ISSUES} WHERE v.severity='error'"
+            f"SELECT COUNT(*) FROM {ACTIVE_ISSUES} WHERE v.severity='error'"
         ).fetchone()[0]
         d["health_warnings"] = conn.execute(
-            f"SELECT COUNT(*) FROM {LIVE_ISSUES} WHERE v.severity='warning'"
+            f"SELECT COUNT(*) FROM {ACTIVE_ISSUES} WHERE v.severity='warning'"
+        ).fetchone()[0]
+        d["health_accepted"] = conn.execute(
+            f"SELECT COUNT(*) FROM {ACCEPTED_ISSUES}"
         ).fetchone()[0]
         d["health_stale"] = conn.execute(
             f"SELECT COUNT(*) FROM {STALE_ISSUES} WHERE a.id IS NULL"
         ).fetchone()[0]
-    except Exception:
-        d["health_errors"] = d["health_warnings"] = d["health_stale"] = 0
+    except sqlite3.Error:
+        # Unknown, not zero. A zero here is falsy, so the report said nothing
+        # and a reader saw "no health problems" (the 2026-09-09 defect in the
+        # dupe counts, repeated in this block on 2026-12-08).
+        d["health_errors"] = d["health_warnings"] = d["health_accepted"] = d["health_stale"] = None
 
     # Auditor flagged (may not exist yet)
     try:
@@ -303,19 +310,31 @@ def _print_report(d: dict, cfg, wide: bool = False) -> None:
             f"  ⚠  {d['dupe_pending']} dupe group(s) pending "
             f"({_n(d['dupe_exact'])} exact / {_n(d['dupe_near'])} near)  → `musaeus dedupe`"
         )
-    if d["health_errors"]:
+    health = (
+        d["health_errors"],
+        d["health_warnings"],
+        d["health_accepted"],
+        d["health_stale"],
+    )
+    if any(v is None for v in health):
         pending_items.append(
-            f"  ✗  {d['health_errors']} health error(s)  → `musaeus health-report`"
+            "  ?  health counts unavailable — the validation tables did not "
+            "answer. This is NOT zero problems; it is unknown."
         )
-    if d["health_warnings"]:
-        pending_items.append(
-            f"  ⚠  {d['health_warnings']} health warning(s)  → `musaeus health-report`"
-        )
-    if d.get("health_stale"):
-        pending_items.append(
-            f"  ↳  {d['health_stale']:,} stale issue row(s) for files no longer in the "
-            "catalogue  → `python3 scripts/musaeus_health_cleanup.py`"
-        )
+    else:
+        if d["health_errors"]:
+            pending_items.append(
+                f"  ✗  {d['health_errors']} health error(s)  → `musaeus health-report`"
+            )
+        if d["health_warnings"]:
+            pending_items.append(
+                f"  ⚠  {d['health_warnings']} health warning(s)  → `musaeus health-report`"
+            )
+        if d["health_stale"]:
+            pending_items.append(
+                f"  ↳  {d['health_stale']:,} stale issue row(s) for files no longer in the "
+                "catalogue  → `python3 scripts/musaeus_health_cleanup.py`"
+            )
     if d["auditor_flagged"]:
         pending_items.append(
             f"  ⚠  {d['auditor_flagged']} file(s) flagged by auditor (LUFS)  → `musaeus forge`"
@@ -330,6 +349,13 @@ def _print_report(d: dict, cfg, wide: bool = False) -> None:
         print("  PENDING WORK")
         for item in pending_items:
             print(item)
+        print()
+
+    if not any(v is None for v in health) and d["health_accepted"]:
+        print(
+            f"  ✓  {d['health_accepted']} health warning(s) accepted with a reason"
+            "  (not pending)  → `musaeus health-report`"
+        )
         print()
 
     # ── Genre breakdown ───────────────────────────────────────────────────────

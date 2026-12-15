@@ -7,15 +7,20 @@ The 2026-12-08 audit found `validation_issues` held 99,413 rows of which
 The old report counted rows and never asked the catalogue whether the file
 was still there, so it presented a graveyard as if it were the library.
 
-Two numbers, deliberately:
+Three numbers, deliberately:
 
-  live   — an issue whose file_path is still in `archive`. This is the only
-           count that describes the library now, and the only one allowed
-           to appear as a problem.
+  active — a live issue that still needs action: every error, and every
+           warning not marked accepted. This is what the report counts as
+           problems.
+  accepted — a live warning a person marked accepted, with a reason, in
+           `accepted_warnings` keyed by audio hash and issue. Not a problem.
   stale  — a row whose path left the catalogue (moved, deleted, purged).
            Kept, shown, and named as history, because silently hiding it
            would be the opposite failure: the table still needs cleaning,
            and the operator should see how much of it there is.
+
+Errors can never be accepted: the accepted query asks for severity
+'warning', so an error stays active even if an accepted row exists.
 
 `collect()` returns the numbers; `render()` prints them. Both take a
 connection so a test can hand in a temp database.
@@ -25,16 +30,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .db import LIVE_ISSUES, RETIRED_ISSUE_CODES, STALE_ISSUES
+from .db import (
+    ACCEPTED_ISSUES,
+    ACTIVE_ISSUES,
+    LIVE_ISSUES,
+    RETIRED_ISSUE_CODES,
+    STALE_ISSUES,
+)
 
 
-def _live_rows(conn):
+def _grouped_rows(conn, relation):
     return conn.execute(
         f"""
         SELECT v.issue, v.severity, COUNT(*) AS n,
                MIN(v.checked_at) AS oldest, MAX(v.checked_at) AS newest,
                CAST(julianday('now') - julianday(MAX(v.checked_at)) AS INTEGER) AS age_days
-          FROM {LIVE_ISSUES}
+          FROM {relation}
          GROUP BY v.issue, v.severity
          ORDER BY n DESC
         """
@@ -55,46 +66,75 @@ def _stale_rows(conn):
 
 
 def collect(conn) -> dict:
-    """The health numbers, split into what is true now and what is history."""
-    live = _live_rows(conn)
+    """The health numbers, split into active, accepted and history."""
+    active = _grouped_rows(conn, ACTIVE_ISSUES)
+    accepted = _grouped_rows(conn, ACCEPTED_ISSUES)
     stale = _stale_rows(conn)
     worst = conn.execute(
         f"""
         SELECT v.file_path, COUNT(*) AS n
-          FROM {LIVE_ISSUES}
+          FROM {ACTIVE_ISSUES}
          GROUP BY v.file_path
          ORDER BY n DESC
          LIMIT 10
         """
     ).fetchall()
-    live_paths = conn.execute(f"SELECT COUNT(DISTINCT v.file_path) FROM {LIVE_ISSUES}").fetchone()[
-        0
-    ]
+    live_paths = conn.execute(
+        f"SELECT COUNT(DISTINCT v.file_path) FROM {LIVE_ISSUES}"
+    ).fetchone()[0]
+    active_paths = conn.execute(
+        f"SELECT COUNT(DISTINCT v.file_path) FROM {ACTIVE_ISSUES}"
+    ).fetchone()[0]
+    accepted_paths = conn.execute(
+        f"SELECT COUNT(DISTINCT v.file_path) FROM {ACCEPTED_ISSUES}"
+    ).fetchone()[0]
+    checked = conn.execute(
+        f"SELECT MIN(v.checked_at), MAX(v.checked_at) FROM {LIVE_ISSUES}"
+    ).fetchone()
 
-    live_total = sum(r["n"] for r in live)
+    active_total = sum(r["n"] for r in active)
+    accepted_total = sum(r["n"] for r in accepted)
+    active_errors = sum(r["n"] for r in active if r["severity"] == "error")
+    active_warnings = sum(r["n"] for r in active if r["severity"] == "warning")
     return {
-        "live": live,
+        "live": active,  # kept name: the rows still needing action
+        "active": active,
+        "accepted": accepted,
         "stale": stale,
         "worst": worst,
-        "live_total": live_total,
+        "live_total": active_total + accepted_total,
         "live_paths": live_paths,
-        "live_errors": sum(r["n"] for r in live if r["severity"] == "error"),
-        "live_warnings": sum(r["n"] for r in live if r["severity"] == "warning"),
+        "live_errors": active_errors,
+        "live_warnings": active_warnings + accepted_total,
+        "active_total": active_total,
+        "active_paths": active_paths,
+        "active_errors": active_errors,
+        "active_warnings": active_warnings,
+        "accepted_total": accepted_total,
+        "accepted_paths": accepted_paths,
         "stale_total": sum(r["n"] for r in stale),
-        "live_oldest": min((r["oldest"] for r in live), default=None),
-        "live_newest": max((r["newest"] for r in live), default=None),
+        "live_oldest": checked[0],
+        "live_newest": checked[1],
     }
 
 
 def render(d: dict) -> str:
-    """The report as text. Live issues lead; stale rows are named as stale."""
+    """The report as text. Active issues lead; accepted and stale are named."""
     out = ["", "Musaeus Health Report"]
     out.append(
         f"  Live issues : {d['live_total']:,} on {d['live_paths']:,} file(s)"
-        "   ← what this report counts"
+        "   ← still attached to a catalogued file"
     )
-    out.append(f"    Errors    : {d['live_errors']:,}")
-    out.append(f"    Warnings  : {d['live_warnings']:,}")
+    out.append(
+        f"    Active    : {d['active_total']:,} on {d['active_paths']:,} file(s)"
+        "   ← what this report counts as problems"
+    )
+    out.append(f"      Errors    : {d['active_errors']:,}")
+    out.append(f"      Warnings  : {d['active_warnings']:,}")
+    out.append(
+        f"    Accepted  : {d['accepted_total']:,} on {d['accepted_paths']:,} file(s)"
+        "   (warnings marked accepted with a reason; not a problem)"
+    )
     out.append(
         f"  Stale rows  : {d['stale_total']:,}"
         "   (file no longer in the catalogue — history, not a problem)"
@@ -102,18 +142,25 @@ def render(d: dict) -> str:
     if d["live_oldest"]:
         out.append(f"  Checked     : {d['live_oldest']} .. {d['live_newest']}")
 
-    if d["live"]:
+    if d["active"]:
         out.append("")
-        out.append("  Live issue breakdown:")
-        for r in d["live"]:
+        out.append("  Active issue breakdown:")
+        for r in d["active"]:
             icon = "✗" if r["severity"] == "error" else "⚠"
             retired = "  (retired check)" if r["issue"] in RETIRED_ISSUE_CODES else ""
             age = "" if r["age_days"] is None else f"  {r['age_days']}d old"
             out.append(f"    {icon} {r['issue']:<24} {r['n']:>6}{age}{retired}")
 
+    if d["accepted"]:
+        out.append("")
+        out.append("  Accepted warnings (not counted as problems):")
+        for r in d["accepted"]:
+            age = "" if r["age_days"] is None else f"  {r['age_days']}d old"
+            out.append(f"    ✓ {r['issue']:<24} {r['n']:>6}{age}")
+
     if d["worst"]:
         out.append("")
-        out.append("  Files with most live issues (top 10):")
+        out.append("  Files with most active issues (top 10):")
         for r in d["worst"]:
             out.append(f"    [{r['n']}] {Path(r['file_path']).name}")
 
