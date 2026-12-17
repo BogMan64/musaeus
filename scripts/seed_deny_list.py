@@ -17,7 +17,8 @@ Absence from archive.audio_hash is not proof the audio is gone (audit M20):
 the hash is also looked for in archive_tier_hashes and in the actual audio
 files of the archive tier. And absence is not proof of the owner's intent:
 entries written here are advisory (DenyList reports them and lets the
-arrival through) unless a real removal stands behind them.
+arrival through). This script reads no removal log, so it never writes the
+binding owner-decision reason itself; an existing binding entry is untouched.
 
 Reads the vault DB and hash_index.db read-only. Creates denied_hashes only
 with --apply (audit L8).
@@ -141,7 +142,7 @@ def main() -> int:
 
     held = _held_hashes(DB)
 
-        removed, moved, seen = [], 0, set()
+    removed, moved, seen = [], 0, set()
     candidates: list[sqlite3.Row] = []
     idx = _open_ro(LEDGER)
     try:
@@ -152,7 +153,7 @@ def main() -> int:
             if Path(r["file_path"]).exists():
                 continue
             if r["audio_hash"] in held:
-                moved += 1          # renamed/moved: the owner still has this audio
+                moved += 1  # renamed/moved: the owner still has this audio
                 continue
             if r["audio_hash"] in already or r["audio_hash"] in seen:
                 continue
