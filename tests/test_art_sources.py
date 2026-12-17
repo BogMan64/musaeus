@@ -87,13 +87,14 @@ class TestSourcePreference:
 
     def test_undersized_art_is_still_returned_when_it_is_all_there_is(self, monkeypatch):
         monkeypatch.setattr(A, "fetch_itunes", lambda a, b: _png(300, 300))
+        monkeypatch.setattr(A, "fetch_deezer", lambda a, b: None)
         monkeypatch.setattr(A, "fetch_coverartarchive", lambda a, b: None)
         monkeypatch.setattr(A, "fetch_lastfm", lambda a, b, k: None)
         blob, src = A.fetch_album_art("Artist", "Album")
         assert image_dimensions(blob) == (300, 300), "some art beats no art"
 
     def test_no_art_anywhere_is_none_not_an_error(self, monkeypatch):
-        for n in ("fetch_itunes", "fetch_coverartarchive"):
+        for n in ("fetch_itunes", "fetch_deezer", "fetch_coverartarchive"):
             monkeypatch.setattr(A, n, lambda *a: None)
         monkeypatch.setattr(A, "fetch_lastfm", lambda *a: None)
         assert A.fetch_album_art("Artist", "Album") is None
@@ -106,10 +107,43 @@ class TestSourcePreference:
         def boom(*a):
             raise A.ArtUnavailable("timeout")
 
-        for n in ("fetch_itunes", "fetch_coverartarchive", "fetch_lastfm"):
+        for n in ("fetch_itunes", "fetch_deezer", "fetch_coverartarchive", "fetch_lastfm"):
             monkeypatch.setattr(A, n, boom)
         with pytest.raises(A.ArtUnavailable):
             A.fetch_album_art("Artist", "Album")
+
+    def test_one_source_refusing_is_not_no_art(self, monkeypatch):
+        """A mixed run -- one answered nothing, one refused -- is not a
+        definite "this album has no art" (audit L1)."""
+        for n in ("fetch_itunes", "fetch_deezer"):
+            monkeypatch.setattr(A, n, lambda *a: None)
+
+        def refused(*a):
+            raise A.ArtUnavailable("HTTP 503")
+
+        monkeypatch.setattr(A, "fetch_coverartarchive", refused)
+        with pytest.raises(A.ArtUnavailable):
+            A.fetch_album_art("Artist", "Album", lastfm_key="")
+
+    def test_a_source_that_supplies_art_still_wins_over_a_refusal(self, monkeypatch):
+        monkeypatch.setattr(A, "fetch_itunes", lambda *a: _png(700, 700))
+
+        def refused(*a):
+            raise A.ArtUnavailable("HTTP 503")
+
+        monkeypatch.setattr(A, "fetch_coverartarchive", refused)
+        got = A.fetch_album_art("Artist", "Album", lastfm_key="")
+        assert got is not None and got[1] == "itunes"
+
+    def test_artist_picture_refusal_is_not_no_picture(self, monkeypatch):
+        monkeypatch.setattr(A, "fetch_wikipedia_artist", lambda *a: None)
+
+        def refused(*a):
+            raise A.ArtUnavailable("HTTP 503")
+
+        monkeypatch.setattr(A, "fetch_deezer_artist", refused)
+        with pytest.raises(A.ArtUnavailable):
+            A.fetch_artist_picture("Artist")
 
 
 # ── the network gateway is respected ──────────────────────────────────────────

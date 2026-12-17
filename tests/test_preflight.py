@@ -202,3 +202,23 @@ def test_a_missing_fdkaac_is_reported_as_a_fail(monkeypatch):
     assert [f for f in fail if f.startswith("fdkaac:")] == [
         "fdkaac: not found on PATH -- required by edition-build car, iphone. Fix: sudo apt install fdkaac"
     ]
+
+
+def test_missing_rapidfuzz_is_reported_as_a_fail(monkeypatch):
+    import builtins
+
+    from musaeus.stages import preflight
+
+    real_import = builtins.__import__
+
+    def no_rapidfuzz(name, *args, **kwargs):
+        if name == "rapidfuzz":
+            raise ImportError("no rapidfuzz")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_rapidfuzz)
+    stage = preflight.PreflightStage()
+    ok, warn, fail = [], [], []
+    stage._check_packages(ok, warn, fail)
+    assert any(f.startswith("rapidfuzz: not installed") for f in fail)
+    assert "rapidfuzz" in stage._missing_pip

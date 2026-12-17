@@ -48,7 +48,8 @@ def main() -> int:
         from musaeus.masters_lock import hold_for_process
 
         hold_for_process(exclusive=False, what="scripts/music_backup.py")
-    vault = Path(get_config().vault_root)
+    cfg = get_config()
+    vault = Path(cfg.vault_root)
     if not args.root.is_dir() or not any(args.root.iterdir()):
         print(f"NOT RUN: {args.root} is not mounted")
         return 2
@@ -61,7 +62,9 @@ def main() -> int:
         print(f"DRY RUN: would make {PREFIX}<today> (linked to {copies[0].name if copies else 'nothing'}), "
               f"check it, then keep the newest {args.keep}")  # fmt: skip
         return 0
-    report = run(vault, args.root, args.keep, allow_shrink=args.allow_shrink)
+    report = run(
+        vault, args.root, args.keep, allow_shrink=args.allow_shrink, db_path=Path(cfg.db_path)
+    )
     if report.problems:
         print(
             f"BACKUP NOT CONFIRMED -- nothing removed. {report.dest.name}: "

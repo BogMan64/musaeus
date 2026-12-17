@@ -49,7 +49,7 @@ runs Python 3.10, 3.11 and 3.12. A Windows port is partly done and paused.
 git clone https://github.com/BogMan64/musaeus.git
 cd musaeus
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[fuzzy]"
+pip install -e .
 ```
 
 Use a virtual environment: Debian 12 refuses `pip3 install --user` with
@@ -67,7 +67,7 @@ has been published on GitHub yet, so there is nothing to download.
 sudo apt install ./dist/musaeus_0.2.0-1_all.deb
 ```
 
-The package does not pull in `rapidfuzz`; see "What it needs".
+The package pulls in neither `rapidfuzz` nor `essentia`; see "What it needs".
 
 ### Docker
 
@@ -92,8 +92,8 @@ mode needs locking that Docker Desktop's bind mounts do not reliably give.
 |---|---|---|
 | `ffmpeg`, `ffprobe` | everything that reads audio | nothing works |
 | `mutagen` (Python) | tags | installed with the package |
-| `rapidfuzz` (Python, extra `fuzzy`) | near-duplicate detection, fuzzy name matching | the `neardupe` stage fails, every `run` ends with exit code 1, and a lossy copy of a song you already hold is filed as a second master |
-| `essentia` (Python, extra `bpm`) | BPM, key, energy | the `bpm` stage fails and every `run` ends with exit code 1; use `musaeus run --skip bpm` |
+| `rapidfuzz` (Python) | near-duplicate detection, fuzzy name matching | installed with the package; without it preflight fails and `neardupe` fails the run |
+| `essentia` (Python, not on PyPI) | BPM, key, energy | the `bpm` stage skips rows that need analysis with a note; install Essentia separately to analyse tempo |
 | `fpcalc` (`libchromaprint-tools`) | AcoustID fingerprints | no acoustic duplicate detection |
 | `fdkaac` | car and iPhone editions | those two builds fail |
 | `ifuse`, `rsync` | `musaeus iphone-sync` | no phone copy |
@@ -132,6 +132,7 @@ Both are `KEY=VALUE` files. A variable in the environment wins over both.
 | `MUSAEUS_MASTERS_BACKUP_ROOT` | none | the drive `scripts/music_backup.py` copies the masters to (it stops if unset and no `--root`) |
 | `MUSAEUS_SECRETS_DIR` | none | the folder holding `listenbrainz.env` for `scripts/fm_radio` |
 | `MUSAEUS_DOC_ROOT` | `~/Documents/MUSAEUS` | the menu's document browser |
+| `MUSAEUS_MB_CONTACT` | `contact@musaeus.local` | contact address in the User-Agent sent to MusicBrainz and other lookup sites; set your email or web page |
 | `MUSAEUS_BUSY_TIMEOUT_MS` | `300000` (5 min) | how long SQLite waits on a lock |
 | `MUSAEUS_NO_IDLE_THROTTLE` | unset | `1` stops long work pausing while you use the machine (the test suite sets it) |
 | `MUSAEUS_NO_SLEEP_INHIBIT` | unset | `1` lets the machine go to sleep during a long run |
@@ -152,14 +153,15 @@ API keys, all optional. A stage without its key does nothing and says so:
 | `ACOUSTICID_API_KEY` | naming untagged files and finding one recording under two encodings |
 | `DISCOGS_CONSUMER_KEY`, `DISCOGS_CONSUMER_SECRET` | album and artist lookups MusicBrainz cannot answer |
 
-MusicBrainz needs no key.
+MusicBrainz needs no key. Set `MUSAEUS_MB_CONTACT` to your email or web page
+so lookups identify you; MusicBrainz slows clients that use the placeholder.
 
 Rule files in `<vault>/MetaData/` are optional; without them the tags decide.
 The main ones: `artist_canon.tsv` (one spelling per artist), `MasterLaw.csv`
 (artist → genre), `Genre_Allowed.txt`, `Genre_Canonical_Map.txt`,
 `artist_filing.tsv` / `person_folders.tsv` / `folder_names.tsv` (which folder
-a song is filed in), `Composer_Canon.tsv`, `hold_keep.txt` and
-`tribute_keep.tsv` (files the 30-day hold must never delete). The rules
+a song is filed in), `Composer_Canon.tsv`, `hold_keep.txt` (held files that
+must stay) and `tribute_keep.tsv` (songs the tribute check must keep). The rules
 behind them are in `docs/reconstruction/MUSAEUS_PROJECT_SCOPE.md`.
 
 ---
@@ -246,6 +248,10 @@ copies the car edition to a USB stick.
 - Losers move to your system trash (Restore in your file manager), with a
   manifest and restore script in `RUNS/dupe-moves/<date>/`. MUSAEUS never
   deletes them. `musaeus dedupe` lets you choose by hand instead.
+- **Tribute, karaoke and meditation copies are deleted at intake**, unless
+  the song is in `MetaData/tribute_keep.tsv`. Each deletion is logged in
+  `RUNS/LOGS/junk_deleted_*.csv`, the original it imitates is added to
+  `MetaData/TuneMyMusic.csv`, and the audio goes on the deny list.
 - **After 30 days in a held folder (QUARANTINE/denied, QUARANTINE/corrupted,
   or a legacy REVIEW tree) a file is deleted** by the `hold-expiry` stage, last in the
   default pipeline (a plain `musaeus run`; the older `--full`, `--archive`
@@ -254,8 +260,7 @@ copies the car edition to a USB stick.
   What stays:
   - any held file whose name is in `MetaData/hold_keep.txt`. This is the
     only protection for a damaged or refused file in QUARANTINE;
-  - a tribute copy whose song is in `MetaData/tribute_keep.tsv` (tribute
-    copies only);
+  - a legacy tribute copy whose song is in `MetaData/tribute_keep.tsv`;
   - a file that no held row in the catalogue points at.
 - Most deleted audio goes on a deny list, so the same download is refused if
   it arrives again. Damaged files are not denied, so a good copy can still
@@ -355,9 +360,9 @@ next. [CHANGELOG.md](CHANGELOG.md) is the history.
   preview ("no preview available"), because what they would do depends on
   hashes and tags that only a real run reads. The first honest preview is a
   real run on a small copy.
-- **A base install fails two stages.** Without `rapidfuzz` and `essentia`
-  the `neardupe` and `bpm` stages fail and `run` exits 1 (see "What it
-  needs").
+- **BPM analysis needs Essentia.** `essentia` is not on PyPI; without it
+  the `bpm` stage skips rows that need analysis with a note, and those rows
+  stay without BPM, key, energy and danceability.
 - **A wrong `MUSAEUS_VAULT_ROOT` stops the run** instead of making a new, empty
   vault (`VaultRootMissing`, exit 2, before any lock folder is created). Check
   `musaeus status` shows the vault you expect.
@@ -375,13 +380,13 @@ next. [CHANGELOG.md](CHANGELOG.md) is the history.
 ## Development
 
 ```bash
-pip install -e ".[dev,fuzzy]"
+pip install -e ".[dev]"
 python3 -m pytest -q        # read the summary line, not the exit code
 ruff check musaeus tests && ruff format --check musaeus tests && mypy musaeus
 ```
 
 The suite needs `ffmpeg` and `fdkaac`; without them the tests that cover
-conversion and deletion skip. It is about 5,570 tests and takes about thirteen
+conversion and deletion skip. It is about 5,950 tests and takes about nineteen
 minutes.
 
 ---

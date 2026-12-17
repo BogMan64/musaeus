@@ -11,12 +11,13 @@ pipeline, near Forge, after Finalize.
 Initially built standalone (GhostStage/PermissionsStage precedent) over
 a cost concern: Essentia analysis is genuinely heavy (multi-second
 full-track decode + several DSP passes per file), and essentia itself is
-a large optional dependency (pyproject.toml's `bpm` extra, not installed
-by default or in CI). Wired into DEFAULT_PIPELINE 2026-08-19 after Grey
+a large dependency that is not on PyPI (installed separately, not by
+`pip install musaeus`). Wired into DEFAULT_PIPELINE 2026-08-19 after Grey
 corrected that framing: the tag-read-first shortcut below plus
 bpm_analyzed_at resumability mean that cost is paid once per new file,
 ever -- not on every pipeline run -- so the original objection didn't
-actually hold.
+actually hold. When Essentia is not installed, a row that needs analysis
+is skipped with a note; the stage does not fail the run.
 
 Design differences from the ORPHEUS original:
   - DB-row-driven (archive table, status='CATALOGUED'), not a directory
@@ -476,10 +477,8 @@ class BPMStage(BaseStage):
     NAME = "bpm"
 
     def validate(self, ctx: RunContext) -> None:
-        try:
-            import essentia.standard  # noqa: F401
-        except ImportError:
-            raise StageError("essentia not installed -- run: pip install -e '.[bpm]'") from None
+        # Essentia is checked row by row: a missing install skips the row with
+        # a note instead of failing the run (recommendation 2026-12-17).
         try:
             import mutagen  # noqa: F401
         except ImportError:
@@ -501,7 +500,8 @@ class BPMStage(BaseStage):
         return [r["file_path"] for r in rows]
 
     def _process_one(self, ctx: RunContext, file_path: str, retag: bool) -> str:
-        """Returns: 'ok' | 'tag_shortcut' | 'skip' | 'skip_multichannel' | 'error' | 'missing'"""
+        """Returns: 'ok' | 'tag_shortcut' | 'skip' | 'skip_multichannel' |
+        'skip_no_essentia' | 'error' | 'missing'"""
         path = Path(file_path)
         if not path.exists():
             return "missing"
@@ -561,6 +561,9 @@ class BPMStage(BaseStage):
         if features is None:
             try:
                 features = analyze_file(path)
+            except ImportError:
+                # Essentia is not installed: skip this row, do not fail the run.
+                return "skip_no_essentia"
             except Exception as exc:
                 if _is_multichannel_error(exc):
                     _mark_multichannel_skipped(ctx, file_path)
@@ -627,6 +630,7 @@ class BPMStage(BaseStage):
             "tag_shortcut": 0,
             "skip": 0,
             "skip_multichannel": 0,
+            "skip_no_essentia": 0,
             "error": 0,
             "missing": 0,
         }
@@ -638,7 +642,7 @@ class BPMStage(BaseStage):
 
             if status in ("ok", "tag_shortcut"):
                 result.files_changed += 1
-            elif status in ("skip", "skip_multichannel", "missing"):
+            elif status in ("skip", "skip_multichannel", "skip_no_essentia", "missing"):
                 result.files_skipped += 1
             else:
                 result.files_errored += 1
@@ -652,6 +656,11 @@ class BPMStage(BaseStage):
         for k, v in counters.items():
             if v:
                 result.notes.append(f"  {k}: {v}")
+        if counters["skip_no_essentia"]:
+            result.notes.append(
+                f"  {counters['skip_no_essentia']} file(s) skipped: essentia is not installed "
+                "(install Essentia to analyse BPM, key, energy and danceability)"
+            )
         result.notes.append(
             f"  (analyzed via Essentia: {counters['ok']}, from existing tags: {counters['tag_shortcut']})"
         )
@@ -670,6 +679,10 @@ class BPMStage(BaseStage):
 
         result.files_processed = total
         result.notes.append(f"[DRY RUN] would analyze {total} file(s)")
+        try:
+            import essentia.standard  # noqa: F401
+        except ImportError:
+            result.notes.append("  essentia not installed: rows that need analysis will be skipped")
         result.notes.append("  no tags will be written, no DB changes")
 
         ctx.record_stage(result)

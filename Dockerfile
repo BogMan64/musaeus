@@ -31,15 +31,9 @@ COPY pyproject.toml README.md ./
 COPY musaeus ./musaeus
 COPY scripts ./scripts
 
-# Both optional extras are installed deliberately.
-#   fuzzy (rapidfuzz) -- neardupe and canonicalize DEGRADE without it rather
-#     than failing, so a tester without it would be silently testing a
-#     weaker pipeline than the one being reported on.
-#   bpm (essentia)    -- without it the BPM stage does not skip, it CRASHES:
-#     "essentia not installed" as a StageError, which fails the whole run.
-#     Verified by running it: the first image built without this extra
-#     finished "with errors" for exactly that reason.
-RUN pip install --no-cache-dir ".[fuzzy,bpm]"
+# rapidfuzz is a base dependency, so neardupe always runs.
+# Essentia is not on PyPI; without it the BPM stage skips with a note.
+RUN pip install --no-cache-dir .
 
 # Run as a non-root user whose ids the host can override at build time, so
 # files MUSAEUS writes into the bind-mounted vault belong to the person
