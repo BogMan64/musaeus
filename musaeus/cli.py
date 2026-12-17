@@ -133,7 +133,7 @@ from pathlib import Path
 from . import __version__
 from .config import AUDIO_EXTENSIONS, VaultRootMissing, get_config
 from .context import RunContext, StageResult, elision, head_with_remainder
-from .db import open_db, snapshot_db_before_wipe
+from .db import open_db, open_existing_db, snapshot_db_before_wipe
 from .handoff import act_of, problem_summary, write_act_handoff, write_handoff_doc
 from .run_records import RunLog, count_problems, filed_this_run, write_problems_tsv
 from .run_records import prune_all as prune_run_records
@@ -1144,6 +1144,30 @@ def _cmd_rebuild_from_disk(args) -> int:
 # ── Status command ────────────────────────────────────────────────────────────
 
 
+def _open_readonly_catalogue(cfg) -> tuple[sqlite3.Connection | None, int]:
+    """Open the existing catalogue for a read-only command; create nothing.
+
+    `status`, `runs`, `report`, `health-report`, `upgrade-check` and
+    `spec-scout` used open_db(), which creates the vault folder, the database
+    and its schema. On a drive that was not mounted, a read-only command
+    therefore made a brand-new empty vault and hid the real problem (audit
+    M4). They refuse instead, naming the missing path.
+    """
+    if not cfg.vault_root.exists():
+        print(
+            f"ERROR: the vault root does not exist: {cfg.vault_root}. Nothing was created. "
+            "If a drive is not mounted, mount it and run again. If this is a new vault, run "
+            "`musaeus setup`. Check MUSAEUS_VAULT_ROOT in ~/.config/musaeus/settings.env.",
+            file=sys.stderr,
+        )
+        return None, 2
+    try:
+        return open_existing_db(cfg.db_path), 0
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return None, 2
+
+
 def _cmd_status() -> int:
     try:
         cfg = get_config()
@@ -1151,7 +1175,9 @@ def _cmd_status() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    conn = open_db(cfg.db_path)
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
     try:
         total = conn.execute("SELECT COUNT(*) FROM archive").fetchone()[0]
         pending = conn.execute("SELECT COUNT(*) FROM archive WHERE status='PENDING'").fetchone()[0]
@@ -1210,7 +1236,9 @@ def _cmd_runs() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    conn = open_db(cfg.db_path)
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
     try:
         rows = conn.execute(
             """
@@ -1271,6 +1299,33 @@ def _cmd_dedupe(
 # ── Health report command ─────────────────────────────────────────────────────
 
 
+def _cmd_report(args) -> int:
+    """Dashboard report. Read-only: never creates the vault or catalogue."""
+    import json as _json
+
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
+    try:
+        _scripts_beside_the_package()
+        from scripts.musaeus_report import _gather, _print_report
+
+        data = _gather(conn)
+    finally:
+        conn.close()
+    if getattr(args, "json", False):
+        print(_json.dumps(data, indent=2, default=str))
+    else:
+        _print_report(data, cfg, wide=getattr(args, "wide", False))
+    return 0
+
+
 def _cmd_health_report() -> int:
     try:
         cfg = get_config()
@@ -1278,7 +1333,9 @@ def _cmd_health_report() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    conn = open_db(cfg.db_path)
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
     try:
         # Overall counts
         total_issues = conn.execute("SELECT COUNT(*) FROM validation_issues").fetchone()[0]
@@ -1893,7 +1950,9 @@ def _cmd_upgrade_check(write_csv: bool = False, min_gap: int = 0) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    conn = open_db(cfg.db_path)
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
     try:
         _scripts_beside_the_package()
         from scripts.musaeus_upgrade_check import _analyse, _gather, _print_report
@@ -1917,7 +1976,9 @@ def _cmd_spec_scout(write_csv: bool = False, min_bitrate: int = 0, max_bitrate: 
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    conn = open_db(cfg.db_path)
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
     try:
         _scripts_beside_the_package()
         from scripts.musaeus_spec_scout import _analyse, _gather, _print_report
@@ -3147,22 +3208,7 @@ def main() -> None:
             sys.exit(0)
 
         elif command == "report":
-            import json as _json
-
-            _scripts_beside_the_package()
-            from scripts.musaeus_report import _gather, _print_report
-
-            cfg = get_config()
-            conn = open_db(cfg.db_path)
-            try:
-                data = _gather(conn)
-            finally:
-                conn.close()
-            if getattr(args, "json", False):
-                print(_json.dumps(data, indent=2, default=str))
-            else:
-                _print_report(data, cfg, wide=getattr(args, "wide", False))
-            sys.exit(0)
+            sys.exit(_cmd_report(args))
 
         elif command == "health-report":
             sys.exit(_cmd_health_report())
