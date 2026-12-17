@@ -157,8 +157,9 @@ def test_returning_reencoded_ghost_keeps_the_arrival_hash_and_status(ctx, tmp_pa
         patch("musaeus.stages.sentinel.file_hash", return_value="f" * 64),
         patch("musaeus.stages.sentinel.audio_hash_checked", return_value=("b" * 64, None, "")),
     ):
-        SentinelStage().execute(ctx)
+        result = SentinelStage().execute(ctx)
 
+    assert result.success, result.errors
     row = ctx.conn.execute(
         "SELECT status, audio_hash FROM archive WHERE file_path = ?", (str(back),)
     ).fetchone()

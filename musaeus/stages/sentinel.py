@@ -57,11 +57,10 @@ def _get_pending(conn) -> list[dict]:  # type: ignore[type-arg]
     correctly. Observed 2026-09-21 on a truncated arrival the new CorruptStage
     decode gate had just quarantined.
 
-    GHOST is deliberately NOT excluded. A GHOST is a row whose file went
-    missing, and re-scanning it is exactly how a returning file recovers --
-    see the status transition below, which promotes PENDING and GHOST alike.
-    Excluding it here broke that recovery (caught by
-    TestReHashingDoesNotDemote::test_a_ghost_whose_file_returns_recovers).
+    GHOST rows are excluded from the general query and returned by the
+    second one only when their file exists on disk: a returning file
+    recovers with or without a stored hash, and a missing ghost is not
+    re-selected, re-marked and failed on every run (audit L15).
 
     QUARANTINED and DELETED are different: those files were removed from
     circulation on purpose, and nothing should be re-derived from them.
@@ -353,7 +352,7 @@ class SentinelStage(BaseStage):
 
         sample = ctx.conn.execute(
             """
-            SELECT DISTINCT a.file_path, a.audio_hash, a.full_hash
+            SELECT DISTINCT a.file_path, a.audio_hash, a.full_hash, a.canon_action
               FROM archive a
               JOIN events e ON e.file_path = a.file_path
              WHERE e.stage = ? AND e.event_type = 'HASH_COMPUTED'
@@ -364,6 +363,11 @@ class SentinelStage(BaseStage):
         ).fetchall()
 
         for row in sample:
+            if row["canon_action"] in ("CONVERTED", "TRANSCODED"):
+                # The row keeps the arrival audio_hash while the file is this
+                # pipeline's own re-encode, so the two are expected to differ
+                # (audit M27).
+                continue
             path = Path(row["file_path"])
             if not path.exists():
                 problems.append(f"hashed file is not on disk: {path.name}")
