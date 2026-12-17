@@ -166,6 +166,10 @@ class TestIngestRun:
                 "duration": 200.0,
             },
         )
+        ctx.conn.execute(
+            "INSERT INTO validation_issues (file_path, issue) VALUES (?, ?)",
+            (str(path), "MISSING_ALBUM"),
+        )
         ctx.conn.commit()
 
         result = IngestStage().execute(ctx)
@@ -178,6 +182,13 @@ class TestIngestRun:
         # The tombstone's identity must not describe the new recording.
         assert row["audio_hash"] is None
         assert row["duration"] is None
+        # Its validation rows must not describe the new recording either.
+        assert (
+            ctx.conn.execute(
+                "SELECT COUNT(*) FROM validation_issues WHERE file_path = ?", (str(path),)
+            ).fetchone()[0]
+            == 0
+        )
         assert result.files_changed == 3
 
     def test_a_failure_before_the_row_is_built_keeps_the_tombstone(self, ctx, monkeypatch):

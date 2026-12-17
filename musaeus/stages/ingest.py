@@ -26,7 +26,7 @@ from pathlib import Path
 
 from ..config import AUDIO_EXTENSIONS
 from ..context import RunContext, StageResult, elision
-from ..db import upsert_archive
+from ..db import drop_validation_issues, upsert_archive
 from .base import BaseStage, StageError
 
 logger = logging.getLogger(__name__)
@@ -216,7 +216,9 @@ class IngestStage(BaseStage):
                 # before re-ingesting: upsert_archive preserves omitted
                 # columns, so the tombstone's audio_hash, duration and tags
                 # would otherwise describe the NEW recording and Sentinel
-                # would preload the old identity (CodeRabbit, #368).
+                # would preload the old identity (CodeRabbit, #368). Its
+                # validation rows describe the old file too, so they go with it.
+                drop_validation_issues(ctx.conn, path_str)
                 ctx.conn.execute(
                     "DELETE FROM archive WHERE file_path = ? AND status = 'DELETED'",
                     (path_str,),
