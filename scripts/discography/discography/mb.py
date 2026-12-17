@@ -3,19 +3,20 @@
 BORROWED, NOT COPIED
 --------------------
 MUSAEUS already talks to MusicBrainz in musaeus/stages/mb_enrich.py, with a
-User-Agent, a 1.1s rate limit and a 503 retry. This borrows its _mb_get rather
-than writing a third HTTP client, and that matters more here than convenience:
+User-Agent, the shared 1.6s rate limit and a 503 retry. This borrows its public
+mb_get rather than writing a third HTTP client, and that matters more here than
+convenience:
 
   - MusicBrainz identifies and blocks clients by User-Agent. Two different
     User-Agents from one machine is two reputations to keep clean, and a
     misbehaving one gets the IP blocked, not the string.
   - The rate limit is per IP, not per process. Two clients each politely waiting
-    1.1s still send two requests a second between them.
-  - _mb_get calls MUSAEUS's network_policy gateway, so LOCAL_ONLY applies to this
+    1.6s still send more than one request a second between them.
+  - mb_get calls MUSAEUS's network_policy gateway, so LOCAL_ONLY applies to this
     tool too. Writing a private client would silently escape a setting Grey set
     deliberately.
 
-_mb_get does NOT sleep -- mb_enrich's callers do that themselves -- so the
+mb_get does NOT sleep -- mb_enrich's callers do that themselves -- so the
 throttle below is this module's own responsibility.
 
 The fallback is visible for the same reason as fmradio/titles.py: a silent
@@ -133,7 +134,7 @@ IMPORT_ERROR: str | None = None
 
 _musaeus_get = None
 try:  # pragma: no cover - depends on the machine
-    from musaeus.stages.mb_enrich import _mb_get as _musaeus_get  # type: ignore
+    from musaeus.stages.mb_enrich import mb_get as _musaeus_get  # type: ignore
 
     IMPLEMENTATION = "musaeus"
 except Exception as exc:
@@ -158,7 +159,7 @@ class Unavailable(RuntimeError):
 
 def provenance() -> str:
     if IMPLEMENTATION == "musaeus":
-        return "MusicBrainz client: MUSAEUS mb_enrich._mb_get (shared User-Agent, rate limit, network policy)"
+        return "MusicBrainz client: MUSAEUS mb_enrich.mb_get (shared User-Agent, rate limit, network policy)"
     return f"MusicBrainz client: standalone fallback -- MUSAEUS not used ({IMPORT_ERROR})"
 
 
@@ -166,7 +167,7 @@ def provenance() -> str:
 def allow_network() -> Iterator[str]:
     """Ask MUSAEUS's network gateway for permission, scoped to this block.
 
-    Borrowing _mb_get means inheriting MUSAEUS's network policy, whose default is
+    Borrowing mb_get means inheriting MUSAEUS's network policy, whose default is
     LOCAL_ONLY -- "preview and any unattended default". The first live run of this
     tool was refused by it on all three artists, which is the gateway working:
     it exists because auditing call sites does not hold as new ones appear.

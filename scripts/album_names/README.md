@@ -60,9 +60,32 @@ ignored. Measured 2026-11-30: MusicBrainz answered 503 for two hours and left
 would have put back the 177 a source had already answered, which album fill
 is careful never to do.
 
+## Proposing release years for blank-year rows
+
+`propose_years.py` is the read-only companion for rows that already have an
+album name but no `year`. It asks MusicBrainz release groups, iTunes album
+search, Deezer album search plus album details, and Discogs releases by
+artist and album. Last.fm is not asked because its track endpoint has no
+release date. Local album siblings are shown as a hint only because their
+years are edition years and often reissues.
+
+```bash
+python3 scripts/album_names/propose_years.py --dry-run
+python3 scripts/album_names/propose_years.py
+```
+
+The default CSV is `~/Desktop/MUSAEUS_years_PROPOSED.csv`. Tiers are
+`1-AGREED` (two or more sources give the same year), `2-<SOURCE> ONLY`,
+`3-SOURCES DISAGREE` (the earliest year is proposed; review the conflict), `4-NO ANSWER`, and `NO ALBUM NAME`
+(not searched). Transport failures go in `source_errors`, are not cached,
+and are retried on the next run.
+
 ## Sources
 
-iTunes, Deezer, MusicBrainz. No API key is needed for any of them.
+iTunes, Deezer and MusicBrainz need no API key. Discogs needs
+`DISCOGS_CONSUMER_KEY` and `DISCOGS_CONSUMER_SECRET`; the year proposal drops
+Discogs and says so when they are missing. Last.fm is used only by the
+album-name proposal (`LASTFM_API_KEY`); its track endpoint has no release date.
 
 Spotify was the third source until 2026-09-14 and cannot be: it issues a
 token and then answers `/v1/search` with HTTP 403 *"Active premium
@@ -70,5 +93,5 @@ subscription required for the owner of the app"*. A token is not permission
 to search, and no code change fixes an account requirement.
 
 MusicBrainz's own relevance score is not trusted — a search for Fleetwood
-Mac's "Dreams" returns "Mac dreams" at score 100 — so all three sources are
+Mac's "Dreams" returns "Mac dreams" at score 100 — so all sources are
 matched by the same strict artist/title folding.

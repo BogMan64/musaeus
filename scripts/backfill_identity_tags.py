@@ -165,7 +165,7 @@ def resolve_online(unresolved: dict[str, list[Path]]) -> tuple[list[dict[str, st
     A LookupUnavailable is NOT an answer: the artist is left for another run
     rather than recorded as missing. That distinction is finding #15.
     """
-    from musaeus.stages.mb_enrich import LookupUnavailable, _search_artist
+    from musaeus.stages.mb_enrich import LookupUnavailable, search_artist
 
     planned: list[dict[str, str]] = []
     tally: Counter = Counter()
@@ -175,7 +175,7 @@ def resolve_online(unresolved: dict[str, list[Path]]) -> tuple[list[dict[str, st
             if i:
                 time.sleep(_MB_COURTESY_S)
             try:
-                match = _search_artist(artist)
+                match = search_artist(artist)
             except LookupUnavailable as exc:
                 tally["NO ANSWER -- will retry on a later run"] += 1
                 print(f"  no answer for {artist!r}: {exc}", file=sys.stderr)

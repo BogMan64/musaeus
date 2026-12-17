@@ -241,11 +241,49 @@ def _can_symlink(where: str | None) -> bool:
     return True
 
 
+# ── Fast/slow split ──────────────────────────────────────────────────────────
+# Audio conversion, edition builds and full-pipeline tests take most of the
+# suite's runtime. They stay in the default run; this marker lets
+# `pytest -m "not slow"` give a quick pass over the pure logic tests.
+SLOW_TEST_FILES = frozenset(
+    {
+        "test_alac_bake_decode_gate.py",
+        "test_alac_bake_sample_fmt.py",
+        "test_albumart_embed.py",
+        "test_bake_timeouts.py",
+        "test_bitrot.py",
+        "test_build_aac_library_lufs_bake.py",
+        "test_build_alac_library_lufs_bake.py",
+        "test_canonicalize.py",
+        "test_car_iphone_editions.py",
+        "test_deep_scan.py",
+        "test_edition_aac.py",
+        "test_edition_bake.py",
+        "test_ffmpeg_selftest.py",
+        "test_finalize.py",
+        "test_iphone_sync.py",
+        "test_lossless_edition.py",
+        "test_music_backup.py",
+        "test_pipeline_end_to_end.py",
+        "test_review86_transcode.py",
+        "test_review88_loudness.py",
+    }
+)
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "needs_symlinks: the test creates symlinks")
+    config.addinivalue_line(
+        "markers",
+        'slow: audio conversion, edition and full-pipeline tests; use -m "not slow"',
+    )
 
 
 def pytest_collection_modifyitems(config, items):
+    slow = pytest.mark.slow
+    for item in items:
+        if Path(str(item.fspath)).name in SLOW_TEST_FILES:
+            item.add_marker(slow)
     marked = [item for item in items if "needs_symlinks" in item.keywords]
     if marked and not _can_symlink(config.option.basetemp):
         skip = pytest.mark.skip(reason="this account may not create symlinks")

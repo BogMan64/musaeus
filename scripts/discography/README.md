@@ -130,12 +130,12 @@ force** in the run header — a fallback nobody can see is one nobody can trust.
 **The album matcher** — `neardupe._normalise(strip_qualifiers=True)`, the same
 function fm-radio-lab borrows for track titles.
 
-**The MusicBrainz client** — `mb_enrich._mb_get`. This matters more than
+**The MusicBrainz client** — `mb_enrich.mb_get`. This matters more than
 convenience: MusicBrainz identifies and blocks clients by User-Agent, and the
-rate limit is per IP, not per process. Two polite clients each waiting 1.1s still
-send two requests a second between them.
+rate limit is per IP, not per process. Two polite clients each waiting 1.6s still
+send more than one request a second between them.
 
-**The network gateway** — inherited by borrowing `_mb_get`, and it stopped the
+**The network gateway** — inherited by borrowing `mb_get`, and it stopped the
 first live run dead:
 
 ```
@@ -239,7 +239,7 @@ python3 -m pytest tests/ -q
   a per-row signal.
 - **No caching.** ORPHEUS cached its discography results, which tells you it was
   slow. Every run re-fetches everything.
-- **It imports two private names** (`_normalise`, `_mb_get`). They can move
-  without warning. That is the accepted cost of not keeping second copies of
-  those rules, and the failure is loud: the tests fail if MUSAEUS is importable
-  but a borrowing is dead.
+- **It imports one private name** (`_normalise`); `mb_get` is public. The
+  private name can move without warning. That is the accepted cost of not
+  keeping second copies of those rules, and the failure is loud: the tests fail
+  if MUSAEUS is importable but a borrowing is dead.
