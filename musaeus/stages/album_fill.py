@@ -405,7 +405,10 @@ def acoustid_release_groups(
         if rid:
             # An album with no credit of its own stays uncredited: it may be a
             # various-artists album, and choose_from_release_groups refuses it.
-            return next(r["releasegroups"] for r in recordings if r.get("id") == rid)
+            for recording in recordings:
+                if recording.get("id") == rid:
+                    groups = recording.get("releasegroups")
+                    return groups if isinstance(groups, list) else []
     return []
 
 
