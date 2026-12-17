@@ -86,6 +86,11 @@ def test_a_helper_command_runs_from_another_folder(tmp_path, monkeypatch, capsys
     if a_real_package:
         (elsewhere / "scripts" / "__init__.py").write_text("", encoding="utf-8")
     (tmp_path / "vault").mkdir()
+    # `report` is read-only and refuses a missing catalogue (audit M4): give it
+    # a real empty one so this test still checks the helper import above all.
+    from musaeus.db import open_db
+
+    open_db(tmp_path / "vault" / "musaeus.db").close()
     monkeypatch.chdir(elsewhere)
     root = Path(cli.__file__).resolve().parent.parent
     monkeypatch.setattr(

@@ -199,10 +199,10 @@ def run_wizard(force: bool = False) -> bool:
 
     # Checked before resolve(), which makes every path absolute; and "~" is
     # expanded, or "~/Music/vault" is a folder named "~" where you stand.
-    if not Path(os.path.expandvars(os.path.expanduser(vault_root))).is_absolute():
+    if not Path(os.path.expandvars(os.path.expanduser(vault_root.strip()))).is_absolute():
         print(f"  Error: must be an absolute path (got: {vault_root})")
         return False
-    vault_path = _expand(vault_root)
+    vault_path = _expand(vault_root, "Vault root")
 
     settings_env["MUSAEUS_VAULT_ROOT"] = str(vault_path)
     print(f"  ✓ Vault: {vault_path}")
@@ -215,7 +215,15 @@ def run_wizard(force: bool = False) -> bool:
 
     default_inbox = settings_env.get("MUSAEUS_INBOX", str(vault_path / "INBOX"))
     inbox = _ask("Inbox path", default=default_inbox)
-    inbox_path = _expand(inbox)
+    # The loader refuses a blank or relative inbox (audit M3); check here too
+    # so the wizard cannot write a value its own loader will reject.
+    if not inbox.strip():
+        print("  Error: the inbox path is required.")
+        return False
+    if not Path(os.path.expandvars(os.path.expanduser(inbox.strip()))).is_absolute():
+        print(f"  Error: must be an absolute path (got: {inbox})")
+        return False
+    inbox_path = _expand(inbox, "Inbox path")
     settings_env["MUSAEUS_INBOX"] = str(inbox_path)
     print(f"  ✓ Inbox: {inbox_path}")
     print()
