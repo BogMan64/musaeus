@@ -98,14 +98,24 @@ def _load_env() -> None:
 _load_env()
 
 
-def _expand(value: str) -> Path:
+def _expand(value: str, setting: str = "configured path") -> Path:
     """A configured path, with ~ and $VARS expanded as a shell would.
 
     settings.env is read without a shell, so "~/vault" became a folder named
     "~" under the current directory: a second, empty vault with its own
     database and its own masters lock (review of slice D, finding 8).
+
+    A blank value or one that is still relative after expansion is refused:
+    resolving it against the working directory would silently split the vault
+    (and the masters lock) between two places (audit M3).
     """
-    return Path(os.path.expandvars(os.path.expanduser(value.strip()))).resolve()
+    text = value.strip()
+    if not text:
+        raise ValueError(f"{setting} is blank (whitespace only); set an absolute path")
+    text = os.path.expandvars(os.path.expanduser(text))
+    if not Path(text).is_absolute():
+        raise ValueError(f"{setting} must be an absolute path, got {value!r}")
+    return Path(text).resolve()
 
 
 class VaultRootMissing(RuntimeError):
@@ -169,11 +179,11 @@ class MusicConfig:
                 "Run `musaeus setup`, set it in ~/.config/musaeus/settings.env, or export it:\n"
                 "  export MUSAEUS_VAULT_ROOT=/path/to/your/vault"
             )
-        vault_root = _expand(vault_str)
+        vault_root = _expand(vault_str, "MUSAEUS_VAULT_ROOT")
 
         def _p(env_key: str, default: Path) -> Path:
             val = os.environ.get(env_key, "")
-            return _expand(val) if val else default
+            return _expand(val, env_key) if val else default
 
         db_path = _p("MUSAEUS_DB_PATH", vault_root / "musaeus.db")
         inbox = _p("MUSAEUS_INBOX", vault_root / "INBOX")
