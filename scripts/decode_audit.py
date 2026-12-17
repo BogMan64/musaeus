@@ -84,8 +84,7 @@ def _on_signal(signum, frame):  # noqa: ARG001
     """Finish the file in flight, commit, and exit cleanly."""
     global _stop
     _stop = True
-    print("\n  interrupt received — finishing the current file and committing…",
-          flush=True)
+    print("\n  interrupt received — finishing the current file and committing…", flush=True)
 
 
 def decode(path: Path) -> tuple[bool, str]:
@@ -107,15 +106,20 @@ def decode(path: Path) -> tuple[bool, str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--limit", type=int, default=0, help="stop after N files")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="report how many would be checked, decode nothing")
-    ap.add_argument("--recheck-failures", action="store_true",
-                    help="re-decode only the rows already marked decode_ok=0, "
-                         "instead of the never-checked ones. Use after a change "
-                         "to what counts as damage, to clear stale verdicts.")
+    ap.add_argument(
+        "--dry-run", action="store_true", help="report how many would be checked, decode nothing"
+    )
+    ap.add_argument(
+        "--recheck-failures",
+        action="store_true",
+        help="re-decode only the rows already marked decode_ok=0, "
+        "instead of the never-checked ones. Use after a change "
+        "to what counts as damage, to clear stale verdicts.",
+    )
     args = ap.parse_args()
 
     cfg = MusicConfig.from_env()
@@ -124,25 +128,29 @@ def main() -> int:
     conn.execute("PRAGMA busy_timeout=120000")
     deep_scan_ensure_columns(conn)
 
-    where = ("decode_ok = 0" if args.recheck_failures
-             else "decode_checked_at IS NULL")
+    where = "decode_ok = 0" if args.recheck_failures else "decode_checked_at IS NULL"
     rows = conn.execute(
         "SELECT id, artist, title, file_path, duration, size_bytes, codec "
         "FROM archive WHERE status='CATALOGUED' AND " + where + " ORDER BY id"
     ).fetchall()
-    total_cat = conn.execute(
-        "SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'").fetchone()[0]
-    print("catalogued: %d    %s: %d (%.1f%%)"
-          % (total_cat,
-             "already marked damaged" if args.recheck_failures
-             else "never decode-checked",
-             len(rows), 100 * len(rows) / max(total_cat, 1)))
+    total_cat = conn.execute("SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'").fetchone()[0]
+    print(
+        "catalogued: %d    %s: %d (%.1f%%)"
+        % (
+            total_cat,
+            "already marked damaged" if args.recheck_failures else "never decode-checked",
+            len(rows),
+            100 * len(rows) / max(total_cat, 1),
+        )
+    )
     if args.limit:
-        rows = rows[:args.limit]
+        rows = rows[: args.limit]
     if args.dry_run or not rows:
-        print("nothing to do." if not rows else
-              "DRY RUN — %d file(s) would be decoded. Nothing was read or written."
-              % len(rows))
+        print(
+            "nothing to do."
+            if not rows
+            else "DRY RUN — %d file(s) would be decoded. Nothing was read or written." % len(rows)
+        )
         conn.close()
         return 0
 
@@ -172,7 +180,9 @@ def main() -> int:
         ts = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(
             "UPDATE archive SET decode_checked_at = ?, decode_ok = ?, decode_errors = ? "
-            "WHERE id = ?", (ts, 1 if good else 0, 0 if good else 1, r["id"]))
+            "WHERE id = ?",
+            (ts, 1 if good else 0, 0 if good else 1, r["id"]),
+        )
         if good:
             ok += 1
             if args.recheck_failures:
@@ -186,52 +196,88 @@ def main() -> int:
                 conn.execute(
                     "INSERT INTO events(run_id,ts,event_type,file_path,old_value,"
                     "new_value,stage,note) VALUES(?,?,?,?,?,?,?,?)",
-                    (run_id, ts, "DECODE_VERDICT_VACATED", str(p), "decode_ok=0",
-                     "decode_ok=1", "decode_audit",
-                     "re-decoded clean under the current definition of damage; "
-                     "the earlier DECODE_FAILED verdict is vacated, not deleted"))
-                print("  ✓ vacated  %-24s %s"
-                      % ((r["artist"] or "")[:24], (r["title"] or "")[:40]),
-                      flush=True)
+                    (
+                        run_id,
+                        ts,
+                        "DECODE_VERDICT_VACATED",
+                        str(p),
+                        "decode_ok=0",
+                        "decode_ok=1",
+                        "decode_audit",
+                        "re-decoded clean under the current definition of damage; "
+                        "the earlier DECODE_FAILED verdict is vacated, not deleted",
+                    ),
+                )
+                print(
+                    "  ✓ vacated  %-24s %s" % ((r["artist"] or "")[:24], (r["title"] or "")[:40]),
+                    flush=True,
+                )
         else:
             bad += 1
-            failures.append({
-                "artist": r["artist"] or "", "title": r["title"] or "",
-                "duration_s": "%.0f" % (r["duration"] or 0),
-                "size_MB": "%.1f" % ((r["size_bytes"] or 0) / 1048576),
-                "codec": r["codec"] or "", "error": err, "path": str(p)})
+            failures.append(
+                {
+                    "artist": r["artist"] or "",
+                    "title": r["title"] or "",
+                    "duration_s": "%.0f" % (r["duration"] or 0),
+                    "size_MB": "%.1f" % ((r["size_bytes"] or 0) / 1048576),
+                    "codec": r["codec"] or "",
+                    "error": err,
+                    "path": str(p),
+                }
+            )
             conn.execute(
                 "INSERT INTO events(run_id,ts,event_type,file_path,old_value,new_value,"
                 "stage,note) VALUES(?,?,?,?,?,?,?,?)",
-                (run_id, ts, "DECODE_FAILED", str(p), "", "", "decode_audit",
-                 "full-decode audit found damage inside the stream: %s" % err))
-            print("  ✗ %-24s %-40s %s"
-                  % ((r["artist"] or "")[:24], (r["title"] or "")[:40], err[:60]),
-                  flush=True)
+                (
+                    run_id,
+                    ts,
+                    "DECODE_FAILED",
+                    str(p),
+                    "",
+                    "",
+                    "decode_audit",
+                    "full-decode audit found damage inside the stream: %s" % err,
+                ),
+            )
+            print(
+                "  ✗ %-24s %-40s %s"
+                % ((r["artist"] or "")[:24], (r["title"] or "")[:40], err[:60]),
+                flush=True,
+            )
         if i % COMMIT_EVERY == 0:
             conn.commit()
             rate = i / max(time.time() - started, 1)
             left = (len(rows) - i) / max(rate, 0.001) / 3600
-            print("  … %d/%d  ok=%d bad=%d  %.1f files/s  ~%.1f h left"
-                  % (i, len(rows), ok, bad, rate, left), flush=True)
+            print(
+                "  … %d/%d  ok=%d bad=%d  %.1f files/s  ~%.1f h left"
+                % (i, len(rows), ok, bad, rate, left),
+                flush=True,
+            )
 
     conn.commit()
     checked = ok + bad
-    print("\ndecoded %d file(s): %d clean, %d DAMAGED%s"
-          % (checked, ok, bad, ", %d missing on disk" % gone if gone else ""))
+    print(
+        "\ndecoded %d file(s): %d clean, %d DAMAGED%s"
+        % (checked, ok, bad, ", %d missing on disk" % gone if gone else "")
+    )
     if not_decoded:
-        print("%d file(s) NOT decoded (ffmpeg or the disk failed, not the file): "
-              "left unchecked; re-run to check them." % not_decoded)
+        print(
+            "%d file(s) NOT decoded (ffmpeg or the disk failed, not the file): "
+            "left unchecked; re-run to check them." % not_decoded
+        )
     if _stop:
         remaining = conn.execute(
-            "SELECT COUNT(*) FROM archive WHERE status='CATALOGUED' "
-            "AND decode_checked_at IS NULL").fetchone()[0]
-        print("stopped early — %d still unchecked. Re-run to continue where it left off."
-              % remaining)
+            "SELECT COUNT(*) FROM archive WHERE status='CATALOGUED' AND decode_checked_at IS NULL"
+        ).fetchone()[0]
+        print(
+            "stopped early — %d still unchecked. Re-run to continue where it left off." % remaining
+        )
 
     if failures:
-        out = Path.home() / "Desktop" / (
-            "MUSAEUS_decode_failures_%s.csv" % datetime.date.today().isoformat()
+        out = (
+            Path.home()
+            / "Desktop"
+            / ("MUSAEUS_decode_failures_%s.csv" % datetime.date.today().isoformat())
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("w", newline="", encoding="utf-8") as fh:

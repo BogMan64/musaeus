@@ -44,7 +44,7 @@ PENALTY_MARKERS: dict[str, int] = {
     "outtake": -40,
     "a cappella": -30,
     "extended": -20,
-    "12\" version": -20,
+    '12" version': -20,
     "dub": -25,
 }
 
@@ -55,7 +55,7 @@ SINGLE_MARKERS: dict[str, int] = {
     "single edit": 25,
     "radio edit": 30,
     "radio version": 30,
-    "7\" version": 20,
+    '7" version': 20,
     "mono version": 10,
 }
 
@@ -212,9 +212,7 @@ class Proposal:
         exists for. A verdict without it is not wrong, but it is not an answer
         to the question asked, and the report must say so.
         """
-        return any(
-            v.candidate.year is not None for v in self.verdicts if not v.excluded
-        )
+        return any(v.candidate.year is not None for v in self.verdicts if not v.excluded)
 
     @property
     def confident(self) -> bool:

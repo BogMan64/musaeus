@@ -192,8 +192,7 @@ def main() -> int:
         return 1
 
     rows = conn.execute(
-        "SELECT artist, original_year AS year FROM archive "
-        "WHERE status='CATALOGUED' AND genre=?",
+        "SELECT artist, original_year AS year FROM archive WHERE status='CATALOGUED' AND genre=?",
         (SOURCE_GENRE,),
     ).fetchall()
     corrected = sum(1 for r in rows if r["year"])

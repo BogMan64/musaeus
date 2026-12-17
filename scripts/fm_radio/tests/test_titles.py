@@ -79,6 +79,5 @@ class TestTheFallbackIsVisible:
         if importlib.util.find_spec("musaeus") is None:
             return
         assert IMPLEMENTATION == "musaeus", (
-            "MUSAEUS is importable but neardupe._normalise was not: "
-            f"{titles.IMPORT_ERROR}"
+            f"MUSAEUS is importable but neardupe._normalise was not: {titles.IMPORT_ERROR}"
         )

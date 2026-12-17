@@ -49,9 +49,19 @@ NOT_AN_ALBUM = ("my playlist", "unknown", "various artists", "untitled")
 #: Owned albums that are collections rather than studio records. Detected only to
 #: WARN: see OwnedArtist.has_compilation.
 COMPILATION_HINTS = (
-    "greatest hits", "best of", "the best", "anthology", "collection",
-    "essential", "very best", "hits", "compilation", "gold", "singles",
-    "definitive", "retrospective",
+    "greatest hits",
+    "best of",
+    "the best",
+    "anthology",
+    "collection",
+    "essential",
+    "very best",
+    "hits",
+    "compilation",
+    "gold",
+    "singles",
+    "definitive",
+    "retrospective",
 )
 
 DEFAULT_MIN_ALBUMS = 2
@@ -89,9 +99,7 @@ class OwnedArtist:
         carries a flag saying a compilation may already cover it. A caveat the
         reader can see beats a silent inaccuracy.
         """
-        return any(
-            any(h in (a or "").lower() for h in COMPILATION_HINTS) for a in self.albums
-        )
+        return any(any(h in (a or "").lower() for h in COMPILATION_HINTS) for a in self.albums)
 
 
 def _resolve_mbids(artists: list[str], cache_db: Path) -> dict[str, tuple[str, str]]:

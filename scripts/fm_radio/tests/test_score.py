@@ -96,9 +96,9 @@ class TestTheThreeJudgementsGreyHasAlreadyMade:
         )
         p = rank("Mort Stevens & His Orchestra", "Hawaii Five-O", [only])
         assert not p.verdicts[0].excluded
-        assert not any(
-            "instrumental" in r and r.startswith("-") for r in p.verdicts[0].reasons
-        ), p.verdicts[0].explanation
+        assert not any("instrumental" in r and r.startswith("-") for r in p.verdicts[0].reasons), (
+            p.verdicts[0].explanation
+        )
 
     def test_the_instrumental_variant_loses_but_is_not_excluded(self):
         """It stays in the ranking with its reason recorded, because it may be
@@ -246,9 +246,7 @@ class TestListenBrainzIsUsedHonestly:
         a = C(title="A", first_release_date="1970", listen_count=1000)
         b = C(title="B", first_release_date="1970", listen_count=999)
         p = rank("Artist", "Song", [a, b])
-        winners = [
-            v for v in p.verdicts if any("most played here" in r for r in v.reasons)
-        ]
+        winners = [v for v in p.verdicts if any("most played here" in r for r in v.reasons)]
         assert len(winners) == 1
 
 
