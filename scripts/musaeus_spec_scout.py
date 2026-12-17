@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import LOSSLESS_EXTENSIONS, LOSSY_EXTENSIONS, get_config
-from musaeus.db import open_db
+from musaeus.db import open_existing_db
 
 # ── Issue definitions ─────────────────────────────────────────────────────────
 
@@ -279,7 +279,18 @@ def main() -> None:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    conn = open_db(cfg.db_path)
+    # Read-only command: never create the vault or its catalogue (audit M4).
+    if not cfg.vault_root.exists():
+        print(
+            f"ERROR: the vault root does not exist: {cfg.vault_root}. Nothing was created.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    try:
+        conn = open_existing_db(cfg.db_path)
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
     try:
         rows = _gather(conn)
     finally:
