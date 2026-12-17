@@ -86,20 +86,20 @@ def _extract_loudnorm_json(stderr: str) -> dict | None:
     for m in reversed(list(re.finditer(r"\{[^{}]*\}", stderr, re.DOTALL))):
         candidate = m.group().strip()
         try:
-            data: dict = json.loads(candidate)
-            if "input_i" in data:
-                return data
+            parsed = json.loads(candidate)
         except json.JSONDecodeError:
             continue
+        if isinstance(parsed, dict) and "input_i" in parsed:
+            return parsed
 
     lo, hi = stderr.rfind("{"), stderr.rfind("}")
     if lo != -1 and hi != -1 and hi > lo:
         try:
-            data = json.loads(stderr[lo : hi + 1].strip())
-            if "input_i" in data:
-                return data
+            parsed = json.loads(stderr[lo : hi + 1].strip())
         except json.JSONDecodeError:
-            pass
+            parsed = None
+        if isinstance(parsed, dict) and "input_i" in parsed:
+            return parsed
 
     return None
 

@@ -238,6 +238,30 @@ def _purge_row(
         idx.close()
 
 
+def _log_wanted(csv_path: Path, known: set[str], row: sqlite3.Row, channels: int | None) -> bool:
+    """Write the re-source record for one row, once. True when it was added."""
+    path = str(row["file_path"])
+    if path in known:
+        return False
+    entry = {
+        "reason": f"{channels}-channel audio -- library is mono/stereo only; re-source a stereo version",
+        "codec": (row["codec"] or "").upper(),
+        "bitrate_kbps": int((row["bitrate"] or 0) / 1000) or "",
+        "sample_rate": row["sample_rate"] or "",
+        "channels": channels,
+        "duration_sec": round(row["duration"], 1) if row["duration"] else "",
+        "path": path,
+    }
+    write_header = not csv_path.exists() or csv_path.stat().st_size == 0
+    with csv_path.open("a", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
+        if write_header:
+            w.writeheader()
+        w.writerow(entry)
+    known.add(path)
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     g = ap.add_mutually_exclusive_group(required=True)
@@ -309,7 +333,7 @@ def main() -> int:
                 return 1
             known = {r["path"] for r in reader}
 
-    deleted = logged = mismatch = missing = downmixed = 0
+    deleted = logged = mismatch = missing = downmixed = kept = 0
     freed = 0
 
     for row in rows:
@@ -326,6 +350,10 @@ def main() -> int:
             if args.downmix:
                 print(f"  missing on disk, left as it is: {path.name}")
             elif not args.check:
+                # The file is already gone, so the wanted list is the only way
+                # back to a stereo copy; it must be written here too (audit L6).
+                if _log_wanted(csv_path, known, row, row["channels"]):
+                    logged += 1
                 _purge_row(conn, cfg, row, channels=row["channels"], note="file already gone")
             continue
 
@@ -449,41 +477,37 @@ def main() -> int:
             print(f"  downmixed {live}ch -> 2ch: {row['artist']} - {row['title']}")
             continue
 
-        entry = {
-            "reason": (
-                f"{live}-channel audio -- library is mono/stereo only; "
-                "re-source a stereo version (physical file deleted)"
-            ),
-            "codec": (row["codec"] or "").upper(),
-            "bitrate_kbps": int((row["bitrate"] or 0) / 1000) or "",
-            "sample_rate": row["sample_rate"] or "",
-            "channels": live,
-            "duration_sec": round(row["duration"], 1) if row["duration"] else "",
-            "path": str(path),
-        }
-
         # CSV first: the re-source record must survive a crash mid-run.
-        if str(path) not in known:
-            write_header = not csv_path.exists() or csv_path.stat().st_size == 0
-            with csv_path.open("a", newline="", encoding="utf-8") as fh:
-                w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
-                if write_header:
-                    w.writeheader()
-                w.writerow(entry)
-            known.add(str(path))
+        if _log_wanted(csv_path, known, row, live):
             logged += 1
 
         size = path.stat().st_size
 
-        # DB first, unlink last -- the reverse of SOP 4.12's move ordering,
-        # and deliberately so. A move can be undone; a delete cannot. If the
-        # DB work throws here the file simply survives and the next run
-        # retries it. The first version of this script unlinked first and
-        # then hit a schema mismatch on the events insert, which left two
-        # files gone with their rows still claiming them present.
+        # Prove the file is gone before the row that names it goes. Move it
+        # aside in its own folder, unlink the aside copy, and only then purge
+        # the row. A failed unlink puts it back and keeps the row, so a live
+        # file is never left with no catalogue entry naming it (audit L5).
+        fd, aside_name = tempfile.mkstemp(prefix=".trash-", suffix=".tmp", dir=path.parent)
+        os.close(fd)
+        aside = Path(aside_name)
+        try:
+            os.replace(path, aside)
+        except OSError as exc:
+            aside.unlink(missing_ok=True)
+            print(f"  ! could not move aside {path.name}: {exc} -- kept", file=sys.stderr)
+            kept += 1
+            continue
+        try:
+            aside.unlink()
+        except OSError as exc:
+            print(f"  ! could not delete {path.name}: {exc} -- kept", file=sys.stderr)
+            try:
+                os.replace(aside, path)
+            except OSError as revert_exc:
+                print(f"  ! could not put it back: {revert_exc}", file=sys.stderr)
+            kept += 1
+            continue
         _purge_row(conn, cfg, row, channels=live, note="logged to TuneMyMusic.csv for re-source")
-
-        path.unlink()
         freed += size
         deleted += 1
 
@@ -494,6 +518,8 @@ def main() -> int:
         print(f"refused on channel mismatch: {mismatch}")
     if missing:
         print(f"already gone from disk: {missing}")
+    if kept:
+        print(f"kept (could not delete): {kept}")
     conn.close()
     return 0
 

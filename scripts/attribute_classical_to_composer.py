@@ -76,6 +76,13 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="write; default is a dry run")
     args = ap.parse_args()
 
+    # Writing moves masters and their rows: never beside another job on the
+    # archive (audit M10). A dry run stays lock-free and always askable.
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(exclusive=True, what="scripts/attribute_classical_to_composer.py")
+
     canon = load_composer_canon(CANON)
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row

@@ -464,7 +464,7 @@ class TestDupeResolverSameBatchGroup:
         info.parent.mkdir()
         info.write_text("[Trash Info]\n", encoding="utf-8")
 
-        log = _MoveLog(tmp_path / "run")
+        log = _MoveLog(tmp_path / "run", tmp_path / "musaeus.db")
         log.before_move(str(source), str(destination))
         shutil.move(str(source), str(destination))
         assert log.restore_path is not None

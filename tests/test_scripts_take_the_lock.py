@@ -5,10 +5,11 @@ tools that already had it. Measured 2026-11-25: 16 of 55 scripts wrote audio
 or moved files with no lock at all, so a second job could run beside them --
 exactly what the lock exists to stop.
 
-Seven of them are fixed here. The eighth, merge_case_duplicate_albums, is
-retired: it exits 2 before it can touch anything. The test runs each one for real, with the lock
-already held by another process, and expects the refusal: exit 75 and the
-one-line NOT RUN message. It is the wiring that matters, not the message.
+The table below is the set of scripts that write to the masters. Each is run
+for real with the lock already held by another process, and must refuse: exit
+75 and the one-line NOT RUN message. It is the wiring that matters, not the
+message. merge_case_duplicate_albums is retired: it exits 2 before it can
+touch anything.
 
 A dry run stays lock-free on purpose. Asking "what would you do?" must
 always be possible, even while a real job is running -- so the same test
@@ -33,13 +34,24 @@ REPO = Path(__file__).resolve().parents[1]
 
 #: script name -> the flag that turns it from a dry run into a real write.
 WRITE_FLAGS = {
+    "attribute_classical_to_composer": "--apply",
     "backfill_identity_tags": "--apply",
+    "musaeus_close_hand_deleted_rows": "--execute",
+    "musaeus_fix_article_paths": "--apply",
     "musaeus_migrate_to_archive": "--execute",
     "musaeus_relink_recovered_dupes": "--execute",
+    "musaeus_remove_tribute_tracks": "--execute",
+    "musaeus_restore_dupes": "--execute",
     "prune_recovery": "--apply",
     "repair_album_artist": "--apply",
     "repair_artist_casing": "--apply",
+    "resolve_collaboration_credits": "--apply",
     "split_artist_sort_form": "--apply",
+}
+
+#: Scripts that need an argument before they reach their lock flag.
+EXTRA_ARGS = {
+    "musaeus_restore_dupes": lambda tmp: ["--manifest", str(tmp / "moved_manifest.csv")],
 }
 
 
@@ -68,6 +80,9 @@ def _env(tmp_path: Path) -> dict[str, str]:
 
 
 def _run(script: str, *flags: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    extra = EXTRA_ARGS.get(script)
+    if extra is not None:
+        flags = (*flags, *extra(tmp_path))
     return subprocess.run(
         [sys.executable, str(REPO / "scripts" / f"{script}.py"), *flags],
         capture_output=True,
@@ -102,10 +117,19 @@ def test_a_write_run_refuses_while_another_job_holds_the_lock(script, holder_exc
     assert "NOT RUN" in r.stderr
 
 
-#: These two open the catalogue at import time and cannot finish a dry run
-#: against an empty one. What the dry-run test proves for them is the lock:
-#: no EXIT_BUSY and no "NOT RUN", which happens before any of that.
-NEEDS_A_CATALOGUE = {"musaeus_migrate_to_archive", "musaeus_relink_recovered_dupes"}
+#: These open the catalogue (or a manifest) at import time or start and cannot
+#: finish a dry run against an empty vault. What the dry-run test proves for
+#: them is the lock: no EXIT_BUSY and no "NOT RUN".
+NEEDS_A_CATALOGUE = {
+    "attribute_classical_to_composer",
+    "musaeus_close_hand_deleted_rows",
+    "musaeus_fix_article_paths",
+    "musaeus_migrate_to_archive",
+    "musaeus_relink_recovered_dupes",
+    "musaeus_remove_tribute_tracks",
+    "musaeus_restore_dupes",
+    "resolve_collaboration_credits",
+}
 
 
 @pytest.mark.parametrize("script", sorted(WRITE_FLAGS))
