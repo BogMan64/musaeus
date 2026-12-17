@@ -34,6 +34,12 @@ from urllib.request import urlopen
 
 from ..canon import GenreCanon
 from ..context import RunContext, StageResult
+from ..genre_evidence import (
+    build_source_index,
+    catalogued_rows,
+    evidence_for,
+    format_evidence,
+)
 from ..network_policy import check as _network_check
 from .base import BaseStage
 
@@ -174,9 +180,11 @@ class EnrichStage(BaseStage):
             return result
         genre_canon = GenreCanon(allowed, cfg.meta_dir / "Genre_Canonical_Map.txt")
 
+        cols = {r[1] for r in ctx.conn.execute("PRAGMA table_info(archive)")}
+        mb_col = "mb_artist_name" if "mb_artist_name" in cols else "NULL AS mb_artist_name"
         rows = ctx.conn.execute(
-            """
-            SELECT file_path, artist, title
+            f"""
+            SELECT rowid AS rid, file_path, artist, title, {mb_col}
             FROM archive
             WHERE status='CATALOGUED'
               AND (genre IS NULL OR trim(genre) = '')
@@ -185,24 +193,10 @@ class EnrichStage(BaseStage):
             """
         ).fetchall()
 
-        # Pre-build a library cross-reference: if other tracks by the same artist
-        # already have a genre set, use that immediately (no API call needed).
-        # This is instant, free, and avoids the 5 req/s Last.fm rate limit.
-        artist_genre_from_library: dict[str, str] = {}
-        lib_rows = ctx.conn.execute(
-            """
-            SELECT LOWER(TRIM(artist)) AS artist_key, genre, COUNT(*) AS cnt
-            FROM archive
-            WHERE genre IS NOT NULL AND TRIM(genre) != ''
-              AND artist IS NOT NULL AND TRIM(artist) != ''
-            GROUP BY artist_key, genre
-            ORDER BY cnt DESC
-            """
-        ).fetchall()
-        for lr in lib_rows:
-            akey = lr["artist_key"]
-            if akey not in artist_genre_from_library:
-                artist_genre_from_library[akey] = lr["genre"]
+        # Same rule as GenreValidate: another catalogued track by the same
+        # lead artist supplies the genre when its evidence is clear.
+        allowed_set = set(genre_canon.all_allowed())
+        library_index = build_source_index(catalogued_rows(ctx.conn), allowed_set)
 
         # Per-artist cache: artist_lower → resolved genre or None
         artist_cache: dict[str, str | None] = {}
@@ -211,18 +205,31 @@ class EnrichStage(BaseStage):
         skipped_api_err = 0
         enriched_from_library = 0
         would_query_artists: set[str] = set()
+        library_evidence: dict[str, str] = {}
 
         for row in rows:
             result.files_processed += 1
             artist = row["artist"].strip()
             artist_lower = artist.lower()
 
-            # Library cross-reference: check if other tracks by this artist
-            # already have a genre assigned (instant, no API call needed)
-            if artist_lower in artist_genre_from_library and artist_lower not in artist_cache:
-                artist_cache[artist_lower] = artist_genre_from_library[artist_lower]
-                enriched_from_library += 1
-                logger.debug("genre from library: %r → %r", artist, artist_cache[artist_lower])
+            if artist_lower not in artist_cache:
+                evidence = evidence_for(
+                    artist, row["mb_artist_name"], library_index, rid=row["rid"]
+                )
+                if (
+                    evidence is not None
+                    and evidence.genre is not None
+                    and (not allowed_set or evidence.genre in allowed_set)
+                ):
+                    artist_cache[artist_lower] = evidence.genre
+                    library_evidence[artist_lower] = format_evidence(evidence)
+                    enriched_from_library += 1
+                    logger.debug(
+                        "genre from library: %r → %r (%s)",
+                        artist,
+                        evidence.genre,
+                        library_evidence[artist_lower],
+                    )
 
             # Cache hit
             if artist_lower in artist_cache:
@@ -271,12 +278,15 @@ class EnrichStage(BaseStage):
                     "UPDATE archive SET genre=? WHERE file_path=?",
                     (resolved, row["file_path"]),
                 )
+                note = f"artist={artist!r}"
+                if artist_lower in library_evidence:
+                    note += f"; {library_evidence[artist_lower]}"
                 ctx.log_event(
                     "GENRE_ENRICHED",
                     file_path=row["file_path"],
                     new_value=resolved,
                     stage=self.NAME,
-                    note=f"artist={artist!r}",
+                    note=note,
                 )
 
             result.files_changed += 1

@@ -339,14 +339,30 @@ class TestABlankGenreIsFilledFromTheLaw:
         GenreValidateStage().run(ctx)
         assert self._genres(ctx, "Obscure Band") == [None, None]
 
-    def test_a_majority_elsewhere_does_not_leak_into_a_blank(self, tmp_path):
+    def test_a_blank_takes_the_genre_other_catalogued_tracks_share(self, tmp_path):
+        """Blank-genre rule: another catalogued track by the same artist can
+        supply the genre when the evidence is clear."""
         ctx = self._vault(
             tmp_path,
             "Somebody Else,Jazz\n",
             [("Band X", "Rock"), ("Band X", "Rock"), ("Band X", None)],
         )
         GenreValidateStage().run(ctx)
+        assert self._genres(ctx, "Band X") == ["Rock", "Rock", "Rock"]
+
+    def test_conflicting_same_artist_genres_leave_a_blank_alone(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            "Somebody Else,Jazz\n",
+            [("Band X", "Rock"), ("Band X", "Pop"), ("Band X", None)],
+        )
+        result = GenreValidateStage().run(ctx)
         assert self._genres(ctx, "Band X").count(None) == 1
+        assert result.files_changed == 0
+        assert any(
+            "same-lead-artist" in n and "conflicts" in n and "Rock" in n and "Pop" in n
+            for n in result.notes
+        ), result.notes
 
     def test_it_is_reported_separately_from_consolidation(self, tmp_path):
         """The count must be visible: a silent fill is indistinguishable
@@ -465,3 +481,298 @@ class TestABlankGenreIsNotAnIllegalGenre:
         result = GenreValidateStage().run(ctx)
         notes = " ".join(result.notes)
         assert "outside the vocabulary: 1" in notes, notes
+
+
+class TestASameArtistTrackCanFillABlank:
+    """A blank-genre track can take the genre from another catalogued track
+    by the same lead artist, after MasterLaw has no opinion. Preview names each
+    row and its evidence before anything is written."""
+
+    def _vault(
+        self,
+        tmp_path,
+        rows,
+        *,
+        law_rows="Somebody Else,Jazz\n",
+        allowed=("Rock", "Pop", "Jazz", "Celtic"),
+    ):
+        from musaeus.config import MusicConfig
+        from musaeus.context import RunContext
+        from musaeus.db import open_db, upsert_archive
+
+        cfg = MusicConfig(
+            vault_root=tmp_path,
+            inbox=tmp_path / "INBOX",
+            staging=tmp_path / "STAGING",
+            quarantine=tmp_path / "QUARANTINE",
+            runs_root=tmp_path / "RUNS",
+            meta_dir=tmp_path / "MetaData",
+            alac_library=tmp_path / "ALAC-Library",
+            db_path=tmp_path / "musaeus.db",
+        )
+        cfg.meta_dir.mkdir(parents=True, exist_ok=True)
+        (cfg.meta_dir / "MasterLaw.csv").write_text(
+            "artist,genre\n" + law_rows, encoding="utf-8"
+        )
+        if allowed is not None:
+            (cfg.meta_dir / "Genre_Allowed.txt").write_text(
+                "\n".join(allowed) + "\n", encoding="utf-8"
+            )
+        ctx = RunContext.new(cfg, open_db(cfg.db_path), dry_run=False)
+        for i, spec in enumerate(rows):
+            path = cfg.alac_library / spec.get("file", f"t{i}.m4a")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": spec.get("status", "CATALOGUED"),
+                    "artist": spec.get("artist", ""),
+                    "title": spec.get("title", f"T{i}"),
+                    "genre": spec.get("genre"),
+                },
+            )
+        ctx.conn.commit()
+        return ctx
+
+    @staticmethod
+    def _genre(ctx, title):
+        return ctx.conn.execute(
+            "SELECT genre FROM archive WHERE title = ?", (title,)
+        ).fetchone()[0]
+
+    def test_run_fills_the_blank_and_records_the_source_as_evidence(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "source.m4a", "artist": "The Beatles", "title": "Come Together", "genre": "Rock"},
+                {"file": "target.m4a", "artist": "The Beatles", "title": "Something", "genre": ""},
+            ],
+        )
+        result = GenreValidateStage().execute(ctx)
+
+        assert result.success and result.verified is True, result.verify_notes
+        assert result.files_changed == 1
+        assert self._genre(ctx, "Something") == "Rock"
+        assert self._genre(ctx, "Come Together") == "Rock"
+        notes = " ".join(result.notes)
+        assert "from another catalogued track by the same lead artist" in notes
+        assert "Come Together" in notes and "source.m4a" in notes and "Rock" in notes
+        event = ctx.conn.execute(
+            "SELECT note FROM events WHERE event_type='GENRE_FILLED' "
+            "AND file_path LIKE '%target.m4a'"
+        ).fetchone()
+        assert event is not None
+        assert "Come Together" in event["note"] and "source.m4a" in event["note"]
+
+    def test_preview_lists_the_row_and_evidence_without_writing(self, tmp_path):
+        from musaeus.planner import build_plan
+
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "source.m4a", "artist": "The Beatles", "title": "Come Together", "genre": "Rock"},
+                {"file": "target.m4a", "artist": "The Beatles", "title": "Something", "genre": ""},
+            ],
+        )
+        before_events = ctx.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+        plan = build_plan(ctx.config, [GenreValidateStage])
+        stage = plan.stages[0]
+
+        assert stage.candidates == 1
+        assert len(stage.actions) == 1
+        action = stage.actions[0]
+        assert "same lead artist" in action["action"]
+        assert action["source"].endswith("target.m4a")
+        assert action["destination"] == "Rock"
+        assert "source.m4a" in action["reason"]
+        assert "Come Together" in action["reason"]
+        assert "Rock" in action["reason"]
+        assert self._genre(ctx, "Something") == ""
+        assert ctx.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == before_events
+
+    def test_stage_dry_run_shows_the_evidence_and_writes_nothing(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "source.m4a", "artist": "The Beatles", "title": "Come Together", "genre": "Rock"},
+                {"file": "target.m4a", "artist": "The Beatles", "title": "Something", "genre": ""},
+            ],
+        )
+        result = GenreValidateStage().dry_run(ctx)
+
+        assert result.files_changed == 1
+        assert self._genre(ctx, "Something") == ""
+        assert any("same lead artist" in n and "Come Together" in n for n in result.notes)
+
+    def test_article_and_case_spellings_count_as_the_same_artist(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "source.m4a", "artist": "The Beatles", "title": "A", "genre": "Rock"},
+                {"file": "target.m4a", "artist": "beatles, THE", "title": "B", "genre": ""},
+            ],
+        )
+        GenreValidateStage().run(ctx)
+        assert self._genre(ctx, "B") == "Rock"
+
+    def test_non_catalogued_and_other_artist_rows_are_not_evidence(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "deleted.m4a", "artist": "The Beatles", "title": "A", "genre": "Pop", "status": "DELETED"},
+                {"file": "other.m4a", "artist": "Other Band", "title": "B", "genre": "Jazz"},
+                {"file": "target.m4a", "artist": "The Beatles", "title": "C", "genre": ""},
+            ],
+        )
+        result = GenreValidateStage().run(ctx)
+        assert result.files_changed == 0
+        assert self._genre(ctx, "C") == ""
+
+    def test_masterlaw_wins_over_a_same_artist_track(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "source.m4a", "artist": "The Beatles", "title": "A", "genre": "Rock"},
+                {"file": "target.m4a", "artist": "The Beatles", "title": "B", "genre": ""},
+            ],
+            law_rows="The Beatles,Pop\n",
+        )
+        GenreValidateStage().run(ctx)
+        assert self._genre(ctx, "B") == "Pop"
+
+    def test_an_unlisted_same_artist_genre_is_not_written(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "source.m4a", "artist": "The Beatles", "title": "A", "genre": "Polka"},
+                {"file": "target.m4a", "artist": "The Beatles", "title": "B", "genre": ""},
+            ],
+            allowed=("Rock",),
+        )
+        result = GenreValidateStage().run(ctx)
+        assert result.files_changed == 0
+        assert self._genre(ctx, "B") == ""
+
+    def test_a_second_name_in_the_credit_is_not_the_same_artist(self, tmp_path):
+        """Grey, 2026-12-16: lead artist only.
+
+        "Paddy Moloney, The Chieftains" files under Paddy Moloney. The
+        Chieftains is also in the credit, but its genre must not fill this row.
+        """
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "jig.m4a", "artist": "The Chieftains", "title": "Jig", "genre": "Celtic"},
+                {
+                    "file": "soldier.m4a",
+                    "artist": "Paddy Moloney, The Chieftains",
+                    "title": "Deserted Soldier",
+                    "genre": "",
+                },
+            ],
+            allowed=("Celtic", "Jazz"),
+        )
+        result = GenreValidateStage().run(ctx)
+        assert result.files_changed == 0
+        assert self._genre(ctx, "Deserted Soldier") == ""
+
+    def test_a_guest_or_cover_artist_does_not_fill_the_blank(self, tmp_path):
+        """A cover must not take the genre of the artist it covers."""
+        ctx = self._vault(
+            tmp_path,
+            [
+                {
+                    "file": "source.m4a",
+                    "artist": "The Black Eyed Peas",
+                    "title": "Imma Be (original)",
+                    "genre": "Hip Hop",
+                },
+                {
+                    "file": "cover.m4a",
+                    "artist": "Fresh Beat MCs, Allan Pineda, William James Adams, The Black Eyed Peas",
+                    "title": "Imma Be (cover)",
+                    "genre": "",
+                },
+            ],
+            allowed=("Hip Hop", "Jazz"),
+        )
+        result = GenreValidateStage().run(ctx)
+        assert result.files_changed == 0
+        assert self._genre(ctx, "Imma Be (cover)") == ""
+
+    def test_a_credit_led_by_a_known_artist_takes_its_genre(self, tmp_path):
+        """The lead still matches when the credit names others after a comma."""
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "source.m4a", "artist": "The Beatles", "title": "A", "genre": "Rock"},
+                {"file": "target.m4a", "artist": "The Beatles, Friend", "title": "B", "genre": ""},
+            ],
+        )
+        GenreValidateStage().run(ctx)
+        assert self._genre(ctx, "B") == "Rock"
+
+    def test_a_clear_majority_of_same_artist_tracks_fills_the_blank(self, tmp_path):
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "a.m4a", "artist": "The Beatles", "title": "A", "genre": "Rock"},
+                {"file": "b.m4a", "artist": "The Beatles", "title": "B", "genre": "Rock"},
+                {"file": "c.m4a", "artist": "The Beatles", "title": "C", "genre": "Pop"},
+                {"file": "d.m4a", "artist": "The Beatles", "title": "D", "genre": ""},
+            ],
+        )
+        GenreValidateStage().run(ctx)
+        assert self._genre(ctx, "D") == "Rock"
+
+    def test_conflict_evidence_is_shown_before_writing(self, tmp_path):
+        from musaeus.planner import build_plan
+
+        ctx = self._vault(
+            tmp_path,
+            [
+                {"file": "rock.m4a", "artist": "Band X", "title": "Rock Song", "genre": "Rock"},
+                {"file": "pop.m4a", "artist": "Band X", "title": "Pop Song", "genre": "Pop"},
+                {"file": "target.m4a", "artist": "Band X", "title": "Blank Song", "genre": ""},
+            ],
+        )
+        plan = build_plan(ctx.config, [GenreValidateStage])
+        stage = plan.stages[0]
+
+        assert stage.actions == ()
+        assert "conflicting same-lead-artist evidence" in stage.description
+        assert "target.m4a" in stage.description
+        assert "Rock" in stage.description and "Pop" in stage.description
+
+        result = GenreValidateStage().dry_run(ctx)
+        assert any(
+            "same-lead-artist evidence left blank" in n
+            and "target.m4a" in n
+            and "Rock" in n
+            and "Pop" in n
+            for n in result.notes
+        ), result.notes
+        assert self._genre(ctx, "Blank Song") == ""
+
+    def test_preview_lists_every_changed_row_when_there_are_more_than_ten(self, tmp_path):
+        from musaeus.planner import build_plan
+
+        rows = []
+        for i in range(12):
+            artist = f"Artist {i}"
+            rows.append({"file": f"source{i}.m4a", "artist": artist, "title": f"S{i}", "genre": "Rock"})
+            rows.append({"file": f"target{i}.m4a", "artist": artist, "title": f"T{i}", "genre": ""})
+        ctx = self._vault(tmp_path, rows)
+
+        plan = build_plan(ctx.config, [GenreValidateStage])
+        stage = plan.stages[0]
+        rendered = plan.render()
+
+        assert stage.candidates == 12
+        assert len(stage.actions) == 12
+        for i in range(12):
+            assert f"target{i}.m4a" in rendered
+        assert "more; use" not in rendered

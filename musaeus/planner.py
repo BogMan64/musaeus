@@ -118,6 +118,9 @@ class StagePlan:
     candidates: int | None  # None = this stage cannot be previewed
     description: str
     actions: tuple[dict[str, str], ...] = ()
+    #: A stage with a short, owner-reviewed list can show every action
+    #: instead of the default first-ten summary (PREVIEW_ALL_ACTIONS).
+    all_actions: bool = False
 
     @property
     def previewable(self) -> bool:
@@ -143,7 +146,8 @@ class Plan:
         for s in self.stages:
             count = "—" if s.candidates is None else f"{s.candidates:,}"
             lines.append(f"  {s.stage:<{width}}  {count:>8}  {s.description}")
-            for action in s.actions[:10]:
+            shown = s.actions if s.all_actions else s.actions[:10]
+            for action in shown:
                 reason = f" ({action['reason']})" if action.get("reason") else ""
                 if action.get("destination"):
                     lines.append(
@@ -154,9 +158,9 @@ class Plan:
                     # A delete has no destination; printing an arrow to
                     # nothing reads as a broken plan.
                     lines.append(f"    {action['action']}: {action['source']}{reason}")
-            if len(s.actions) > 10:
+            if len(s.actions) > len(shown):
                 lines.append(
-                    f"    … {len(s.actions) - 10} more; use `musaeus plan --json` for all paths"
+                    f"    … {len(s.actions) - len(shown)} more; use `musaeus plan --json` for all paths"
                 )
         lines.append("")
         for n in self.notes:
@@ -242,7 +246,15 @@ def build_plan(
             if action_fn is not None and (deep or not getattr(st, "PLAN_ACTIONS_DEEP", False)):
                 try:
                     actions, desc = action_fn(conn, cfg)
-                    plan.stages.append(StagePlan(_name(st), len(actions), desc, tuple(actions)))
+                    plan.stages.append(
+                        StagePlan(
+                            _name(st),
+                            len(actions),
+                            desc,
+                            tuple(actions),
+                            all_actions=bool(getattr(st, "PREVIEW_ALL_ACTIONS", False)),
+                        )
+                    )
                 except Exception as exc:
                     plan.stages.append(StagePlan(_name(st), None, f"preview failed: {exc}"))
                 continue

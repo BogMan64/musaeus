@@ -74,6 +74,8 @@ from urllib.request import Request, urlopen
 
 from ..context import RunContext, StageResult
 from ..filing import load as filing_load
+from ..mb_pacing import MB_RATE_S
+from ..net import user_agent
 from ..network_policy import NetworkDenied
 from ..network_policy import check as _network_check
 from .base import BaseStage
@@ -104,8 +106,7 @@ _VARIOUS_PREFIX_FORMS = frozenset({"various artists", "various artist"})
 _BRACKET_RE = re.compile(r"\[([^\]]+)\]")
 
 _MB_BASE = "https://musicbrainz.org/ws/2"
-_USER_AGENT = "Musaeus/1.0 (music-library-manager; contact@musaeus.local)"
-_MB_RATE_LIMIT_S = 1.1  # MB requires <= 1 req/s for unauthenticated access
+_MB_RATE_LIMIT_S = MB_RATE_S
 _MB_TIMEOUT_S = 15
 
 
@@ -343,7 +344,7 @@ def _lookup_musicbrainz(title: str, album: str = "") -> str:
         if album:
             query += f' AND release:"{album}"'
         url = f"{_MB_BASE}/recording?" + urlencode({"query": query, "fmt": "json", "limit": "1"})
-        req = Request(url, headers={"User-Agent": _USER_AGENT})
+        req = Request(url, headers={"User-Agent": user_agent()})
         # Every lookup asks the gateway first (CLAUDE.md: "may I reach the
         # network -> musaeus.network_policy"); this one called urlopen
         # directly (review of slice A).

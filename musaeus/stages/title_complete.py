@@ -12,8 +12,8 @@ or inside a bracket it never closed. A title that ends cleanly is whole, and is
 left alone -- what MusicBrainz adds after it names its own recording ("(5.1 mix)",
 "(live)"); the full run of 2026-10-12 wrote 91 such notes before this rule.
 
-Each song is asked about once (title_checked_at), at MusicBrainz's 1 request per
-second. A song with no recording, or a lookup that could not be made, is not
+Each song is asked about once (title_checked_at), at MusicBrainz's shared
+pace (MB_RATE_S, see musaeus/mb_pacing.py). A song with no recording, or a lookup that could not be made, is not
 stamped, so a later run asks again. The tagger writes the new title into the file
 and organize renames it on the next Act 3.
 """
@@ -28,13 +28,14 @@ from datetime import datetime, timezone
 
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
+from ..mb_pacing import MB_RATE_S
 from .album_fill import Unavailable, _get_json
 from .base import BaseStage
 
 logger = logging.getLogger(__name__)
 
 _MB_RECORDING = "https://musicbrainz.org/ws/2/recording/{}?fmt=json"
-_MB_RATE_S = 1.05
+_MB_RATE_S = MB_RATE_S
 #: Shorter than this, "starts with" says nothing ("Lola" is the start of many titles).
 _MIN_TITLE_CHARS = 12
 _COMMIT_EVERY = 50

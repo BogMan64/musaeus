@@ -1,8 +1,10 @@
-"""One song held twice under two titles, found by its MusicBrainz work (Grey, 2026-11-01).
+"""One recording held twice under two titles, found by its MusicBrainz work (Grey, 2026-11-01).
 
 "B list items move copies to review": two copies by one act of the same works are
-one song; the resolver keeps one by the keep rule. Left alone: a losing copy kept
-by hand, a copy under half the other's length, a pair already grouped.
+one recording when their known lengths agree within 2 s (2026-12-13). A different
+live performance, mix or take is not a copy. The resolver keeps one by the keep rule.
+Left alone: a losing copy kept by hand, a copy under half the other's length, a pair
+already grouped.
 """
 
 from __future__ import annotations
@@ -23,14 +25,21 @@ def _row(i, title, works="w1", artist="The Police", **kw):
             "duration": 200.0, "mb_work_ids": works, "mb_work_artist": artist, **kw}  # fmt: skip
 
 
-def test_two_titles_of_one_work_are_one_song_kept_by_the_keep_rule():
-    """The live "Synchronicity I (Live In Atlanta ...)" never paired with the studio one."""
+def test_two_titles_of_one_recording_are_one_copy_kept_by_the_keep_rule():
+    """A live copy and its own original are one recording: same work, same length."""
     studio = _row(1, "Synchronicity I")
-    live = _row(2, "Synchronicity I (Live In Atlanta, 1983 - Remastered 2003)", duration=173.0)
+    live = _row(2, "Synchronicity I (Live In Atlanta, 1983 - Remastered 2003)", duration=200.2)
 
     [(keeper, loser, works)] = mw.same_song_pairs([live, studio], set())
 
     assert (keeper["id"], loser["id"], works) == (1, 2, "w1")
+
+
+def test_a_live_take_at_another_length_is_not_a_copy():
+    studio = _row(1, "Synchronicity I")
+    live = _row(2, "Synchronicity I (Live In Atlanta, 1983 - Remastered 2003)", duration=173.0)
+
+    assert mw.same_song_pairs([live, studio], set()) == []
 
 
 def test_the_act_is_musicbrainzs_credit_not_our_spelling():
@@ -39,6 +48,15 @@ def test_the_act_is_musicbrainzs_credit_not_our_spelling():
     other = _row(3, "Funky Cold Medina", artist="Somebody", mb_work_artist="Somebody")
 
     assert len(mw.same_song_pairs([a, b, other], set())) == 1
+
+
+def test_the_t1000b_work_link_at_another_length_is_not_a_copy():
+    """The John Lee Hooker pair: 178 s solo, 277 s with Canned Heat, one work."""
+    solo = _row(1, "Whiskey And Wimmen'", artist="John Lee Hooker", duration=178.133)
+    with_band = _row(2, "Whiskey And Wimmen'", artist="John Lee Hooker, Canned Heat",
+                     mb_work_artist="John Lee Hooker", duration=277.2)  # fmt: skip
+
+    assert mw.same_song_pairs([solo, with_band], set()) == []
 
 
 @pytest.mark.parametrize(
@@ -62,7 +80,7 @@ def test_a_pair_already_grouped_is_left_alone():
 
 def test_a_keeper_kept_by_hand_still_sends_the_other_copy():
     keeper = _row(1, "Song", kept_by_person_at="2026-10-01")
-    assert len(mw.same_song_pairs([keeper, _row(2, "Song (Live)", duration=180.0)], set())) == 1
+    assert len(mw.same_song_pairs([keeper, _row(2, "Song (Live)", duration=199.8)], set())) == 1
 
 
 def test_musicbrainzs_live_mark_counts_as_live():
@@ -87,7 +105,7 @@ def ctx(tmp_path):
     for i, (title, rec, dur) in enumerate(
         [
             ("Synchronicity I", "rec-studio", 203.0),
-            ("Synchronicity I (Live In Atlanta, 1983)", "rec-live", 173.0),
+            ("Synchronicity I (Live In Atlanta, 1983)", "rec-live", 203.2),
             ("No Recording Known", "", 100.0),
         ]  # fmt: skip
     ):
@@ -159,9 +177,9 @@ def test_a_copy_kept_by_hand_never_loses_through_a_third_copy():
     and moved the kept one to REVIEW."""
     studio = _row(1, "Workin' For MCA", sample_rate=192000, duration=287.0)
     kept = _row(2, "Introduction By Alex Cooley - Workin' For MCA", sample_rate=192000,
-                duration=332.0, mb_live=1, kept_by_person_at="2026-10-21")  # fmt: skip
+                duration=287.5, mb_live=1, kept_by_person_at="2026-10-21")  # fmt: skip
     single = _row(3, "Introduction - Workin' For MCA", codec="aac", sample_rate=96000,
-                  duration=338.0, mb_live=1)  # fmt: skip
+                  duration=288.0, mb_live=1)  # fmt: skip
 
     pairs = mw.same_song_pairs([studio, kept, single], set())
 
@@ -190,18 +208,16 @@ def test_a_link_through_a_kept_copy_is_no_link():
     assert mw.same_song_pairs([first, kept, long], set()) == []
 
 
-def test_a_copy_linked_only_through_a_moving_copy_stays():
-    """CodeRabbit, review of #274 (declined): 250 s is over twice 100 s; staging the
-    160/250 link too would have the resolver move it against the 100 s keeper."""
+def test_a_long_copy_linked_only_through_a_middle_copy_stays():
+    """250 s is over twice 100 s, and every pair is over 2 s apart: no copy is
+    staged, so the resolver cannot move the long one against the short keeper."""
     first = _row(1, "Song", sample_rate=192000, duration=100.0)
     middle, long = (
         _row(2, "Song (Single)", duration=160.0),
         _row(3, "Song (Extended)", duration=250.0),
     )
 
-    assert [
-        (k["id"], lo["id"]) for k, lo, _ in mw.same_song_pairs([first, middle, long], set())
-    ] == [(1, 2)]
+    assert mw.same_song_pairs([first, middle, long], set()) == []
 
 
 def test_a_second_run_before_the_resolver_keeps_the_first_runs_link():

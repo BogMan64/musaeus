@@ -21,6 +21,11 @@ Genre_Canonical_Map.txt rule, never a fuzzy guess -- and what does not map
 is listed on the sheet, so the map can learn it. Every request goes through
 the network gateway.
 
+The composer canon is a local signal: an exact canonical composer name in an
+artist credit or title prefix, or a composer catalogue number in a title,
+proposes Classical. MasterLaw keeps the final word, so a deliberate
+exception such as George Gershwin = Jazz stays Jazz.
+
 It never changes a genre by itself. `generate` reads the catalogue (read-only)
 and writes a sheet. `apply` changes MasterLaw.csv only for the rows Grey
 marked, after a backup, under the masters lock; the next GenreValidate (Act 1)
@@ -46,6 +51,8 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from .mb_pacing import MB_RATE_S
+from .net import user_agent
 from .network_policy import check as _network_check
 from .safe_save import fsync_file
 
@@ -53,9 +60,8 @@ logger = logging.getLogger(__name__)
 
 _WIKI_API = "https://en.wikipedia.org/w/api.php"
 _WIKIDATA = "https://www.wikidata.org/wiki/Special:EntityData"
-_USER_AGENT = "Musaeus/1.0 (personal music library; genre suggestions)"
 _TIMEOUT_S = 15
-_MB_PAUSE_S = 1.1  # MusicBrainz: at most one request a second
+_MB_PAUSE_S = MB_RATE_S
 _WIKI_PAUSE_S = 1.0
 _BUSY_WAIT_S = 30
 _BUSY_TRIES = 3
@@ -118,6 +124,9 @@ class Vocabulary:
         self.allowed: set[str] = set(canon.all_allowed())
         self._lower = {g.lower(): g for g in self.allowed}
         self._map = dict(canon._map)  # lower raw -> canonical
+        #: Sibling file read by generate(); callers with only a Vocabulary
+        #: do not need to thread a second path.
+        self.composer_canon_path = allowed_path.with_name("Composer_Canon.tsv")
 
     def resolve(self, raw: str) -> str | None:
         r = (raw or "").strip().lower()
@@ -140,6 +149,63 @@ class Vocabulary:
     def canonical(self, typed: str) -> str | None:
         """A genre Grey typed, as Genre_Allowed.txt spells it, or None."""
         return self._lower.get((typed or "").strip().lower())
+
+
+# ── Composer canon as a Classical signal ─────────────────────────────────────
+
+
+def composer_classical_signal(
+    credits: Iterable[str], titles: Iterable[str], canon: dict[str, str]
+) -> str | None:
+    """Return why the composer canon says Classical, or None.
+
+    Only two signals count: a whole comma-separated part of an artist credit
+    or a title prefix is an exact canonical composer name (not a short variant
+    or a performer alias the canon keeps for filing), or a title carries a
+    composer catalogue number (BWV, RV, HWV, ...). The caller decides whether
+    MasterLaw overrides the signal.
+    """
+    from .stages.classical_composer import (
+        canonical_composer_at_title_prefix,
+        canonical_composer_names,
+        composer_for,
+    )
+
+    canonical = canonical_composer_names(canon)
+    for credit in credits:
+        for part in (credit or "").split(","):
+            name = canonical.get(part.strip().lower())
+            if name:
+                return f"exact canonical composer name ({name})"
+    for title in titles:
+        composer, how = composer_for("", title or "", canon)
+        if composer and how == "catalogue number":
+            return f"composer catalogue number ({composer})"
+        name = canonical_composer_at_title_prefix(title or "", canon)
+        if name:
+            return f"exact canonical composer name ({name})"
+    return None
+
+
+def composer_signals_for_rows(
+    rows_by_lead: dict[str, list[tuple[str, str]]], canon: dict[str, str]
+) -> dict[str, str]:
+    """Map each lead act with a composer signal to the reason for Classical."""
+    signals: dict[str, str] = {}
+    for lead, entries in rows_by_lead.items():
+        signal = composer_classical_signal(
+            [artist for artist, _title in entries],
+            [title for _artist, title in entries],
+            canon,
+        )
+        if signal:
+            signals[lead] = signal
+    return signals
+
+
+def catalogue_composer_signals(conn: sqlite3.Connection, canon: dict[str, str]) -> dict[str, str]:
+    """Map each lead act with a composer signal to the reason for Classical."""
+    return composer_signals_for_rows(_catalogue_act_rows(conn)[1], canon)
 
 
 # ── Reading a Wikipedia infobox ──────────────────────────────────────────────
@@ -213,7 +279,7 @@ def _within_the_field(value: str) -> str:
 
 
 def _get_json(url: str, gate: str) -> dict:
-    req = Request(url, headers={"User-Agent": _USER_AGENT})
+    req = Request(url, headers={"User-Agent": user_agent()})
     for attempt in range(_BUSY_TRIES):
         try:
             # Inside the try: a gateway refusal is "no answer" like a timeout --
@@ -261,7 +327,7 @@ def look_up(artist: str, mbid: str | None) -> Found:
     if not found.mbid:
         time.sleep(_MB_PAUSE_S)
         try:
-            hit = mb_enrich._search_artist(artist)
+            hit = mb_enrich.search_artist(artist)
         except mb_enrich.LookupUnavailable as exc:
             raise LookupUnavailable(str(exc)) from exc
         if hit is None:
@@ -389,11 +455,13 @@ def suggest(found: Found, vocab: Vocabulary) -> Suggestion:
 # ── generate ─────────────────────────────────────────────────────────────────
 
 
-def catalogue_acts(conn: sqlite3.Connection) -> list[tuple[str, str | None, int]]:
-    """(artist, MBID, songs) for each act that files under its own name.
+def _catalogue_act_rows(
+    conn: sqlite3.Connection,
+) -> tuple[list[tuple[str, str | None, int]], dict[str, list[tuple[str, str]]]]:
+    """Return the acts and each act's (artist credit, title) rows.
 
-    A credit ("X feat. Y", "X & The Band" filed under X) takes its lead's
-    genre (Grey, 2026-10-06), so only the lead is asked about.
+    One scan gives catalogue_acts and the composer signal the same lead
+    grouping, so the two cannot disagree about whose record is whose.
     """
     from .artist_form import folder_artist
 
@@ -402,10 +470,19 @@ def catalogue_acts(conn: sqlite3.Connection) -> list[tuple[str, str | None, int]
     mbname = "mb_artist_name" if "mb_artist_name" in cols else "NULL"
     acts: dict[str, list] = {}
     leads: dict[str, int] = {}
-    for artist, mb_id, mb_name, n in conn.execute(
-        f"SELECT artist, {mbid}, {mbname}, COUNT(*) FROM archive "
-        "WHERE status = 'CATALOGUED' AND artist IS NOT NULL AND trim(artist) != '' "
-        f"GROUP BY artist, {mbid}, {mbname}"
+    groups: dict[tuple[str, str | None, str | None], int] = {}
+    rows_by_lead: dict[str, list[tuple[str, str]]] = {}
+    for artist, mb_id, mb_name, title in conn.execute(
+        f"SELECT artist, {mbid}, {mbname}, title FROM archive "
+        "WHERE status = 'CATALOGUED' AND artist IS NOT NULL AND trim(artist) != ''"
+    ):
+        key = (artist, mb_id, mb_name)
+        groups[key] = groups.get(key, 0) + 1
+        lead = folder_artist(artist, mb_name)
+        if lead:
+            rows_by_lead.setdefault(lead, []).append((artist or "", title or ""))
+    for (artist, mb_id, mb_name), n in sorted(
+        groups.items(), key=lambda kv: (kv[0][0], kv[0][1] or "", kv[0][2] or "")
     ):
         lead = folder_artist(artist, mb_name)
         if lead != artist:
@@ -422,7 +499,17 @@ def catalogue_acts(conn: sqlite3.Connection) -> list[tuple[str, str | None, int]
     for lead, n in leads.items():
         if lead not in acts:
             acts[lead] = [None, n, 0]
-    return sorted(((k, v[0], v[1]) for k, v in acts.items()), key=lambda t: t[0].lower())
+    result = sorted(((k, v[0], v[1]) for k, v in acts.items()), key=lambda t: t[0].lower())
+    return result, rows_by_lead
+
+
+def catalogue_acts(conn: sqlite3.Connection) -> list[tuple[str, str | None, int]]:
+    """(artist, MBID, songs) for each act that files under its own name.
+
+    A credit ("X feat. Y", "X & The Band" filed under X) takes its lead's
+    genre (Grey, 2026-10-06), so only the lead is asked about.
+    """
+    return _catalogue_act_rows(conn)[0]
 
 
 def _load_cache(path: Path) -> dict:
@@ -467,6 +554,7 @@ class Report:
     gave_up: bool = False
     wiki_unavailable: int = 0
     finer_kept: int = 0
+    composer_law_kept: int = 0
     unmapped: dict[str, int] = field(default_factory=dict)
 
 
@@ -482,6 +570,7 @@ def generate(
     lookup: Callable[[str, str | None], Found] = look_up,
     progress: Callable[[str], None] = lambda s: None,
     new_only: bool = False,
+    composer_canon: dict[str, str] | None = None,
 ) -> Report:
     """Look each act up and write the review sheet. Reads the catalogue only."""
     if out_path.exists():
@@ -492,11 +581,29 @@ def generate(
         )
     rep = Report()
     cache = {} if refresh else _load_cache(cache_path)
-    acts = catalogue_acts(conn)
+    if composer_canon is None:
+        from .stages.classical_composer import load_composer_canon
+
+        composer_canon = load_composer_canon(vocab.composer_canon_path)
+    acts, rows_by_lead = _catalogue_act_rows(conn)
     rep.acts = len(acts)
+    signals = composer_signals_for_rows(rows_by_lead, composer_canon)
     rows: list[dict] = []
     try:
-        _collect(acts, cache, cache_path, law, vocab, rows, rep, limit, lookup, progress, new_only)
+        _collect(
+            acts,
+            cache,
+            cache_path,
+            law,
+            vocab,
+            rows,
+            rep,
+            limit,
+            lookup,
+            progress,
+            new_only,
+            composer_signals=signals,
+        )
     finally:
         # Kept even when the run is stopped: what was fetched is not fetched again.
         _save_cache(cache_path, cache)
@@ -514,11 +621,32 @@ def generate(
 
 
 def _collect(
-    acts, cache, cache_path, law, vocab, rows, rep, limit, lookup, progress, new_only=False
+    acts,
+    cache,
+    cache_path,
+    law,
+    vocab,
+    rows,
+    rep,
+    limit,
+    lookup,
+    progress,
+    new_only=False,
+    composer_signals: dict[str, str] | None = None,
 ) -> None:
     failed_in_a_row = 0
     wiki_refused_in_a_row = 0
+    classical = vocab.canonical("Classical")
     for i, (artist, mbid, songs) in enumerate(acts, 1):
+        signal = (composer_signals or {}).get(artist)
+        composer_signal = signal if classical else None
+        current = law.genre_for(artist) or ""
+        if composer_signal and current and not law.agrees(artist, classical):
+            # MasterLaw keeps its exception: George Gershwin = Jazz stays Jazz.
+            rep.composer_law_kept += 1
+            continue
+
+        found: Found | None = None
         hit = cache.get(artist)
         if hit is not None:
             found = Found(hit.get("mbid"), [tuple(x) for x in hit.get("musicbrainz", [])],
@@ -529,54 +657,73 @@ def _collect(
                 # so it does not repeat a sheet Grey is already marking.
                 continue
         else:
-            # Tries count toward --limit, answered or not.
+            # Tries count toward --limit, answered or not. A composer signal is
+            # local, so a failed lookup falls back to it rather than dropping
+            # the act.
             if limit is not None and rep.asked + rep.unavailable >= limit:
-                continue
-            if failed_in_a_row >= _GIVE_UP_AFTER:
-                rep.gave_up = True
-                continue
-            try:
-                found = lookup(artist, mbid)
-            except LookupUnavailable as exc:
-                rep.unavailable += 1
-                failed_in_a_row += 1
-                progress(f"  ? {artist}: no answer ({exc})")
-                if failed_in_a_row == _GIVE_UP_AFTER:
-                    progress(
-                        f"  {_GIVE_UP_AFTER} acts in a row got no answer: not asking more this run"
-                    )
-                continue
-            failed_in_a_row = 0
-            rep.asked += 1
-            if found.note == WIKI_UNAVAILABLE:
-                # Each refusal costs a minute of waiting: after a few in a row
-                # Wikipedia is down for us, and the run stops rather than
-                # sitting silent for hours (pre-merge review of #193).
-                rep.wiki_unavailable += 1
-                wiki_refused_in_a_row += 1
-                progress(f"  ~ {artist}: Wikipedia did not answer (MusicBrainz did)")
-                if wiki_refused_in_a_row >= _GIVE_UP_AFTER:
-                    failed_in_a_row = _GIVE_UP_AFTER
-                    progress(
-                        f"  Wikipedia refused {_GIVE_UP_AFTER} acts in a row: not asking more this run"
-                    )
+                if not composer_signal:
+                    continue
+            elif failed_in_a_row >= _GIVE_UP_AFTER:
+                if not composer_signal:
+                    rep.gave_up = True
+                    continue
             else:
-                wiki_refused_in_a_row = 0
-            if found.note not in (NOT_FOUND, WIKI_UNAVAILABLE):
-                cache[artist] = {
-                    "mbid": found.mbid,
-                    "musicbrainz": found.musicbrainz,
-                    "wikipedia": found.wikipedia,
-                    "note": found.note,
-                    "asked": datetime.date.today().isoformat(),
-                }
-            if rep.asked % 25 == 0:
-                _save_cache(cache_path, cache)
-                progress(f"  {i:,} of {len(acts):,} acts")
-        s = suggest(found, vocab)
-        for raw in s.unmapped:
-            rep.unmapped[raw] = rep.unmapped.get(raw, 0) + 1
-        current = law.genre_for(artist) or ""
+                try:
+                    found = lookup(artist, mbid)
+                except LookupUnavailable as exc:
+                    rep.unavailable += 1
+                    failed_in_a_row += 1
+                    progress(f"  ? {artist}: no answer ({exc})")
+                    if failed_in_a_row == _GIVE_UP_AFTER:
+                        progress(
+                            f"  {_GIVE_UP_AFTER} acts in a row got no answer: not asking more this run"
+                        )
+                    if not composer_signal:
+                        continue
+                else:
+                    failed_in_a_row = 0
+                    rep.asked += 1
+                    if found.note == WIKI_UNAVAILABLE:
+                        # Each refusal costs a minute of waiting: after a few in a row
+                        # Wikipedia is down for us, and the run stops rather than
+                        # sitting silent for hours (pre-merge review of #193).
+                        rep.wiki_unavailable += 1
+                        wiki_refused_in_a_row += 1
+                        progress(f"  ~ {artist}: Wikipedia did not answer (MusicBrainz did)")
+                        if wiki_refused_in_a_row >= _GIVE_UP_AFTER:
+                            failed_in_a_row = _GIVE_UP_AFTER
+                            progress(
+                                f"  Wikipedia refused {_GIVE_UP_AFTER} acts in a row: not asking more this run"
+                            )
+                    else:
+                        wiki_refused_in_a_row = 0
+                    if found.note not in (NOT_FOUND, WIKI_UNAVAILABLE):
+                        cache[artist] = {
+                            "mbid": found.mbid,
+                            "musicbrainz": found.musicbrainz,
+                            "wikipedia": found.wikipedia,
+                            "note": found.note,
+                            "asked": datetime.date.today().isoformat(),
+                        }
+                    if rep.asked % 25 == 0:
+                        _save_cache(cache_path, cache)
+                        progress(f"  {i:,} of {len(acts):,} acts")
+
+        if found is None:
+            # Only a composer-signal act reaches here without lookup evidence.
+            assert classical and composer_signal
+            s = Suggestion(classical, f"composer canon: {composer_signal}", [])
+            note = "lookup unavailable; composer canon signal only"
+            musicbrainz = wikipedia = ""
+        else:
+            s = suggest(found, vocab)
+            for raw in s.unmapped:
+                rep.unmapped[raw] = rep.unmapped.get(raw, 0) + 1
+            if composer_signal:
+                s = Suggestion(classical, f"composer canon: {composer_signal}", s.unmapped)
+            note = found.note
+            musicbrainz = "; ".join(f"{g} ({n})" for g, n in found.musicbrainz[:6])
+            wikipedia = "; ".join(found.wikipedia[:6])
         if s.genre is None:
             rep.no_suggestion += 1
             continue
@@ -594,10 +741,10 @@ def _collect(
                 "current_genre": current,
                 "suggested_genre": s.genre,
                 "agreement": s.agreement,
-                "musicbrainz": "; ".join(f"{g} ({n})" for g, n in found.musicbrainz[:6]),
-                "wikipedia": "; ".join(found.wikipedia[:6]),
+                "musicbrainz": musicbrainz,
+                "wikipedia": wikipedia,
                 "not_in_vocabulary": "; ".join(s.unmapped[:6]),
-                "notes": found.note,
+                "notes": note,
             }
         )
 
@@ -770,6 +917,8 @@ def cmd_generate(
     print(f"  already agree with MasterLaw: {rep.agree_with_law:,}")
     if rep.finer_kept:
         print(f"  your finer pop genre kept (sources say just Pop): {rep.finer_kept:,}")
+    if rep.composer_law_kept:
+        print(f"  MasterLaw kept over composer signal: {rep.composer_law_kept:,}")
     print(f"  nothing in the vocabulary: {rep.no_suggestion:,}")
     print(f"  rows for you to decide: {rep.rows:,}")
     print(f"\n  Sheet: {sheet}")

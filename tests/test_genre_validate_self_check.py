@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from musaeus.config import MusicConfig
-from musaeus.context import RunContext
+from musaeus.context import RunContext, StageResult
 from musaeus.db import ensure_columns, open_db, upsert_archive
 from musaeus.stages.genre_validate import GenreValidateStage
 
@@ -185,6 +185,31 @@ class TestConsolidateIsCheckedByItsOwnRule:
         assert _genre(ctx, "e") == "Rock"
         assert result.success, result.errors
         assert result.verified is True, result.verify_notes
+
+
+class TestConsolidateFillsBlanksFromSameArtistEvidence:
+    def test_a_clear_same_artist_genre_fills_and_verifies(self, ctx):
+        _track(ctx, "a", "Band X", "Rock")
+        _track(ctx, "b", "Band X", "")
+        ctx.set("genre_consolidate", True)
+
+        result = GenreValidateStage().execute(ctx)
+
+        assert _genre(ctx, "b") == "Rock"
+        assert result.success, result.errors
+        assert result.verified is True, result.verify_notes
+
+    def test_verify_flags_a_blank_that_consolidate_should_have_filled(self, ctx):
+        _track(ctx, "a", "Band X", "Rock")
+        _track(ctx, "b", "Band X", "")
+        stage = GenreValidateStage()
+        stage._tie_artists = frozenset()
+        result = StageResult(stage_name="genre-validate", success=True)
+        result.files_changed = 1
+
+        problems = stage.verify_effect(ctx, result)
+
+        assert problems and "blank row(s) still need a genre" in problems[0]
 
 
 class TestOneRunIsEnough:

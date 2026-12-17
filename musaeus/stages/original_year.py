@@ -55,6 +55,7 @@ from datetime import datetime, timezone
 from ..brackets import CLOSE, OPEN, strip_bracketed
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
+from ..mb_pacing import MB_RATE_S
 from .base import NO_VERIFICATION, BaseStage, VerifyResult
 from .enrich import _clean_artist_for_lookup
 from .mb_enrich import _mb_get, _same_artist
@@ -67,13 +68,13 @@ _EARLIEST_YEAR = 1900
 _COMMIT_EVERY = 25
 _CANDIDATE_LIMIT = 100  # MusicBrainz's page maximum -- see find_original_year
 
-#: Pacing between requests. Deliberately slower than mb_enrich's 1.1 s.
+#: Pacing between requests: the shared MusicBrainz pace, never faster.
 #: MusicBrainz weights its rate limit by response size, and this stage asks
 #: for 100 recordings per query where mb_enrich asks for 3. Measured
 #: 2026-08-24: at 1.1 s the pass drew a 503 every few tracks, and each one
 #: cost a 5 s backoff -- an effective 4-6 s per track. Paying 1.6 s up front
 #: is faster than paying 5 s intermittently.
-_PACING_S = 1.6
+_PACING_S = MB_RATE_S
 
 #: Prefix marking a miss caused by the network rather than by the data.
 #: These must NOT be stamped as checked: a 503 says nothing about whether

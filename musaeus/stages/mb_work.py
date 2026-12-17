@@ -1,14 +1,15 @@
 """
-MUSAEUS -- Enrichment: one song held twice under two titles, found by its MusicBrainz work.
+MUSAEUS -- Enrichment: one recording held twice under two titles, found by its MusicBrainz work.
 
 Grey, 2026-10-31: "MB does have a 'work' ID for the song itself = this along with
 our existing rules should resolve the issue ... B as its own step"; 2026-11-01: "B
 list items move copies to review". MusicBrainz links each recording to the work (the
 song) it performs. Two library copies by one act (MusicBrainz's first credited
-artist) of the same works are one song, whatever their titles or our credit text say:
-"Synchronicity I (Live In Atlanta, 1983 ...)" and "Synchronicity I", "Tone-Lōc" and
-"Tone-Loc". Each pair is staged as a WORK group; the next run's resolver keeps one by
-the keep rule and moves the other to REVIEW.
+artist) of the same works are one recording only when their known lengths agree
+within 2 s (2026-12-13): a different live performance, mix or take is not a copy.
+The same work at the same length under two titles -- "Tone-Lōc" and "Tone-Loc" --
+is one recording. Each pair is staged as a WORK group; the next run's resolver keeps
+one by the keep rule and moves the other to REVIEW.
 
 Left alone (Grey, 2026-11-01, "leave them"):
   - a pair whose losing copy a person kept by hand;
@@ -20,8 +21,8 @@ Stranger", and "Tune-Up - When Lights Are Low" two tunes.
 MusicBrainz's live mark ("live, 1974-01-30: Madison Square Garden", or a release
 typed Live) is stored as mb_live, which the keep rule reads -- only when the copy's
 own album is one of those live releases: "Before The Flood" names no "live", and
-AcoustID matches some studio files to a live recording of the song. Each song is asked about once (mb_work_checked_at), at MusicBrainz's 1
-request a second. shortcut: a recording re-fingerprinted later keeps its old answer;
+AcoustID matches some studio files to a live recording of the song. Each song is asked about once (mb_work_checked_at), at MusicBrainz's shared
+pace (MB_RATE_S, see mb_pacing). shortcut: a recording re-fingerprinted later keeps its old answer;
 clear mb_work_checked_at to ask again.
 """
 
@@ -36,6 +37,8 @@ from datetime import datetime, timezone
 
 from ..brackets import CLOSE, OPEN, has_bracketed, strip_bracketed
 from ..context import RunContext, StageResult
+from ..duration import could_be_one_take
+from ..mb_pacing import MB_RATE_S
 from .album_fill import Unavailable, _get_json
 from .base import BaseStage
 from .dupe_resolver import _rank
@@ -46,7 +49,7 @@ _MB_RECORDING = (
     "https://musicbrainz.org/ws/2/recording/{}?fmt=json"
     "&inc=artist-credits+work-rels+releases+release-groups"
 )
-_MB_RATE_S = 1.05
+_MB_RATE_S = MB_RATE_S
 #: A recording lookup lists at most 25 releases; past that every release is browsed,
 #: so a live album further down still counts (CodeRabbit, review of #276).
 _MB_LISTED = 25
@@ -132,14 +135,15 @@ def live_albums(data: dict) -> set[str]:
 
 
 def same_song_pairs(rows: list[dict], grouped: set[frozenset[str]]) -> list[tuple[dict, dict, str]]:
-    """(keeper, loser, works) for each copy to stage against the keeper of its song.
+    """(keeper, loser, works) for each copy to stage against its recording's keeper.
 
     *rows* are catalogue rows with mb_work_ids; *grouped* the audio pairs already in
-    one duplicate group. Copies linked by staged pairs are one song to the resolver,
-    which ranks them together, so they are ranked together here: a copy kept by hand
-    never loses, not even through a third copy (2026-11-01, Lynyrd Skynyrd: two pairs
-    sharing "Introduction - Workin' For MCA" moved the kept "One More From The Road"
-    take). The keeper is the keep rule's among the copies that may lose.
+    one duplicate group. Copies linked by staged pairs are one recording to the
+    resolver, which ranks them together, so they are ranked together here: a copy
+    kept by hand never loses, not even through a third copy (2026-11-01, Lynyrd
+    Skynyrd: two pairs sharing "Introduction - Workin' For MCA" moved the kept "One
+    More From The Road" take). A pair at another length is two recordings, never a
+    copy (2026-12-13). The keeper is the keep rule's among the copies that may lose.
     """
     by_song: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in rows:
@@ -157,6 +161,10 @@ def same_song_pairs(rows: list[dict], grouped: set[frozenset[str]]) -> list[tupl
                     continue  # no audio identity, or one recording twice (EXACT finds that)
                 da, db = float(a.get("duration") or 0), float(b.get("duration") or 0)
                 if min(da, db) <= 0 or 2 * min(da, db) < max(da, db):
+                    continue
+                # One work is not one recording: a live take, mix or alternate
+                # take at another length must not become a copy (2026-12-13).
+                if not could_be_one_take(da, db):
                     continue
                 # A pair already grouped is not staged again, but it still links its
                 # copies: a second run before the resolver must rank 1, 2 and 3 as

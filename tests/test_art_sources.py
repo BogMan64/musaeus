@@ -523,11 +523,11 @@ def test_our_band_name_is_not_cut_to_a_word_that_matches_another_act(ours, their
 class TestArtworkUrlsFromThirdParties:
     """Artwork URLs arrive inside iTunes, Deezer and Wikipedia replies.
 
-    The LLM client may reach 127.0.0.1 because it names that allowance
-    itself. This module cannot: it fetches whatever a third party put in its
-    JSON, so a hostile or compromised reply naming a local address must be
-    refused, not fetched. That is the one line that keeps a preview from
-    being steered into a local service.
+    A caller whose own target is this machine may allow loopback by name
+    (`network_policy`'s allow_loopback). This module cannot: it fetches
+    whatever a third party put in its JSON, so a hostile or compromised reply
+    naming a local address must be refused, not fetched. That is the one line
+    that keeps a preview from being steered into a local service.
     """
 
     def test_a_loopback_artwork_url_is_refused_under_local_only(self):

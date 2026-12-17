@@ -12,7 +12,7 @@ What it does:
   - Writes back to archive: mb_artist_id, mb_artist_name, mb_release_id
     (columns auto-added on first run via _ensure_columns)
   - Caches per-artist results in memory (avoids repeat queries)
-  - Rate-limits to 1 request/second (MusicBrainz free tier requirement)
+  - Sleeps MB_RATE_S (1.6 s) before each request; see musaeus/mb_pacing.py
   - Logs MB_ARTIST_FOUND / MB_ARTIST_NOT_FOUND / MB_RELEASE_FOUND per file
   - dry_run() reports what would be found without any DB changes
 
@@ -49,6 +49,8 @@ from ..db import (
     mb_cache_put_artist,
     open_mb_cache,
 )
+from ..mb_pacing import MB_RATE_S
+from ..net import user_agent
 from ..network_policy import check as _network_check
 from .base import NO_VERIFICATION, BaseStage, VerifyResult
 from .enrich import _clean_artist_for_lookup
@@ -56,13 +58,12 @@ from .enrich import _clean_artist_for_lookup
 logger = logging.getLogger(__name__)
 
 _MB_BASE = "https://musicbrainz.org/ws/2"
-_USER_AGENT = "Musaeus/1.0 (music-library-manager; contact@musaeus.local)"
 #: Distinguishes "never looked up" from "looked up, not found".
 #: None is a real cached answer here, so it cannot double as the
 #: absent marker -- doing so would re-query every negative result.
 _MISSING = object()
 
-_RATE_LIMIT_S = 1.1  # MB requires ≤ 1 req/s for unauthenticated access
+_RATE_LIMIT_S = MB_RATE_S
 _TIMEOUT_S = 15
 _RETRY_WAIT_S = 5
 _COMMIT_EVERY = 50
@@ -92,7 +93,7 @@ def _mb_get(path: str, params: dict[str, str]) -> dict:
     Retries once on 503 (rate-limit).  Raises on other errors.
     """
     url = f"{_MB_BASE}/{path}?{urlencode({**params, 'fmt': 'json'})}"
-    req = Request(url, headers={"User-Agent": _USER_AGENT})
+    req = Request(url, headers={"User-Agent": user_agent()})
 
     for attempt in range(2):
         try:
@@ -222,6 +223,16 @@ def _search_artist(artist_name: str) -> tuple[str, str] | None:
     return None
 
 
+def mb_get(path: str, params: dict[str, str]) -> dict:
+    """Public MusicBrainz GET for scripts; the pipeline calls this too."""
+    return _mb_get(path, params)
+
+
+def search_artist(artist_name: str) -> tuple[str, str] | None:
+    """Public artist search for scripts; the pipeline calls this too."""
+    return _search_artist(artist_name)
+
+
 def _lucene_quote(text: str) -> str:
     """Text safe inside a quoted MusicBrainz (Lucene) phrase."""
     return text.replace("\\", "\\\\").replace('"', '\\"')
@@ -339,7 +350,7 @@ class MBEnrichStage(BaseStage):
                 _network_check("https://musicbrainz.org/")
                 req = Request(
                     "https://musicbrainz.org/",
-                    headers={"User-Agent": _USER_AGENT},
+                    headers={"User-Agent": user_agent()},
                     method="HEAD",
                 )
                 urlopen(req, timeout=5)

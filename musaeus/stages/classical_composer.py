@@ -106,6 +106,24 @@ def load_composer_canon(path: Path) -> dict[str, str]:
     return canon
 
 
+def canonical_composer_names(canon: dict[str, str]) -> dict[str, str]:
+    """Exact canonical composer names only: lower-cased name → canon spelling.
+
+    The canon's keys include short variants and performers mapped to a
+    composer for filing. Its values are the canonical names, so only those
+    count as an exact composer signal for a genre proposal.
+    """
+    return {c.strip().lower(): c.strip() for c in canon.values() if c and c.strip()}
+
+
+def canonical_composer_at_title_prefix(title: str, canon: dict[str, str]) -> str | None:
+    """The canonical composer when a title prefix is an exact canonical name."""
+    m = _TITLE_PREFIX.match((title or "").strip())
+    if not m:
+        return None
+    return canonical_composer_names(canon).get(m.group(1).strip().lower())
+
+
 def composer_for(artist: str, title: str, canon: dict[str, str]) -> tuple[str | None, str]:
     """Return (canonical composer, how it was found). (None, "") if unresolved."""
     for pattern, composer in _CATALOGUE:

@@ -10,6 +10,7 @@ from musaeus.planner import build_plan
 from musaeus.stages.artist_consolidate import ArtistConsolidateStage
 from musaeus.stages.corrupt import CorruptStage
 from musaeus.stages.deny_list import DenyListStage
+from musaeus.stages.genre_validate import GenreValidateStage
 from musaeus.stages.organize import OrganizeStage
 from musaeus.stages.tribute_quarantine import TributeQuarantineStage
 
@@ -379,3 +380,57 @@ def test_deny_preview_shows_a_destination_the_catalogue_owns_as_blocked(vault) -
     stage = build_plan(cfg, [DenyListStage]).stages[0]
 
     assert stage.actions[0]["action"] == "blocked"
+
+
+def _twelve_actions():
+    return [
+        {"action": "fill", "source": f"/row-{i}", "destination": "Rock", "reason": "MasterLaw"}
+        for i in range(12)
+    ]
+
+
+class _ManyActions:
+    NAME = "many-actions"
+    PREVIEW_ALL_ACTIONS = True
+
+    @classmethod
+    def plan_actions(cls, conn, cfg):
+        return _twelve_actions(), "12 rows"
+
+
+class _SummaryOnly:
+    NAME = "summary-only"
+
+    @classmethod
+    def plan_actions(cls, conn, cfg):
+        return _twelve_actions(), "12 rows"
+
+
+def test_preview_all_actions_switch_lists_every_action(vault) -> None:
+    """A stage that sets PREVIEW_ALL_ACTIONS shows every row, not the first ten."""
+    cfg, _ = vault
+    plan = build_plan(cfg, [_ManyActions])
+    stage = plan.stages[0]
+
+    assert stage.all_actions is True
+    assert len(stage.actions) == 12
+    rendered = plan.render()
+    assert "/row-0" in rendered and "/row-11" in rendered
+    assert "… 2 more" not in rendered
+
+
+def test_default_preview_keeps_the_first_ten_and_counts_the_rest(vault) -> None:
+    cfg, _ = vault
+    plan = build_plan(cfg, [_SummaryOnly])
+    stage = plan.stages[0]
+
+    assert stage.all_actions is False
+    assert len(stage.actions) == 12
+    rendered = plan.render()
+    assert "/row-0" in rendered and "/row-9" in rendered
+    assert "/row-10" not in rendered
+    assert "… 2 more" in rendered
+
+
+def test_genre_validate_opts_in_to_the_full_action_list() -> None:
+    assert GenreValidateStage.PREVIEW_ALL_ACTIONS is True

@@ -40,6 +40,90 @@ def ctx(tmp_path: Path) -> RunContext:
     return RunContext.new(cfg, open_db(cfg.db_path), dry_run=False)
 
 
+def test_enrich_uses_same_lead_artist_catalogued_evidence_without_lastfm(ctx):
+    (ctx.config.meta_dir / "Genre_Allowed.txt").write_text("Celtic\n", encoding="utf-8")
+    (ctx.config.meta_dir / "Genre_Canonical_Map.txt").write_text("", encoding="utf-8")
+    upsert_archive(
+        ctx.conn,
+        {
+            "file_path": "/m/jig.m4a",
+            "status": "CATALOGUED",
+            "artist": "The Chieftains",
+            "title": "Jig",
+            "genre": "Celtic",
+        },
+    )
+    upsert_archive(
+        ctx.conn,
+        {
+            "file_path": "/m/soldier.m4a",
+            "status": "CATALOGUED",
+            "artist": "The Chieftains, Paddy Moloney",
+            "title": "Deserted Soldier",
+            "genre": "",
+        },
+    )
+    ctx.conn.commit()
+    object.__setattr__(ctx.config, "lastfm_api_key", "fake-key")
+
+    def no_lastfm(*a, **k):
+        raise AssertionError("Last.fm was called for library evidence")
+
+    with patch.object(enrich, "_lastfm_top_tags", side_effect=no_lastfm):
+        result = enrich.EnrichStage()._enrich(ctx, dry_run=False)
+
+    assert ctx.conn.execute(
+        "SELECT genre FROM archive WHERE file_path='/m/soldier.m4a'"
+    ).fetchone()[0] == "Celtic"
+    assert result.files_changed == 1
+    event = ctx.conn.execute(
+        "SELECT note FROM events WHERE event_type='GENRE_ENRICHED'"
+    ).fetchone()
+    assert event is not None and "Jig" in event["note"] and "The Chieftains" in event["note"]
+
+
+def test_enrich_does_not_borrow_from_a_non_lead_credited_name(ctx):
+    """Grey, 2026-12-16: lead artist only.
+
+    "Paddy Moloney, The Chieftains" files under Paddy Moloney. The Chieftains
+    is in the credit, but its genre must not fill this row in Enrich either.
+    """
+    (ctx.config.meta_dir / "Genre_Allowed.txt").write_text("Celtic\n", encoding="utf-8")
+    (ctx.config.meta_dir / "Genre_Canonical_Map.txt").write_text("", encoding="utf-8")
+    upsert_archive(
+        ctx.conn,
+        {
+            "file_path": "/m/jig.m4a",
+            "status": "CATALOGUED",
+            "artist": "The Chieftains",
+            "title": "Jig",
+            "genre": "Celtic",
+        },
+    )
+    upsert_archive(
+        ctx.conn,
+        {
+            "file_path": "/m/soldier.m4a",
+            "status": "CATALOGUED",
+            "artist": "Paddy Moloney, The Chieftains",
+            "title": "Deserted Soldier",
+            "genre": "",
+        },
+    )
+    ctx.conn.commit()
+    object.__setattr__(ctx.config, "lastfm_api_key", "fake-key")
+    with (
+        patch.object(enrich, "_lastfm_top_tags", return_value=[]),
+        patch.object(enrich.time, "sleep"),
+    ):
+        result = enrich.EnrichStage()._enrich(ctx, dry_run=False)
+
+    assert ctx.conn.execute(
+        "SELECT genre FROM archive WHERE file_path='/m/soldier.m4a'"
+    ).fetchone()[0] == ""
+    assert result.files_changed == 0
+
+
 def test_enrich_resolves_through_the_vaults_genre_files(ctx):
     (ctx.config.meta_dir / "Genre_Allowed.txt").write_text("Rock\n", encoding="utf-8")
     (ctx.config.meta_dir / "Genre_Canonical_Map.txt").write_text(

@@ -68,6 +68,22 @@ TOLERANCE_SEC = 2.0
 #: 2 s / 2 %, never inside this.
 REENCODE_TOLERANCE_SEC = 0.1
 
+#: Two copies this close in length, under the same title, are one
+#: performance, not two. Baked copies measured 0.0-0.1 s apart, and two
+#: nights of one song are seconds apart. NearDupe's live-take guard and
+#: MBWork's work links both read this rule.
+SAME_TAKE_SECONDS = 2.0
+
+
+def could_be_one_take(a: float | None, b: float | None) -> bool:
+    """True when two known lengths are close enough to be one performance.
+
+    A missing length is not a difference: the caller's title rule decides.
+    """
+    if not a or not b:
+        return True
+    return abs(a - b) <= SAME_TAKE_SECONDS
+
 
 def tolerance_for(recorded_sec: float | None) -> float:
     """How far a duration of this length may drift before it means something.

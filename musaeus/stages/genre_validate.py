@@ -15,9 +15,11 @@ exist here, and none of which a table lookup requires.
 
 Three jobs, kept deliberately separate because they carry different risk:
 
-  FILL  -- the row has no genre and MasterLaw knows the artist. Additive,
-           nothing is overwritten, so this runs by default. 881 rows on
-           the live library at build time.
+  FILL  -- the row has no genre. MasterLaw is asked first; when the law
+           has no opinion, another catalogued track by the same lead artist can
+           supply the genre if its evidence is clear. Additive, nothing is
+           overwritten, so this runs by default. 881 rows on the live
+           library at build time.
 
   CORRECT -- the row has a genre that disagrees with MasterLaw AND no ruling
            has been recorded (genre_ruled_at IS NULL). ScholarStage writes
@@ -46,11 +48,15 @@ conflicts that are pure formatting.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+from types import SimpleNamespace
 
 from ..artist_form import folder_artist
 from ..canon.genre_law import GenreLaw
 from ..context import RunContext, StageResult, elision
 from ..db import ensure_columns
+from ..genre_evidence import build_source_index, evidence_for, format_evidence
+from ..rows import row_value
 from .base import BaseStage
 
 logger = logging.getLogger(__name__)
@@ -64,12 +70,92 @@ class GenreValidateStage(BaseStage):
     @classmethod
     def plan_candidates(cls, conn, cfg) -> tuple[int, str]:
         """Rows this stage would act on. Read-only; see planner.py."""
-        n = conn.execute(
-            "SELECT COUNT(*) FROM archive WHERE status='CATALOGUED' AND (genre IS NULL OR trim(genre)='')"
-        ).fetchone()[0]
-        return int(n), "files with no genre that the law could fill"
+        actions, description = cls.plan_actions(conn, cfg)
+        return len(actions), description
+
+    @classmethod
+    def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
+        """List every row this stage would change, with its evidence.
+
+        Read-only. The planner calls this for `genre-validate --dry-run` so
+        the owner can see the rows and the reason before anything is written.
+        """
+        meta_dir = getattr(cfg, "meta_dir", None)
+        if meta_dir is None:
+            return [], "no MetaData directory; cannot preview genre changes"
+        ctx = SimpleNamespace(config=SimpleNamespace(meta_dir=Path(meta_dir)))
+        law = cls._law(ctx)
+        if not len(law):
+            return [], "no MasterLaw.csv in MetaData -- nothing to validate against"
+        allowed = cls._allowed_vocabulary(ctx)
+        canon = cls._canon(ctx)
+        rows = cls._rows(conn, order="rowid").fetchall()
+        decisions = cls._decide_all(rows, law, allowed, canon)
+        actions: list[dict[str, str]] = []
+        same_artist = 0
+        conflicts: list[tuple[object, object]] = []
+        for row, kind, new, via, evidence in decisions:
+            if kind == "blank_unknown" and evidence is not None:
+                conflicts.append((row, evidence))
+            if kind not in cls._WRITES:
+                continue
+            assert new is not None
+            artist = str(row_value(row, "artist") or "").strip()
+            title = str(row_value(row, "title") or "").strip()
+            fp = row_value(row, "file_path", f"rowid {row_value(row, 'rid')}")
+            old = str(row_value(row, "genre") or "").strip()
+            label = repr(artist) if not title else f"{artist!r} — {title!r}"
+            if kind == "fill_sibling":
+                same_artist += 1
+                action = "fill blank genre from the same lead artist"
+                reason = f"{label}; {format_evidence(evidence)}"
+            elif kind in ("fill", "fill_lead"):
+                action = "fill blank genre"
+                reason = f"{label}; MasterLaw says {new!r}" + (
+                    f" via lead artist {via!r}" if via else ""
+                )
+            elif kind == "illegal_fixed":
+                action = "replace unlisted genre"
+                reason = f"{label}; {old!r} is not in Genre_Allowed.txt; {new!r}"
+            else:  # law_wins
+                action = "correct genre from MasterLaw"
+                reason = f"{label}; no ruling; {old!r} -> {new!r}"
+            actions.append(
+                {
+                    "action": action,
+                    "source": fp,
+                    "destination": new,
+                    "reason": reason,
+                }
+            )
+        if actions:
+            description = (
+                f"{len(actions)} row(s) would change genre; {same_artist} would take "
+                "the genre from another catalogued track by the same lead artist "
+                "(read-only preview)"
+            )
+        else:
+            description = (
+                "no genre changes on current DB (MasterLaw and same-lead-artist "
+                "catalogued evidence checked)"
+            )
+        if conflicts:
+            shown = "; ".join(
+                f"{row_value(row, 'file_path') or 'row ' + str(row_value(row, 'rid'))}: "
+                f"{format_evidence(ev)}"
+                for row, ev in conflicts[:5]
+            )
+            more = f"; +{len(conflicts) - 5} more" if len(conflicts) > 5 else ""
+            description += (
+                f"; {len(conflicts)} blank row(s) left alone by conflicting "
+                f"same-lead-artist evidence: {shown}{more}"
+            )
+        return actions, description
 
     NAME = "genre-validate"
+    #: The planner lists every action for this stage: blanks are a short list,
+    #: and the owner asked to see every row before a write.
+    PREVIEW_ALL_ACTIONS = True
 
     #: Artists whose multi-genre state _check deliberately left alone this
     #: run, so verify_effect can tell a pending ruling from a partial write.
@@ -83,7 +169,7 @@ class GenreValidateStage(BaseStage):
     _tie_artists: frozenset[str] | None = None
 
     #: The outcomes of _decide that write a row.
-    _WRITES = frozenset({"fill", "fill_lead", "illegal_fixed", "law_wins"})
+    _WRITES = frozenset({"fill", "fill_lead", "fill_sibling", "illegal_fixed", "law_wins"})
 
     def verify_effect(self, ctx: RunContext, result: StageResult) -> list[str]:
         """Confirm the run did what it set out to do -- and only judge that.
@@ -124,9 +210,10 @@ class GenreValidateStage(BaseStage):
 
         law = self._law(ctx)
         canon = self._canon(ctx)
+        rows = self._rows(ctx.conn, order="rowid").fetchall()
+        decisions = self._decide_all(rows, law, allowed, canon)
         left = []
-        for row in self._rows(ctx.conn, order="rowid"):
-            kind, new, _via = self._decide(row, law, allowed, canon)
+        for row, kind, new, _via, _evidence in decisions:
             if kind in self._WRITES:
                 left.append((row["artist"], row["genre"], new))
         if left:
@@ -173,7 +260,32 @@ class GenreValidateStage(BaseStage):
                     f"{len(off)} genre(s) written this run are absent from "
                     "Genre_Allowed.txt: " + ", ".join(repr(g) for g in off[:5])
                 )
-        self._library_notes(ctx, result, self._law(ctx), allowed)
+        law = self._law(ctx)
+        rows = self._rows(ctx.conn, order="rowid").fetchall()
+        index = build_source_index(rows, allowed)
+        pending = []
+        for row in rows:
+            if (row["genre"] or "").strip():
+                continue
+            artist = (row["artist"] or "").strip()
+            if not artist:
+                continue
+            verdict = law.genre_for(artist)
+            if not verdict:
+                rid = int(row_value(row, "rid")) if row_value(row, "rid") is not None else None
+                ev = evidence_for(artist, row["mb_artist_name"], index, rid=rid)
+                if ev is not None and ev.genre and (not allowed or ev.genre in allowed):
+                    verdict = ev.genre
+            if verdict:
+                pending.append((row["file_path"], verdict))
+        if pending:
+            names = ", ".join(f"{fp} (None -> {g!r})" for fp, g in pending[:3])
+            problems.append(
+                f"{len(pending)} blank row(s) still need a genre after "
+                f"genre-validate --consolidate claimed {result.files_changed} "
+                f"change(s): {names}"
+            )
+        self._library_notes(ctx, result, law, allowed)
         return problems
 
     @staticmethod
@@ -239,7 +351,8 @@ class GenreValidateStage(BaseStage):
                     + ", ".join(repr(v) for v in variants[:5])
                 )
 
-    def _law(self, ctx: RunContext) -> GenreLaw:
+    @staticmethod
+    def _law(ctx: RunContext) -> GenreLaw:
         return GenreLaw(ctx.config.meta_dir / "MasterLaw.csv")
 
     @staticmethod
@@ -289,13 +402,63 @@ class GenreValidateStage(BaseStage):
         # genre_ruled_at is added by this stage's first real run, and
         # mb_artist_name by enrichment, so either can be absent. folder_artist
         # uses mb_artist_name to keep a credit that MusicBrainz knows as ONE
-        # artist whole.
+        # artist whole. title is optional in old test fixtures; the planner
+        # uses it only for readable evidence.
         ruled_col = "genre_ruled_at" if "genre_ruled_at" in cols else "NULL AS genre_ruled_at"
         mb_col = "mb_artist_name" if "mb_artist_name" in cols else "NULL AS mb_artist_name"
+        title_col = "title" if "title" in cols else "NULL AS title"
         return conn.execute(
-            f"SELECT rowid AS rid, file_path, artist, genre, {ruled_col}, {mb_col} FROM archive "
-            f"WHERE status='CATALOGUED' ORDER BY {order}"
+            f"SELECT rowid AS rid, file_path, artist, {title_col}, genre, {ruled_col}, {mb_col} "
+            f"FROM archive WHERE status='CATALOGUED' ORDER BY {order}"
         )
+
+    @classmethod
+    def _decide_all(cls, rows, law: GenreLaw, allowed: set[str], canon):
+        """Decisions for every row, with projected same-lead-artist evidence.
+
+        The first pass applies MasterLaw and GenreCanon alone. Each row's
+        effective genre after that pass builds the same-lead-artist source index,
+        so a genre fixed by this run can fill a blank sibling in the same
+        run and the self-check reaches the same answer. Only blank rows with
+        no law opinion need the evidence lookup.
+        """
+        projected: list[dict] = []
+        base = []
+        for row in rows:
+            kind, new, via = cls._decide(row, law, allowed, canon)
+            raw = str(row_value(row, "genre") or "").strip()
+            effective = new if kind in cls._WRITES and new is not None else raw
+            projected.append(
+                {
+                    "rid": row_value(row, "rid"),
+                    "file_path": row_value(row, "file_path"),
+                    "artist": row_value(row, "artist"),
+                    "title": row_value(row, "title"),
+                    "genre": effective,
+                    "mb_artist_name": row_value(row, "mb_artist_name"),
+                }
+            )
+            base.append((row, kind, new, via))
+        index = build_source_index(projected, allowed)
+        decisions = []
+        for row, kind, new, via in base:
+            evidence = None
+            if kind == "blank_unknown":
+                artist = str(row_value(row, "artist") or "").strip()
+                rid_raw = row_value(row, "rid")
+                try:
+                    rid = int(rid_raw) if rid_raw is not None else None
+                except (TypeError, ValueError):
+                    rid = None
+                evidence = evidence_for(artist, row_value(row, "mb_artist_name"), index, rid=rid)
+                if (
+                    evidence is not None
+                    and evidence.genre is not None
+                    and (not allowed or evidence.genre in allowed)
+                ):
+                    kind, new = "fill_sibling", evidence.genre
+            decisions.append((row, kind, new, via, evidence))
+        return decisions
 
     @staticmethod
     def _decide(row, law: GenreLaw, allowed: set[str], canon) -> tuple[str, str | None, str | None]:
@@ -345,9 +508,10 @@ class GenreValidateStage(BaseStage):
                     law_genre = law.genre_for(lead)
                     via = lead if law_genre else None
             if law_genre is None:
-                # No genre AND no law entry. This needs a ruling from the
-                # owner and is not the same finding as a retired genre
-                # walking back in, so it is counted separately.
+                # No genre AND no law entry. _decide_all looks for another
+                # catalogued track by the same lead artist; without clear evidence
+                # this needs a ruling from the owner, and is counted
+                # separately from a retired genre walking back in.
                 return "blank_unknown", None, None
             if allowed and law_genre not in allowed:
                 # The law itself holds a genre the vocabulary does not list.
@@ -452,13 +616,17 @@ class GenreValidateStage(BaseStage):
         result.files_processed = len(rows)
 
         filled = conflicts = unknown = agreed = illegal_fixed = law_wins = 0
-        filled_lead = 0
+        filled_lead = filled_sibling = 0
         blank_unknown = 0
         illegal_stuck: dict[str, int] = {}
         law_outside: dict[str, int] = {}
         written: set[str] = set()
         allowed = self._allowed_vocabulary(ctx)
         canon = self._canon(ctx)
+        decisions = self._decide_all(rows, law, allowed, canon)
+        sibling_notes: list[str] = []
+        sibling_conflicts: list[str] = []
+        verb_fill = "would fill" if dry_run else "filled"
         # Keyed by (artist, library genre, law genre), not per file. A
         # conflict is a property of the ARTIST: the first run printed the
         # same "Ac-dc: 'Rock' vs law 'Hard Rock'" line 25 times and filled
@@ -467,13 +635,17 @@ class GenreValidateStage(BaseStage):
         # decisions there are to make.
         conflict_groups: dict[tuple[str, str, str], int] = {}
 
-        for i, row in enumerate(rows, 1):
+        for i, (row, kind, new, via, evidence) in enumerate(decisions, 1):
             artist = (row["artist"] or "").strip()
             genre = (row["genre"] or "").strip()
-            kind, new, via = self._decide(row, law, allowed, canon)
 
             if kind == "blank_unknown":
                 blank_unknown += 1
+                if evidence is not None:
+                    sibling_conflicts.append(
+                        f"  same-lead-artist evidence left blank: {row['file_path']}  "
+                        f"[{format_evidence(evidence)}]"
+                    )
             elif kind == "law_outside":
                 assert new is not None
                 law_outside[new] = law_outside.get(new, 0) + 1
@@ -493,6 +665,12 @@ class GenreValidateStage(BaseStage):
                     filled_lead += 1
                 else:
                     filled += 1
+            elif kind == "fill_sibling":
+                filled_sibling += 1
+                sibling_notes.append(
+                    f"  {verb_fill} from another catalogued track by the same lead artist: "
+                    f"{row['file_path']} -> {new!r}  [{format_evidence(evidence)}]"
+                )
             elif kind == "illegal_fixed":
                 illegal_fixed += 1
             elif kind == "law_wins":
@@ -524,6 +702,17 @@ class GenreValidateStage(BaseStage):
                             f"empty genre filled from MasterLaw via the lead artist ({via} of {artist})"
                             if via
                             else f"empty genre filled from MasterLaw ({artist})"
+                        ),
+                    )
+                elif kind == "fill_sibling":
+                    ctx.log_event(
+                        "GENRE_FILLED",
+                        file_path=row["file_path"],
+                        stage=self.NAME,
+                        new_value=new,
+                        note=(
+                            "empty genre filled from another catalogued track by the "
+                            f"same lead artist: {format_evidence(evidence)}"
                         ),
                     )
                 elif kind == "illegal_fixed":
@@ -564,9 +753,9 @@ class GenreValidateStage(BaseStage):
         self._written_genres = frozenset(written)
         self._tie_artists = None
 
-        # All three write branches count toward files_changed so verify_effect
+        # All write branches count toward files_changed so verify_effect
         # quotes back a number that reflects what actually happened on disk.
-        result.files_changed = filled + filled_lead + illegal_fixed + law_wins
+        result.files_changed = filled + filled_lead + filled_sibling + illegal_fixed + law_wins
         verb = "would fill" if dry_run else "filled"
         result.notes.append(f"MasterLaw artists: {len(law)}")
         result.notes.append(f"  genre agrees:            {agreed}")
@@ -576,11 +765,26 @@ class GenreValidateStage(BaseStage):
                 f"  {verb} from the lead artist: {filled_lead}  "
                 "(duets and credits with no ruling of their own)"
             )
+        if filled_sibling:
+            result.notes.append(
+                f"  {verb} from another catalogued track by the same lead artist: "
+                f"{filled_sibling}  (same-lead-artist catalogued evidence)"
+            )
+            result.notes.extend(sibling_notes[:40])
+            if len(sibling_notes) > 40:
+                result.notes.append(f"  {elision(len(sibling_notes) - 40, unit='row(s)')}")
         result.notes.append(f"  artist unknown to law:   {unknown}")
         if blank_unknown:
             result.notes.append(
                 f"  no genre, artist not in the law: {blank_unknown}  (needs a ruling)"
             )
+        if sibling_conflicts:
+            result.notes.append(
+                f"  same-lead-artist evidence conflicts, left blank: {len(sibling_conflicts)}"
+            )
+            result.notes.extend(sibling_conflicts[:40])
+            if len(sibling_conflicts) > 40:
+                result.notes.append(f"  {elision(len(sibling_conflicts) - 40, unit='row(s)')}")
         verb2 = "would correct" if dry_run else "corrected"
         result.notes.append(f"  {verb2} genre outside the vocabulary: {illegal_fixed}")
         if law_wins:
@@ -685,11 +889,10 @@ class GenreValidateStage(BaseStage):
         # 2026-09-05, among them Gladys Knight (13, R&B/Funk/Soul), Billie
         # Holiday (3, Jazz), Bing Crosby and Dire Straits.
         #
-        # Only the LAW fills a blank. Majority is deliberately not used here:
-        # consolidating a disagreement toward what the library mostly says is
-        # a reading of existing evidence, but inventing a genre for a row
-        # that has none would be a guess, and a guess written into the
-        # library is indistinguishable from a fact later.
+        # MasterLaw fills a blank first. When the law has no opinion, an
+        # unambiguous same-lead-artist catalogued genre fills it instead; a split
+        # among the siblings is left alone because choosing a side would be a
+        # guess.
         by_law_blank = 0
         for row in ctx.conn.execute(
             "SELECT DISTINCT artist FROM archive "
@@ -717,11 +920,83 @@ class GenreValidateStage(BaseStage):
                     note="row had no genre; MasterLaw had an opinion",
                 )
 
+        # Same-lead-artist evidence fills the blanks the law left. Read after the
+        # writes above so every source row has its settled catalogued genre.
+        allowed = self._allowed_vocabulary(ctx)
+        all_rows = self._rows(ctx.conn, order="rowid").fetchall()
+        index = build_source_index(all_rows, allowed)
+        sibling_artists: set[str] = set()
+        sibling_notes: list[str] = []
+        sibling_conflicts: list[str] = []
+        for row in all_rows:
+            genre = (row["genre"] or "").strip()
+            artist = (row["artist"] or "").strip()
+            if genre or not artist:
+                continue
+            rid_raw = row_value(row, "rid")
+            try:
+                rid = int(rid_raw) if rid_raw is not None else None
+            except (TypeError, ValueError):
+                rid = None
+            evidence = evidence_for(artist, row_value(row, "mb_artist_name"), index, rid=rid)
+            if evidence is not None and evidence.genre is None:
+                sibling_conflicts.append(
+                    f"  same-lead-artist evidence left blank: {row['file_path']}  "
+                    f"[{format_evidence(evidence)}]"
+                )
+                continue
+            if (
+                evidence is None
+                or evidence.genre is None
+                or (allowed and evidence.genre not in allowed)
+            ):
+                continue
+            verdict = evidence.genre
+            cur = ctx.conn.execute(
+                "UPDATE archive SET genre = ? WHERE rowid = ? "
+                "AND status='CATALOGUED' AND (genre IS NULL OR trim(genre) = '')",
+                (verdict, row["rid"]),
+            )
+            if not cur.rowcount:
+                continue
+            written.add(verdict)
+            sibling_artists.add(artist)
+            changed += cur.rowcount
+            sibling_notes.append(
+                f"  filled from another catalogued track by the same lead artist: "
+                f"{row['file_path']} -> {verdict!r}  [{format_evidence(evidence)}]"
+            )
+            ctx.log_event(
+                "GENRE_FILLED",
+                file_path=row["file_path"],
+                new_value=verdict,
+                stage=self.NAME,
+                note=(
+                    "empty genre filled from another catalogued track by the "
+                    f"same lead artist: {format_evidence(evidence)}"
+                ),
+            )
+
         ctx.conn.commit()
         # verify_effect checks --consolidate by its own rule, ties aside.
         self._tie_artists = frozenset(tie_artists)
         self._written_genres = frozenset(written)
         result.files_changed = changed
+        if sibling_artists:
+            result.notes.insert(
+                0,
+                f"artists given a genre from another catalogued track: {len(sibling_artists)}",
+            )
+            result.notes.extend(sibling_notes[:40])
+            if len(sibling_notes) > 40:
+                result.notes.append(f"  {elision(len(sibling_notes) - 40, unit='row(s)')}")
+        if sibling_conflicts:
+            result.notes.append(
+                f"  same-lead-artist evidence conflicts, left blank: {len(sibling_conflicts)}"
+            )
+            result.notes.extend(sibling_conflicts[:40])
+            if len(sibling_conflicts) > 40:
+                result.notes.append(f"  {elision(len(sibling_conflicts) - 40, unit='row(s)')}")
         result.notes.insert(0, f"artists given a genre from MasterLaw: {by_law_blank}")
         result.notes.insert(1, f"artists consolidated by MasterLaw:  {by_law}")
         result.notes.insert(1, f"artists consolidated by majority:   {by_majority}")

@@ -36,7 +36,7 @@ def vocab(tmp_path: Path) -> gs.Vocabulary:
     allowed = tmp_path / "Genre_Allowed.txt"
     allowed.write_text(
         "# vocabulary\nRock\nPop\nFolk\nFolk Rock\nSoft Rock\nBlues Rock\nSinger-Songwriter\n"
-        "R&B/Funk/Soul\nClassic Pop\n",
+        "R&B/Funk/Soul\nClassic Pop\nClassical\n",
         encoding="utf-8",
     )
     mapping = tmp_path / "Genre_Canonical_Map.txt"
@@ -90,6 +90,67 @@ class TestOneSuggestion:
     def test_what_does_not_map_is_listed(self, vocab):
         s = gs.suggest(gs.Found(musicbrainz=[("yacht rock", 2)], wikipedia=["Art pop"]), vocab)
         assert s.genre is None and s.unmapped == ["yacht rock", "Art pop"]
+
+
+COMPOSER_CANON = {
+    "johann sebastian bach": "Johann Sebastian Bach",
+    "bach": "Johann Sebastian Bach",
+    "andrás schiff": "Johann Sebastian Bach",
+    "wolfgang amadeus mozart": "Wolfgang Amadeus Mozart",
+    "mozart": "Wolfgang Amadeus Mozart",
+    "george gershwin": "George Gershwin",
+    "marcello": "Alessandro Marcello",
+    "vivaldi": "Antonio Vivaldi",
+}
+
+
+class TestComposerSignal:
+    def test_an_exact_canonical_name_in_a_credit_signals_classical(self):
+        got = gs.composer_classical_signal(
+            ["Khatia Buniatishvili, Wolfgang Amadeus Mozart, Academy Of St Martin In The Fields"],
+            [],
+            COMPOSER_CANON,
+        )
+        assert got == "exact canonical composer name (Wolfgang Amadeus Mozart)"
+
+    def test_a_canonical_value_with_no_self_entry_still_counts(self):
+        got = gs.composer_classical_signal(["Alessandro Marcello"], [], COMPOSER_CANON)
+        assert got == "exact canonical composer name (Alessandro Marcello)"
+
+    def test_short_variants_and_performer_aliases_do_not_signal(self):
+        assert gs.composer_classical_signal(["Bach"], [], COMPOSER_CANON) is None
+        assert gs.composer_classical_signal(["András Schiff"], ["Prelude"], COMPOSER_CANON) is None
+        assert (
+            gs.composer_classical_signal(["Franz Liszt Chamber Orchestra"], [], COMPOSER_CANON)
+            is None
+        )
+
+    def test_a_catalogue_number_in_a_title_signals_classical(self):
+        assert gs.composer_classical_signal([], ["Mass in B Minor, BWV 232"], COMPOSER_CANON) == (
+            "composer catalogue number (Johann Sebastian Bach)"
+        )
+        assert gs.composer_classical_signal(
+            [], ["Concerto for 2 Mandolins, RV 532"], COMPOSER_CANON
+        ) == "composer catalogue number (Antonio Vivaldi)"
+        assert gs.composer_classical_signal([], ["Keyboard Sonata, K. 1"], COMPOSER_CANON) is None
+
+    def test_a_catalogue_number_needs_no_canon_file(self):
+        assert gs.composer_classical_signal([], ["Mass, BWV 232"], {}) == (
+            "composer catalogue number (Johann Sebastian Bach)"
+        )
+
+    def test_an_exact_canonical_title_prefix_signals_classical(self):
+        assert gs.composer_classical_signal(
+            [], ["Johann Sebastian Bach: Toccata"], COMPOSER_CANON
+        ) == "exact canonical composer name (Johann Sebastian Bach)"
+        assert (
+            gs.composer_classical_signal([], ["Mozart: Piano Sonata"], COMPOSER_CANON) is None
+        )
+
+
+def _write_canon(tmp_path: Path) -> None:
+    lines = [f"{variant}\t{canonical}" for variant, canonical in COMPOSER_CANON.items()]
+    (tmp_path / "Composer_Canon.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _db(tmp_path: Path):
@@ -188,6 +249,88 @@ class TestGenerate:
         gs.generate(conn, law, vocab, tmp_path / "c.json", tmp_path / "s.csv",
                     lookup=lambda a, m: ANSWERS[a])  # fmt: skip
         assert conn.execute("SELECT * FROM archive ORDER BY file_path").fetchall() == before
+
+
+def _composer_db(tmp_path: Path):
+    conn = open_db(tmp_path / "m.db")
+    rows = [
+        ("Johann Sebastian Bach", "Toccata in D Minor"),
+        ("Khatia Buniatishvili, Wolfgang Amadeus Mozart", "Piano Concerto No. 20"),
+        ("András Schiff", "Prelude"),
+        ("George Gershwin", "Love Is Here To Stay"),
+        ("Sir Neville Marriner", "Jesu, Joy of Man's Desiring, BWV 147"),
+    ]
+    for n, (artist, title) in enumerate(rows, 1):
+        upsert_archive(conn, {"file_path": f"/m/{n}.m4a", "status": "CATALOGUED",
+                              "artist": artist, "title": title})  # fmt: skip
+    conn.commit()
+    return conn
+
+
+def test_composer_signal_proposes_classical_and_masterlaw_keeps_its_exception(tmp_path, vocab):
+    _write_canon(tmp_path)
+    conn = _composer_db(tmp_path)
+    law = GenreLaw(_law(tmp_path, "artist,genre\r\nGeorge Gershwin,Jazz\r\n"))
+    answers = {
+        "Johann Sebastian Bach": gs.Found(musicbrainz=[("pop", 3)], wikipedia=["Pop"]),
+        "Khatia Buniatishvili": gs.Found(musicbrainz=[("pop", 3)]),
+        "András Schiff": gs.Found(musicbrainz=[("rock", 3)], wikipedia=["Rock"]),
+        "George Gershwin": gs.Found(musicbrainz=[("classical", 9)], wikipedia=["Classical"]),
+        "Sir Neville Marriner": gs.Found(),
+    }
+    asked: list[str] = []
+
+    def lookup(artist, mbid):
+        asked.append(artist)
+        return answers[artist]
+
+    sheet = tmp_path / "s.csv"
+    rep = gs.generate(
+        conn, law, vocab, tmp_path / "c.json", sheet, lookup=lookup
+    )
+    rows = {r["artist"]: r for r in _read(sheet)}
+
+    assert rows["Johann Sebastian Bach"]["suggested_genre"] == "Classical"
+    assert rows["Johann Sebastian Bach"]["agreement"] == (
+        "composer canon: exact canonical composer name (Johann Sebastian Bach)"
+    )
+    assert rows["Khatia Buniatishvili"]["suggested_genre"] == "Classical"
+    assert "Wolfgang Amadeus Mozart" in rows["Khatia Buniatishvili"]["agreement"]
+    assert rows["Sir Neville Marriner"]["suggested_genre"] == "Classical"
+    assert "catalogue number" in rows["Sir Neville Marriner"]["agreement"]
+
+    assert rows["András Schiff"]["suggested_genre"] == "Rock", "performer alias is not a composer"
+    assert "George Gershwin" not in rows and "George Gershwin" not in asked
+    assert rep.composer_law_kept == 1 and rep.rows == 4
+    assert law.genre_for("George Gershwin") == "Jazz"
+    assert all(r["approve"] == "" for r in rows.values())
+
+
+def test_a_composer_signal_survives_an_unavailable_lookup(tmp_path, vocab):
+    _write_canon(tmp_path)
+    conn = open_db(tmp_path / "m.db")
+    for n, (artist, title) in enumerate(
+        [("Johann Sebastian Bach", "Toccata in D Minor"), ("Judy Collins", "Both Sides Now")], 1
+    ):
+        upsert_archive(conn, {"file_path": f"/m/{n}.m4a", "status": "CATALOGUED",
+                              "artist": artist, "title": title})  # fmt: skip
+    conn.commit()
+    law = GenreLaw(_law(tmp_path, "artist,genre\r\n"))
+
+    def down(artist, mbid):
+        raise gs.LookupUnavailable("offline")
+
+    sheet = tmp_path / "s.csv"
+    rep = gs.generate(conn, law, vocab, tmp_path / "c.json", sheet, lookup=down)
+    rows = {r["artist"]: r for r in _read(sheet)}
+
+    assert set(rows) == {"Johann Sebastian Bach"}
+    assert rows["Johann Sebastian Bach"]["suggested_genre"] == "Classical"
+    assert "composer canon" in rows["Johann Sebastian Bach"]["agreement"]
+    assert rows["Johann Sebastian Bach"]["notes"] == (
+        "lookup unavailable; composer canon signal only"
+    )
+    assert rep.unavailable == 2 and rep.asked == 0 and rep.rows == 1
 
 
 def test_every_lookup_asks_the_gateway(monkeypatch):
