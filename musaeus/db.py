@@ -553,6 +553,24 @@ def open_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def open_existing_db(db_path: Path) -> sqlite3.Connection:
+    """Open an existing catalogue read-only. Never create it or its folder.
+
+    Used by read-only commands (status, runs, report, health-report,
+    upgrade-check, spec-scout). `open_db()` creates the folder, the database
+    and its schema, so on a vault that was not mounted a read command made a
+    brand-new empty vault and hid the real problem (audit M4).
+    """
+    db_path = Path(db_path)
+    if not db_path.is_file():
+        raise FileNotFoundError(f"no catalogue at {db_path} (nothing was created)")
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    conn.row_factory = sqlite3.Row
+    busy_ms = int(os.environ.get("MUSAEUS_BUSY_TIMEOUT_MS", "300000"))
+    conn.execute(f"PRAGMA busy_timeout={busy_ms}")
+    return conn
+
+
 # ── Event log helpers ─────────────────────────────────────────────────────────
 
 
