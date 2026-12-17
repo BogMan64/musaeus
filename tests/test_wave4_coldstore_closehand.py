@@ -66,6 +66,19 @@ def test_create_refuses_to_overwrite_the_existing_manifest(tmp_path):
     assert not (tmp_path / (vb.MANIFEST + ".part")).exists()
 
 
+def test_the_cli_refuses_to_overwrite_and_accepts_force(tmp_path, monkeypatch):
+    vb = _vb()
+    (tmp_path / "a.bin").write_bytes(b"one")
+    monkeypatch.setattr(sys, "argv", ["verify_backup.py", "create", str(tmp_path)])
+    assert vb.main() == 0
+    (tmp_path / "a.bin").write_bytes(b"changed")
+    monkeypatch.setattr(sys, "argv", ["verify_backup.py", "create", str(tmp_path)])
+    assert vb.main() == 2
+    monkeypatch.setattr(sys, "argv", ["verify_backup.py", "create", str(tmp_path), "--force"])
+    assert vb.main() == 0
+    assert "changed" not in (tmp_path / vb.MANIFEST).read_text(encoding="utf-8") + ""
+
+
 def test_create_uses_part_and_reports_skipped_files(tmp_path, monkeypatch, capsys):
     vb = _vb()
     (tmp_path / "ok.bin").write_bytes(b"ok")
