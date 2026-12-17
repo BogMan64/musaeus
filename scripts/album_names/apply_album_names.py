@@ -48,9 +48,7 @@ DEFAULT_TIERS = ("1-AGREED",)
 
 def _events_table_exists(conn: sqlite3.Connection) -> bool:
     return bool(
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'"
-        ).fetchone()
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone()
     )
 
 
@@ -97,9 +95,7 @@ def apply_rows(
             tally["skipped_no_proposal"] += 1
             continue
 
-        found = conn.execute(
-            "SELECT album FROM archive WHERE id = ?", (archive_id,)
-        ).fetchone()
+        found = conn.execute("SELECT album FROM archive WHERE id = ?", (archive_id,)).fetchone()
         if found is None:
             tally["row_not_found"] += 1
             continue
@@ -111,9 +107,7 @@ def apply_rows(
             continue
 
         if live:
-            conn.execute(
-                "UPDATE archive SET album = ? WHERE id = ?", (proposed, archive_id)
-            )
+            conn.execute("UPDATE archive SET album = ? WHERE id = ?", (proposed, archive_id))
             if log_events:
                 conn.execute(
                     "INSERT INTO events (run_id, event_type, file_path, old_value, new_value, note) "
@@ -124,7 +118,7 @@ def apply_rows(
                         row.get("file_path", ""),
                         "",
                         proposed,
-                        f"{row.get('confidence','')}; {row.get('note','')}".strip("; "),
+                        f"{row.get('confidence', '')}; {row.get('note', '')}".strip("; "),
                     ),
                 )
         tally["written"] += 1
@@ -165,7 +159,9 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"proposals   : {args.csv_path}  ({len(rows):,} rows)")
     print(f"applying    : {', '.join(tiers)}")
-    print(f"mode        : {'LIVE — writing to the catalogue' if args.live else 'DRY RUN — nothing written'}")
+    print(
+        f"mode        : {'LIVE — writing to the catalogue' if args.live else 'DRY RUN — nothing written'}"
+    )
     print()
 
     conn = sqlite3.connect(args.db)

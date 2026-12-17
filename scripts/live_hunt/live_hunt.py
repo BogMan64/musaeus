@@ -159,9 +159,9 @@ class Track:
     codec: str
     bitrate: int | None
 
-    tier: str = ""          # CERTAIN | LIKELY | DOUBTFUL
-    why: str = ""           # the phrase that matched, quoted back
-    matched_in: str = ""    # title | album | both
+    tier: str = ""  # CERTAIN | LIKELY | DOUBTFUL
+    why: str = ""  # the phrase that matched, quoted back
+    matched_in: str = ""  # title | album | both
     have_studio: bool = False
     studio_examples: list[str] = field(default_factory=list)
 
@@ -185,14 +185,38 @@ _WS_RE = re.compile(r"\s+")
 #: not the song, so "Whipping Post (Live at Fillmore East)" and "Whipping Post"
 #: have to reduce to the same key or the studio sibling is never found.
 _VERSION_NOISE = (
-    "live", "in concert", "concert", "unplugged", "at the bbc", "bbc session",
-    "radio session", "live session", "remaster", "remastered", "remasterd",
-    "mono", "stereo", "single version", "album version", "radio edit",
-    "extended", "reissue", "deluxe", "bonus track", "digitally remastered",
-    "original", "version", "edit", "take", "alternate", "demo",
+    "live",
+    "in concert",
+    "concert",
+    "unplugged",
+    "at the bbc",
+    "bbc session",
+    "radio session",
+    "live session",
+    "remaster",
+    "remastered",
+    "remasterd",
+    "mono",
+    "stereo",
+    "single version",
+    "album version",
+    "radio edit",
+    "extended",
+    "reissue",
+    "deluxe",
+    "bonus track",
+    "digitally remastered",
+    "original",
+    "version",
+    "edit",
+    "take",
+    "alternate",
+    "demo",
 )
 _NOISE_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(w) for w in sorted(_VERSION_NOISE, key=len, reverse=True)) + r")\b",
+    r"\b(?:"
+    + "|".join(re.escape(w) for w in sorted(_VERSION_NOISE, key=len, reverse=True))
+    + r")\b",
     re.IGNORECASE,
 )
 
@@ -222,7 +246,7 @@ def song_key(artist: str, title: str) -> tuple[str, str]:
     a = norm_key(_PAREN_RE.sub(" ", artist or ""))
     for lead in ("the ",):
         if a.startswith(lead):
-            a = a[len(lead):]
+            a = a[len(lead) :]
     return a, t
 
 
@@ -294,9 +318,18 @@ def analyse(rows: list[sqlite3.Row], live_re: re.Pattern[str]) -> tuple[list[Tra
             continue
         tier, why, where = classify(r["title"], r["album"], live_re)
         t = Track(
-            id=r["id"], file_path=r["file_path"], artist=r["artist"], album=r["album"],
-            title=r["title"], year=r["year"], duration=r["duration"],
-            codec=r["codec"], bitrate=r["bitrate"], tier=tier, why=why, matched_in=where,
+            id=r["id"],
+            file_path=r["file_path"],
+            artist=r["artist"],
+            album=r["album"],
+            title=r["title"],
+            year=r["year"],
+            duration=r["duration"],
+            codec=r["codec"],
+            bitrate=r["bitrate"],
+            tier=tier,
+            why=why,
+            matched_in=where,
         )
         siblings = studio_index.get(song_key(r["artist"], r["title"]), [])
         t.have_studio = bool(siblings)
@@ -334,9 +367,21 @@ def write_m3u(tracks: list[Track], path: Path, title: str) -> int:
 
 
 CSV_COLUMNS = [
-    "priority", "confidence", "have_studio", "artist", "title", "album", "year",
-    "duration_mmss", "matched_on", "matched_text", "studio_copy_you_already_own",
-    "codec", "bitrate", "file_exists", "file_path",
+    "priority",
+    "confidence",
+    "have_studio",
+    "artist",
+    "title",
+    "album",
+    "year",
+    "duration_mmss",
+    "matched_on",
+    "matched_text",
+    "studio_copy_you_already_own",
+    "codec",
+    "bitrate",
+    "file_exists",
+    "file_path",
 ]
 
 
@@ -360,25 +405,34 @@ def write_csv(tracks: list[Track], path: Path) -> None:
                 priority = "2-HAVE-BOTH"
             else:
                 priority = "1-HUNT"
-            w.writerow({
-                "priority": priority,
-                "confidence": t.tier,
-                "have_studio": "yes" if t.have_studio else "no",
-                "artist": t.artist, "title": t.title, "album": t.album, "year": t.year,
-                "duration_mmss": mmss(t.duration),
-                "matched_on": t.matched_in, "matched_text": t.why,
-                "studio_copy_you_already_own": " | ".join(t.studio_examples),
-                "codec": t.codec, "bitrate": t.bitrate or "",
-                "file_exists": "yes" if t.exists else "MISSING",
-                "file_path": t.file_path,
-            })
+            w.writerow(
+                {
+                    "priority": priority,
+                    "confidence": t.tier,
+                    "have_studio": "yes" if t.have_studio else "no",
+                    "artist": t.artist,
+                    "title": t.title,
+                    "album": t.album,
+                    "year": t.year,
+                    "duration_mmss": mmss(t.duration),
+                    "matched_on": t.matched_in,
+                    "matched_text": t.why,
+                    "studio_copy_you_already_own": " | ".join(t.studio_examples),
+                    "codec": t.codec,
+                    "bitrate": t.bitrate or "",
+                    "file_exists": "yes" if t.exists else "MISSING",
+                    "file_path": t.file_path,
+                }
+            )
 
 
 def summarise(tracks: list[Track], studio_songs: int, out: list[str]) -> None:
     """Short lines, grouped, counts first. Not a wall of paths."""
+
     def n(tier=None, have=None):
         return sum(
-            1 for t in tracks
+            1
+            for t in tracks
             if (tier is None or t.tier == tier) and (have is None or t.have_studio == have)
         )
 
@@ -399,7 +453,9 @@ def summarise(tracks: list[Track], studio_songs: int, out: list[str]) -> None:
     out.append(f"Already have studio too    {len(have)}  (nothing to do)")
     assert len(hunt) + len(have) == len(real), "summary counts must sum to the total"
     out.append("")
-    out.append(f"Set aside as DOUBTFUL      {len(doubtful)}  (the word 'live' in an otherwise studio title)")
+    out.append(
+        f"Set aside as DOUBTFUL      {len(doubtful)}  (the word 'live' in an otherwise studio title)"
+    )
     for t in doubtful:
         out.append(f"     {t.artist} - {t.title}")
     out.append("")
@@ -435,7 +491,9 @@ def main(argv: list[str] | None = None) -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     order = {"CERTAIN": 0, "LIKELY": 1, "DOUBTFUL": 2}
-    tracks.sort(key=lambda t: (t.have_studio, order.get(t.tier, 9), t.artist.lower(), t.title.lower()))
+    tracks.sort(
+        key=lambda t: (t.have_studio, order.get(t.tier, 9), t.artist.lower(), t.title.lower())
+    )
 
     csv_path = args.out_dir / "LIVE_TRACKS_hunting_list.csv"
     write_csv(tracks, csv_path)

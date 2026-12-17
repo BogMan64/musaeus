@@ -42,6 +42,7 @@ class _ExplodingProposals:
 
 def _proposal():
     from fmradio.model import Proposal
+
     return Proposal(artist="Blur", title="Song 2", verdicts=[], undecided="")
 
 
@@ -64,9 +65,7 @@ class TestAnInterruptedRunLeavesNothingToMistake:
         out = tmp_path / "r.csv"
         with pytest.raises(_Boom):
             write(_ExplodingProposals([_proposal()] * 5, at=3), out)
-        assert not out.exists(), (
-            "a partial CSV at the destination reads as a finished report"
-        )
+        assert not out.exists(), "a partial CSV at the destination reads as a finished report"
 
     def test_an_existing_good_report_is_not_destroyed(self, tmp_path):
         """The worse version of the same bug: opening the destination for

@@ -122,10 +122,10 @@ def artist_floor(
         return Floor(value=0, quantile_used=q, n_counts=0, max_count=0)
     peak = max(real)
     raw = max(
-        quantile(real, q),          # sensitive on flat catalogues
-        peak * PEAK_FRACTION,       # robust on catalogues with a huge junk tail
-        min(absolute_min, peak),    # never below the noise gate, unless the
-                                    # artist's whole catalogue is below it
+        quantile(real, q),  # sensitive on flat catalogues
+        peak * PEAK_FRACTION,  # robust on catalogues with a huge junk tail
+        min(absolute_min, peak),  # never below the noise gate, unless the
+        # artist's whole catalogue is below it
     )
     # The artist's best recording always survives its own floor. Without this
     # cap an artist whose entire catalogue sits under ABSOLUTE_NOISE_FLOOR would

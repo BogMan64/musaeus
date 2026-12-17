@@ -63,7 +63,38 @@ _BRACKET_RE = re.compile(rf"[{OPEN}][^{CLOSE}]*[{CLOSE}]")
 #: to MUSAEUS. Adding these words to MUSAEUS's own list would be wrong: they
 #: describe a packaging of a record, not a version of a performance.
 _EDITION_WORDS = frozenset(
-    ["deluxe", "expanded", "anniversary", "special", "collector", "collectors", "legacy", "edition", "editions", "remaster", "remastered", "remasters", "reissue", "bonus", "tracks", "track", "disc", "cd", "super", "ultimate", "limited", "digipak", "mono", "stereo", "version", "versions", "th", "st", "nd", "rd"]
+    [
+        "deluxe",
+        "expanded",
+        "anniversary",
+        "special",
+        "collector",
+        "collectors",
+        "legacy",
+        "edition",
+        "editions",
+        "remaster",
+        "remastered",
+        "remasters",
+        "reissue",
+        "bonus",
+        "tracks",
+        "track",
+        "disc",
+        "cd",
+        "super",
+        "ultimate",
+        "limited",
+        "digipak",
+        "mono",
+        "stereo",
+        "version",
+        "versions",
+        "th",
+        "st",
+        "nd",
+        "rd",
+    ]
 )
 
 #: Bracket contents made ENTIRELY of edition words are removed; anything else is
@@ -84,6 +115,7 @@ def _bracket_is_edition_only(inner: str) -> bool:
 
 def _strip_edition_brackets(s: str) -> str:
     """Remove bracketed segments that say only which edition this is."""
+
     def repl(m: re.Match[str]) -> str:
         return " " if _bracket_is_edition_only(m.group(0)[1:-1]) else m.group(0)
 
@@ -100,11 +132,20 @@ def _strip_edition_brackets(s: str) -> str:
 #: Edition noise for the standalone fallback, which has no MUSAEUS to delegate to
 #: and so must also handle the track-level words MUSAEUS would have stripped.
 _FALLBACK_NOISE = (
-    "remaster", "remastered", "reissue", "mono", "stereo",
-    "bonus tracks", "bonus track", "live", "remix",
+    "remaster",
+    "remastered",
+    "reissue",
+    "mono",
+    "stereo",
+    "bonus tracks",
+    "bonus track",
+    "live",
+    "remix",
 )
 _FALLBACK_NOISE_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(w) for w in sorted(_FALLBACK_NOISE, key=len, reverse=True)) + r")\b",
+    r"\b(?:"
+    + "|".join(re.escape(w) for w in sorted(_FALLBACK_NOISE, key=len, reverse=True))
+    + r")\b",
     re.IGNORECASE,
 )
 
