@@ -1,80 +1,94 @@
 # Notes for when you come back
 
-Written 2026-11-11, at the end of a wrap-up check of `main` at `3ff57d7`.
-Read this first; then `docs/HOW_IT_WORKS.md`; then the handover file kept
-outside the repository for the day-to-day state.
+Updated 2026-12-17 for `0.2.2`, the pre-GUI checkpoint. The last clean-home
+walk-through was 2026-11-11; this file keeps what still holds and marks what
+changed. Read this first; then `docs/HOW_IT_WORKS.md`; then the handover file
+kept outside the repository for the day-to-day state.
 
-How the check was done: the full suite on `main` (5,233 passed, 15
+How the 2026-11-11 check was done: the full suite on `main` (5,233 passed, 15
 skipped); a fresh clone installed in a clean home folder; `musaeus setup`,
-then `run`, `doctor` and the lossless and car builds on a scratch vault
-with 13 test files (7 real songs, a FLAC twin, an MP3 copy, an untagged
-WAV, a cut file, an empty file, a text file named `.mp3`). The real vault
-was only read.
+then `run`, `doctor` and the lossless and car builds on a scratch vault with
+13 test files (7 real songs, a FLAC twin, an MP3 copy, an untagged WAV, a cut
+file, an empty file, a text file named `.mp3`). The real vault was only read.
 
 ## What works, seen in that run
 
-- Exact duplicates were found across formats (FLAC against ALAC, WAV
-  against ALAC) and set aside with a manifest and a restore script.
-- The three damaged files went to `QUARANTINE/corrupted`; the report said
-  in plain words what was wrong and what to do.
+- Exact duplicates were found across formats (FLAC against ALAC, WAV against
+  ALAC) and set aside with a manifest and a restore script.
+- The three damaged files went to `QUARANTINE/corrupted`; the report said in
+  plain words what was wrong and what to do.
 - 13 files took 2 minutes the first time, 15 seconds the second.
 - The lossless and car editions built and every copy decoded clean.
 - `doctor` agreed with the disk.
 
-## Tests on 2026-11-11
+## Changed since the 2026-11-11 check
 
-- Branch `chore/wrap-up-20261111`: **5,347 passed, 15 skipped** (the 5,233
-  of `main`, 7 new, and the 107 lab tests the local runner used to skip).
-  `ruff`, `ruff format`, `mypy` and the semgrep rules are clean.
-- Coverage of `musaeus/`, measured in the same run: **83%**. The modules
-  that move or delete masters (canonicalize, finalize, the resolver, the
-  hold, organize, bit rot, backup, the safety layer) are at 86–100%.
-- The thin spots are older on-demand stages nobody uses daily:
-  `stages/integrity.py` 25%, `stages/auditor.py` 28%, `stages/transcode.py`
-  40%, `stages/curator.py` 60%. Decide to test them or retire them.
-  `cli.py` (55%) and `console.py` (59%) read low because tests that start
-  the program as a separate process are not counted.
+- `rapidfuzz` is now a required dependency (`pip install -e .`). The `fuzzy`
+  extra is gone, and preflight fails on a missing `rapidfuzz`.
+- Essentia is not on PyPI. Without it the `bpm` stage skips rows that need
+  analysis with a note instead of failing the run; rows that already carry
+  BPM tags still take the tag shortcut.
+- The dead `musaeus/freebuff_api.py` client and its 270-line test are gone,
+  with the `llm` extra for `openai`.
+- MusicBrainz requests keep the shared 1.6 s pace (`musaeus/mb_pacing.py`).
+  Set `MUSAEUS_MB_CONTACT` in `settings.env` or the environment to your email
+  address or web page; the default `contact@musaeus.local` is a placeholder.
+- Blank genres can borrow from another catalogued track by the same **lead**
+  artist; a tie leaves the row blank. This is the shared
+  `musaeus/genre_evidence.py` rule. `genre-validate --dry-run` shows every
+  row, not the first ten.
+- The test suite has a `slow` marker for audio conversion, edition and
+  full-pipeline modules. `pytest -q -m "not slow"` is the quick logic pass.
+
+## Tests on 2026-12-17
+
+- Full suite on 2026-12-17: **5,884 passed, 16 skipped** in 16:58
+  (`pytest -q`). Read the summary line, not the exit code.
+- Fast pass: `pytest -q -m "not slow"`. The slow module list is
+  `SLOW_TEST_FILES` in `tests/conftest.py`.
+- `ruff check musaeus tests` is clean. `scripts/` still has the old lint debt
+  (46 findings, untouched by this release pass; CI lints `musaeus/` and
+  `tests/` only).
+- Historical 2026-11-11 coverage of `musaeus/`: 83%. The modules that move or
+  delete masters (canonicalize, finalize, the resolver, the hold, organize,
+  bit rot, backup, the safety layer) were at 86–100%. Not re-measured for
+  0.2.2. The thin spots were older on-demand stages:
+  `stages/integrity.py`, `stages/auditor.py`, `stages/transcode.py`,
+  `stages/curator.py`; `cli.py` and `console.py` read low because tests that
+  spawn the program are not counted.
 
 ## Known limitations
 
-1. **A base install fails two stages on every run.** Without `rapidfuzz`
-   the `neardupe` stage fails; without `essentia` the `bpm` stage fails.
-   The run goes on, ends "finished with errors" and exits 1. In the test,
-   an MP3 copy of a song already held was filed as a second master because
-   `neardupe` did not run. The Debian package depends on neither.
-2. **The run report calls a missing package "a crash ... needs a code
-   fix".** The error line itself says `pip install rapidfuzz`. The same for
-   a folder that cannot be written: "not a known kind of problem".
-3. **A failed preflight check does not stop the run.** With INBOX read-only
-   the line read "preflight: OK ... errors=1" and the run went on to fail
-   in the duplicate resolver. `run --act 1` then exited 0.
-4. **A wrong `MUSAEUS_VAULT_ROOT` makes a new empty vault.** `musaeus
-   status` on a path that does not exist creates the folder and a
-   database, and reports an empty library. A mistyped path, or a drive
-   that is not mounted, looks like a library with nothing in it.
-5. **`--dry-run` shows little on a first run**: 20 of 36 stages have no
-   preview.
-6. **MusicBrainz lookups are slow**: 55 seconds for 8 songs, with a
-   "rate-limited, backing off 5s" after almost every artist. The requests
-   carry a made-up contact address (`contact@musaeus.local`); MusicBrainz
-   slows clients that do not say who they are. Not measured further.
-7. **The first line a new user sees is a warning about damaged audio.** It
+1. **Essentia is not on PyPI.** Install it separately (from its own release
+   files) for BPM, key, energy and danceability. Without it the `bpm` stage
+   skips rows that need analysis with a note; rows with existing BPM tags
+   still take the tag shortcut.
+2. **Some run-report wording still calls a missing Python package or an
+   unwritable folder "a crash ... needs a code fix".** The stage error line
+   names the real cause.
+3. **`--dry-run` shows little on a first run**: about half of 36 stages have
+   no preview.
+4. **MusicBrainz lookups are slow by design**: requests wait 1.6 s apart
+   (the service asks for 1 request a second, and 1.1 s still drew 503s in the
+   2026-12-11 trial). The requests carry `MUSAEUS_MB_CONTACT` when set; unset,
+   they carry `contact@musaeus.local`, which MusicBrainz slows.
+5. **The first line a new user sees is a warning about damaged audio.** It
    is the ffmpeg self-test reading its own cut file. It appears once per
    ffmpeg version.
-8. **Hold-expiry cannot close a held row whose file is gone.** `doctor`
-   now warns about such rows; nothing closes them. (The 1,955 of
-   2026-11-11 were closed by hand with a script.)
-9. **`iphone-sync` reads the phone's free space once**, before a build
-   that can take hours.
-10. **The Docker image is from September** and has no `fdkaac`, so it
-    cannot build the car and iPhone editions. It has not been rebuilt or
-    tested since.
-11. **Linux only.** The Windows port is paused with two Windows tests
-    failing on the base.
-12. **No GitHub release page exists.** The `.deb` builds from a checkout
-    only.
-
-13. **The original of a converted file is kept for ten runs, not for a
+6. **Hold-expiry cannot close a held row whose file is gone.** `doctor` warns
+   about such rows; nothing closes them. (The 1,955 of 2026-11-11 were closed
+   by hand with a script.)
+7. **`iphone-sync` reads the phone's free space once**, before a build that
+   can take hours.
+8. **The Docker image is from September** and has no `fdkaac`, so it cannot
+   build the car and iPhone editions. Its Dockerfile was updated for 0.2.2
+   (base install, no Essentia extra) but the image has not been rebuilt or
+   tested since.
+9. **Linux only.** The Windows port is paused with two Windows tests failing
+   on the base.
+10. **No GitHub release page exists.** The `.deb` builds from a checkout
+    only; `packaging/build-deb.sh` reads the version from `pyproject.toml`.
+11. **The original of a converted file is kept for ten runs, not for a
     time.** `RUNS/recovery/` keeps the newest ten folders of each kind
     (`run_records.py`, `KEEP = 10`). After ten more runs that convert
     something, the FLAC behind an ALAC master is gone, however soon.
@@ -94,52 +108,51 @@ was only read.
   reviewer stage; the command prints the help and exits 1. `rebuild-db` is
   listed and disabled on purpose.
 - **`scripts/` holds about 30 one-off repair scripts.** Their folders come
-  from `~/.config/musaeus/settings.env` since 2026-11-12. CI does not lint them (27 small lint findings,
-  left alone: untested code, no gain).
-- **The local suite runner skips 107 tests.** `suite_chunks.sh` runs
-  `tests/test_*.py` only; the labs under `scripts/fm_radio/tests` and
-  `scripts/discography/tests` run in CI and by plain `pytest`. They pass.
+  from `~/.config/musaeus/settings.env` since 2026-11-12. CI does not lint
+  them (46 small lint findings, left alone: untested code, no gain).
+- **The local lab tests run with plain `pytest`.** The old
+  `suite_chunks.sh` runner mentioned in earlier notes is not in this tree;
+  `pyproject.toml` `testpaths` includes `scripts/fm_radio/tests` and
+  `scripts/discography/tests`.
 - **CI runs the whole suite twice per job**: the "Report skipped tests"
   step calls `pytest` again to print one line.
-- **Dependencies are not pinned.** `mutagen>=1.46` is the only required
-  one; there is no lock file. The versions in use on 2026-11-11 (mutagen
-  1.46.0 and 1.48.1, rapidfuzz 3.14.5, rich 13.9.4, psutil 7.2.2, openpyxl
-  3.1.5) have no known vulnerability (`pip-audit`).
-- **The version number moved once.** `0.1.0` from July 2026 to this check;
-  `0.2.0` with it.
+- **Dependencies are not pinned.** `mutagen>=1.46` and `rapidfuzz>=3` are
+  required; there is no lock file. Essentia is installed separately. Versions
+  seen on 2026-11-11: mutagen 1.46.0 and 1.48.1, rapidfuzz 3.14.5, rich
+  13.9.4, psutil 7.2.2, openpyxl 3.1.5; no known vulnerability (`pip-audit`).
+- **The version number moved twice.** `0.2.0` from 2026-11-12, `0.2.1` from
+  2026-11-29, and `0.2.2` with this pass. `pyproject.toml` and
+  `musaeus/__init__.py` must agree.
 
 ## Housekeeping left
 
+- Publish the `0.2.2` `.deb` on a GitHub release with the `v0.2.2` tag.
 - 310 branches on GitHub, 269 of them already merged; 206 local branches.
 - Five review-only pull requests are still open (#143–#147). Their
   findings were all fixed in October.
 - `docs/reconstruction/MUSAEUS_TODO.md` and `MUSAEUS_PRIORITIES_*.md` stop
-  at 2026-10-11. A month of work (#177–#320) is only in the handover file.
-- The scratch folder beside the repository held about 66 GB; the 60 GB
-  stand-in car stick image was deleted on 2026-11-12.
-- The repository is public; the README said "private" until this check.
+  at 2026-10-11; later work is only in the handover file.
+- The repository is public; the README said "private" until 2026-11-11.
 - Personal folders (2026-11-12): about 220 lines in `scripts/`, `tests/`,
   `docs/` and `musaeus_overnight.sh` named this machine's folders. They now
   come from settings.env (`MUSAEUS_VAULT_ROOT`, `MUSAEUS_MASTERS_BACKUP_ROOT`,
   `MUSAEUS_SECRETS_DIR`) or are placeholders, and
   `tests/test_no_personal_paths.py` keeps them out. Old commits still hold
   them; only a history rewrite would remove those.
+- The genre checkup sheet on the Desktop still needs `approve=yes`; row 20
+  (Paddy Moloney) is an open ruling. The live database has not been changed.
 
 ## Ideas for next steps
 
 In the order I would take them:
 
-1. Make `rapidfuzz` a real dependency, and let a missing `essentia` skip
-   `bpm` with a note instead of failing the run.
-2. Teach the run report two more kinds of problem: "a Python package is
-   missing" and "a folder cannot be written".
-3. Stop the run when a preflight check fails.
-4. Refuse a vault root that does not exist, except in `musaeus setup`.
-5. Close held rows whose file is gone (needs a yes: it deletes rows).
-6. Publish the `.deb` on a GitHub release for the `0.2.0` tag.
-7. Bring `MUSAEUS_TODO.md` up to date from the handover file, or retire it.
-8. Delete the merged branches and close #143–#147.
-9. From the wishlist: a pre-wipe rehearsal command; a "what lives where"
+1. Tag `0.2.2` and publish the `.deb` on its GitHub release.
+2. Move on to the GUI on this architecture: plan previews, the event log,
+   the handoff reports and the stage classes are the seams to call.
+3. Close held rows whose file is gone (needs a yes: it deletes rows).
+4. Bring `MUSAEUS_TODO.md` up to date from the handover file, or retire it.
+5. Delete the merged branches and close #143–#147.
+6. From the wishlist: a pre-wipe rehearsal command; a "what lives where"
    audit in `doctor`.
 
 ## Things that will bite you

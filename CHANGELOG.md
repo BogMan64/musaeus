@@ -7,26 +7,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
-## [0.2.1] - 2026-11-29
+## [0.2.2] - 2026-12-17
 
-Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.
-`musaeus lock status`; a locked master now says so instead of failing
-silently; preflight FAIL stops a real run; artist tags spell "and" as "&";
-album fill reads edition labels without writing them; a run never creates
-the vault; seven scripts take the masters lock; the doctor reports edition
-copies that lost a master's tag; `.coderabbit.yaml` asks for one review per
-PR; the tagger stops writing track numbers and `scripts/strip_track.py`
-removes them in reviewed batches. Full detail in the sections below.
-
-## [Unreleased]
+Pre-GUI release-hygiene pass: the untracked load-bearing modules are tracked,
+the dead Freebuff client is gone, the release record matches the code, the
+required-dependency and MusicBrainz pacing rules are written down, and the
+genre preview's full-action switch has a test.
 
 ### Added
+
+- Blank genres can borrow from another catalogued track by the same **lead**
+  artist (comma-list or collaboration: only the act the track files under).
+  A tie leaves the row blank and names the counts, and `genre-validate
+  --dry-run` shows every row it would fill, not the first ten. One helper
+  (`musaeus/genre_evidence.py`) serves GenreValidate and Enrich.
+
+- `MUSAEUS_MB_CONTACT` sets the contact in every web User-Agent
+  (`musaeus/net.py`), so MusicBrainz can reach the operator. The historical
+  placeholder stays the default when it is unset.
 
 - `musaeus bitrot --rebaseline --missing` records a baseline only for files
   that have none, leaving every existing SHA-256 untouched. A full
   `--rebaseline` rewrites them all, which would absorb any rot since the last
   pass -- on 2026-12-04, 19 catalogued masters had no baseline row at all
   (Grey's yes that day).
+
 - `--only-file PATH` on `normalize`, `tagger` and `organize`: a run limited
   to the rows a list names, one archive id or one path per line. Grey's
   batch rule (10, then 50, then 100, stopping on anything to repair) needed a
@@ -59,6 +64,12 @@ removes them in reviewed batches. Full detail in the sections below.
   258 blank rows would have put back the 177 a source had already answered.
   `tests/test_album_names_only_file.py` fails on the old code (argparse:
   `unrecognized arguments: --only-file`).
+
+- `musaeus lock status`: names every live holder of the masters lock
+  (what, pid, mode, since) and every running MUSAEUS job, and exits 1 when
+  there is any. Read-only, and it creates nothing. The shell gate
+  (`any_musaeus.py`) reads the same records, so a repair script holding the
+  lock is no longer invisible to it.
 
 ### Changed
 
@@ -191,6 +202,27 @@ removes them in reviewed batches. Full detail in the sections below.
   Sentinel is asked for a PCM one, and a Ctrl-C between the row update and
   the unlink rolls the row update back while the already-committed denial
   stands, so no `DELETED` tombstone is left for a file still on disk.
+
+- `rapidfuzz` is a required dependency: `pip install -e .` installs it, and
+  the `fuzzy`, `bpm` and `llm` extras are gone. Preflight reports a missing
+  `rapidfuzz` as a blocking FAIL. Essentia is not on PyPI; without it the
+  `bpm` stage skips rows that need analysis with a note instead of failing
+  the run (tagged rows still take the tag shortcut).
+
+- Every MusicBrainz stage waits the shared 1.6 s pace (`musaeus/mb_pacing.py`).
+  Maintenance scripts use the public `mb_enrich.mb_get` and
+  `mb_enrich.search_artist` names instead of private helpers.
+
+- The test suite marks its slow audio, edition and full-pipeline modules with
+  the `slow` marker. `pytest -m "not slow"` runs the quick logic pass; CI
+  still runs the whole suite.
+
+- The version is `0.2.2` (`pyproject.toml`, `musaeus --version`, the man
+  page).
+
+- One shared `row_value` helper (`musaeus/rows.py`) reads a column from an
+  SQLite row or a dict, replacing the `_val`/`_field`   copies in genre code.
+
 - Albums take the house title case again -- "Back in Black", "Highway to
   Hell" -- in tags and folders. Grey reversed his 2026-10-11 every-word
   ruling on 2026-12-01: the two spellings of one album were two folders to
@@ -213,7 +245,72 @@ removes them in reviewed batches. Full detail in the sections below.
   the 2026-10-11 rule. The library itself is changed in reviewed batches of
   10, 50 and 100 with `--only-file`, never by this commit.
 
+- Albums keep a listed spelling from `MetaData/album_case.tsv`. Grey's
+  2026-10-11 rule capitalises every word, which is right for the library but
+  turns "Never a Dull Moment" into "Never A Dull Moment" on the record's own
+  spelling. An album on this list is stored exactly as the file writes it, in
+  the tag and in the folder, and the next normalize run brings a drifted row
+  back to it. An absent file changes nothing; two lines differing only by case
+  are refused, because they would silently pin two albums to one spelling.
+  `tests/test_album_case.py` fails on the old code with the wrong value
+  (`"Never A Dull Moment"`), not an import error.
+
+- Health no longer reports `MISSING_TRACK`. Grey ruled track numbers out of the
+  library on 2026-11-27 and the tags were stripped on 2026-11-30, so the check
+  asked the operator to restore the tag that was deliberately removed -- 6,573
+  rows without a track before the catalogue clear, 7,975 after. The `track`
+  column and its ingest stay; only the warning goes.
+  `tests/test_health_no_missing_track.py` fails on the old code.
+
+- `scripts/strip_track.py` can remove the disc number and the comment too
+  (`--disc`, `--comment`), off by default, through the same journal, lock and
+  `--undo` as the track number. Grey, 2026-11-28: "Remove all please, unless
+  musaeus needs them for something it does, I have no use for them." Nothing in
+  MUSAEUS reads either tag (grepped across the package). Measured over the
+  ARCHIVE, read-only, all 7,975 files: 9 carry a disc number (7 x disc 1,
+  2 x disc 2, scattered single files, no album a complete set) and 2,229 carry
+  a comment, in three values only -- `TId` 1,240, `Dee` 988, `Car.Library` 1.
+  They are old process markers. The journal now records the whole value for
+  every field, so an MP4 disc total and a comment come back on `--undo`.
+
+- Three defects from the CodeRabbit review of #342, all found by tests that
+  fail on the pre-fix code: an MP4 `©cmt` or FLAC comment with more than one
+  value was journaled as its first value only, so undo silently dropped the
+  rest; an MP3's second `COMM` frame -- a comment in its own right, because
+  its identity is (lang, desc) -- was never recorded, and undo rebuilt one
+  frame with `eng`/`""`; and the batch summary counted files, not fields, so
+  a track-only file was reported as a removed comment.
+
+- Two more from CodeRabbit's second round on #342, both on FLAC files whose
+  `tracknumber` or `discnumber` holds several values: `_display()` read a
+  string list as an integer pair and raised `ValueError`, so the dry run and
+  the apply died during examination; and undo joined `["5", "12"]` into the
+  single value `"5/12"`, inventing a position/total pair, then reported
+  success. A Vorbis field now keeps its list, and a list of strings is shown
+  side by side rather than parsed as numbers.
+
+- The default batch is **10**, not 20. Grey, 2026-11-28: run 10 until a run is
+  clean, then the next 10, then 100, then the rest.
+
+- Artist tags spell "and" as "&". Grey, 2026-11-26: "&" for artists and
+  groups, "and" for everything else. Folders have spelled it that way since
+  2026-10-12, so the folder said "Huey Lewis & The News" while the `artist`
+  tag said "And". The tag now follows the folder, `albumartist` follows the
+  tag, and titles stay as released. 10 names, 31 rows in the catalogue.
+
+- No personal folders in the repository. The helper scripts, the nightly
+  `musaeus_overnight.sh` and the noise tools read the vault from
+  `~/.config/musaeus/settings.env` and stop when it is unset;
+  `scripts/music_backup.py` reads its drive from
+  `MUSAEUS_MASTERS_BACKUP_ROOT`, the ListenBrainz token file is in
+  `MUSAEUS_SECRETS_DIR`. `stage_raw_batch.py --raw-root` and
+  `tribute_songs.py --root` are now required. Tests and documents use
+  example paths; `tests/test_no_personal_paths.py` keeps it so.
+
 ### Fixed
+
+- `preflight` reported a missing `rapidfuzz` as a warning, though `neardupe`
+  fails without it. It is now a blocking FAIL, like `mutagen`.
 
 - Organize's "another catalogue row owns this path" guard ran only in the
   planner. The executor asked the disk, so a row whose file was gone looked
@@ -224,6 +321,7 @@ removes them in reviewed batches. Full detail in the sections below.
   file it could not file as a failed stage. The guard tests the resolved
   target, not the ideal path: a song already filed at its collision name is a
   no-op, and a third copy takes the next free ` (N)` (CodeRabbit on #366).
+
 - `scripts/musaeus_relink_recovered_dupes.py` derived its ledger and library
   paths from a hardcoded `ALAC-Library/_history/hash_index.db`, a tree that
   does not exist; the real ones are `Libraries/ALAC_Library` and
@@ -240,6 +338,7 @@ removes them in reviewed batches. Full detail in the sections below.
   an ATTACH of a `file:` URI being honoured, that fill is committed before the
   archive query so no stale WAL snapshot can block the first `UPDATE`, and a
   failed move is a failed row and a non-zero exit.
+
 - `scripts/musaeus_relink_recovered_dupes.py` moved a held file and marked it
   `CATALOGUED` without re-hashing it, so a truncated copy, a different take or
   rot could be filed under a recording it is not (audit 2026-12-01, M18). It
@@ -258,12 +357,14 @@ removes them in reviewed batches. Full detail in the sections below.
   check is not "no keeper". The group is found through the resolver's
   `DUPE_MOVED_FOR_REVIEW` event when `duplicates.file_path` still names the
   original place (CodeRabbit, #365).
+
 - `tribute-quarantine` treated a cleared `finalized_at` as "arrival" and never
   looked at where the file was. An unstamped row whose bytes sit in
   `ALAC-Archival` is a filed master that another writer cleared, so the stage
   moved it to `REVIEW/TRIBUTE_REMOVED` and the 30-day hold deleted the only
   copy and denied its audio. The file's real path decides now, in the stage
   and in `musaeus plan` (audit 2026-12-01, M12).
+
 - `scripts/musaeus_remove_tribute_tracks.py` moved whatever file sat at one of
   its 28 recorded paths: the only test was `Path(...).exists()`. A genuine
   studio master at such a path was moved out of `ALAC-Archival`, stamped
@@ -275,6 +376,7 @@ removes them in reviewed batches. Full detail in the sections below.
   moves the file back (M22). The four path-keyed tables no longer keep naming
   the vacated path, so a later arrival there is not judged against a stale
   baseline (M38).
+
 - `scripts/musaeus_purge_multichannel.py --downmix` wrote
   `audio_hash_is_arrival` but opened the catalogue with a raw
   `sqlite3.connect`, which never runs the migration that adds the column.
@@ -282,6 +384,7 @@ removes them in reviewed batches. Full detail in the sections below.
   opens it through `open_db`) made the first downmix raise "no such
   column" and abort the run; the script's rollback put the original file
   back, so nothing was lost. It opens through `open_db` now.
+
 - A file that could not be decoded was kept past the 30-day hold for ever,
   including every file in `QUARANTINE/corrupted` -- the one folder whose
   normal content cannot decode, because CorruptStage moves each file there
@@ -291,6 +394,7 @@ removes them in reviewed batches. Full detail in the sections below.
   timeout, a missing ffmpeg or an I/O error keeps the file for a later run
   (CodeRabbit, #360). A file there that DOES decode, to an audio its row does
   not record, is still refused as a replacement (Grey, 2026-12-04).
+
 - A row's `audio_hash` could not be told from a fact about its file.
   Canonicalize keeps the arrival hash over a downmix or a lossy transcode on
   purpose -- dedupe and the purge script recognise the same file arriving
@@ -311,6 +415,7 @@ removes them in reviewed batches. Full detail in the sections below.
   before Audit and doctor can tell their arrival hash apart; until then the
   hold's own re-hash refuses to delete on that hash rather than trusting it.
   (audit 2026-12-01, M2)
+
 - The 30-day hold deleted a review copy because a stored hash said a keeper
   existed and `Path.is_file()` was true. Neither is a reading of the bytes:
   the keeper's path can be refilled by another recording after a rename, and
@@ -326,6 +431,7 @@ removes them in reviewed batches. Full detail in the sections below.
   that deletes it. It now asks each file before staging the cluster. The check
   runs at the collision site, not in the preload, so it costs one decode per
   candidate rather than one per catalogue row. (audit 2026-12-01, H2 + H3)
+
 - `scripts/musaeus_restore_dupes.py --execute` reported a restore when `mv -n`
   had refused one. Its only guard was `src_path.exists()`, which follows the
   link, so a dangling symlink at the restore target answered "nothing here";
@@ -334,6 +440,7 @@ removes them in reviewed batches. Full detail in the sections below.
   in REVIEW, where the 30-day hold deletes it. Any entry at the target, link or
   not, is now an obstruction, and a restore is reported only when the file is
   at the restore path and gone from the review path. (audit 2026-12-01, M14)
+
 - The monthly backup verified its new copy against the archive **as it was at
   that moment**, so a rotted master produced a faithful copy, a passing check,
   and then rotation deleted the oldest copy -- the only one that predates the
@@ -356,6 +463,7 @@ removes them in reviewed batches. Full detail in the sections below.
   missed: the old code removes `…20260101` and the good copy is gone, the new
   code keeps every copy. `tests/test_backup_baseline_reference.py` fails on
   the old code with "the last good copy was deleted". (audit 2026-12-01, H1 + M1)
+
 - `musaeus audit` printed `AUDIT PASSED: the catalogue, the disk and the hash
   index agree.` over a population it had silently shrunk: `GHOST` rows were
   excluded beside `DELETED`, so a master the disk had lost was checked by
@@ -366,6 +474,7 @@ removes them in reviewed batches. Full detail in the sections below.
   gone for ever would fail every night -- so the verdict does not change, only
   its honesty. Whether a permanent `GHOST` becomes `DELETED` is Grey's call.
   (audit 2026-12-01, M24)
+
 - `genre-suggest apply` compared the law's genre to the approved spelling with
   `!=`. Sanitize writes "/" as "-", so the law's `R&B-Funk-Soul` and the
   vocabulary's `R&B/Funk/Soul` are one genre, and approving the vocabulary's
@@ -377,6 +486,7 @@ removes them in reviewed batches. Full detail in the sections below.
   deliberately as spelled. `tests/test_genre_suggest.py` fails on the old code
   on values: the law becomes `R&B/Funk/Soul` and `changed` lists a row that did
   not change.
+
 - `scripts/apply_era_genres.py` matched law rows with `.strip().lower()`, while
   `MasterLaw.csv` stores the article as a suffix ("Byrds, The") and
   `GenreLaw._key` exists to fold that. A law row spelled "The X" never found
@@ -386,6 +496,7 @@ removes them in reviewed batches. Full detail in the sections below.
   catalogue is wrong -- the defect was latent. `tests/test_era_genre_law_key.py`
   fails on the old code with the law still saying `The Browns,Pop` and
   `(0, 2)` where `(1, 1)` is right.
+
 - `doctor` compared MasterLaw's genres to `Genre_Allowed.txt` as raw strings.
   Sanitize writes "/" as "-", so the law's `R&B/Funk/Soul` and the vocabulary's
   `R&B-Funk-Soul` are one genre, and the check could report a disagreement that
@@ -394,6 +505,7 @@ removes them in reviewed batches. Full detail in the sections below.
   "/"), 49 allowed lines, 0 outside the vocabulary under either comparison --
   the defect was latent and nothing was misreported today.
   `tests/test_doctor.py` fails on the old code with `fail` where `ok` is right.
+
 - Four acts whose own name contains `&` are on the protected list, so no stage
   can split one for a folder. Grey, 2026-12-01: *England Dan & John Ford
   Coley* is "like Simon & Garfunkel ... the actual group and need to stay", and
@@ -406,6 +518,7 @@ removes them in reviewed batches. Full detail in the sections below.
   files under "England Dan". `tests/test_artist_form.py` fails on the old code
   with that wrong folder (4 failures, not an ImportError), and a real duet
   still splits.
+
 - The album title-case rule no longer re-cases a word it cannot read. Grey
   chose title case for albums on 2026-12-01, reversing the every-word rule of
   2026-10-11. Measured over the live catalogue before switching it on, 56 of
@@ -418,8 +531,9 @@ removes them in reviewed batches. Full detail in the sections below.
   shape is now guarded, and the re-measurement is 1,323 albums, all of them a
   clean lowering of a minor word, 0 others, idempotent. Six new test classes
   in `tests/test_title_case.py` fail on the old code (12 failures, all value
-  mismatches). The rule is not yet wired into `normalize._normalise_album`;
-  that is a separate, batched change.
+  mismatches). The rule is wired into `normalize._normalise_album`; `tests/test_album_rule_wiring.py`
+  holds the stage, `stored_album` and the idempotence check to it.
+
 - A protected act is no longer split for its folder. `Bob & Doug McKenzie`
   filed under a folder called `Bob`, because `artist_form._performing_head`
   reads "& Doug McKenzie" as a duet with a personal-name tail and never asked
@@ -427,6 +541,7 @@ removes them in reviewed batches. Full detail in the sections below.
   split. `Ike & Tina Turner` had the same shape. A genuine duet credit still
   splits (`Johnny Mathis & Deniece Williams` -> `Johnny Mathis`), pinned by
   `tests/test_artist_form.py` (#346).
+
 - Two AlbumArt defects from the 2026-11-30 audit. A cover that arrived but
   whose local write failed (`write_new` raising `OSError`: full disk,
   read-only folder) left the row stamped `art_checked_at` with `has_art = 0`,
@@ -437,66 +552,13 @@ removes them in reviewed batches. Full detail in the sections below.
   when every sampled row was a ghost file, so nothing was probed at all; it
   now returns `NO_VERIFICATION`.
 
-### Changed
-
-- Albums keep a listed spelling from `MetaData/album_case.tsv`. Grey's
-  2026-10-11 rule capitalises every word, which is right for the library but
-  turns "Never a Dull Moment" into "Never A Dull Moment" on the record's own
-  spelling. An album on this list is stored exactly as the file writes it, in
-  the tag and in the folder, and the next normalize run brings a drifted row
-  back to it. An absent file changes nothing; two lines differing only by case
-  are refused, because they would silently pin two albums to one spelling.
-  `tests/test_album_case.py` fails on the old code with the wrong value
-  (`"Never A Dull Moment"`), not an import error.
-- Health no longer reports `MISSING_TRACK`. Grey ruled track numbers out of the
-  library on 2026-11-27 and the tags were stripped on 2026-11-30, so the check
-  asked the operator to restore the tag that was deliberately removed -- 6,573
-  rows without a track before the catalogue clear, 7,975 after. The `track`
-  column and its ingest stay; only the warning goes.
-  `tests/test_health_no_missing_track.py` fails on the old code.
-- `scripts/strip_track.py` can remove the disc number and the comment too
-  (`--disc`, `--comment`), off by default, through the same journal, lock and
-  `--undo` as the track number. Grey, 2026-11-28: "Remove all please, unless
-  musaeus needs them for something it does, I have no use for them." Nothing in
-  MUSAEUS reads either tag (grepped across the package). Measured over the
-  ARCHIVE, read-only, all 7,975 files: 9 carry a disc number (7 x disc 1,
-  2 x disc 2, scattered single files, no album a complete set) and 2,229 carry
-  a comment, in three values only -- `TId` 1,240, `Dee` 988, `Car.Library` 1.
-  They are old process markers. The journal now records the whole value for
-  every field, so an MP4 disc total and a comment come back on `--undo`.
-- Three defects from the CodeRabbit review of #342, all found by tests that
-  fail on the pre-fix code: an MP4 `©cmt` or FLAC comment with more than one
-  value was journaled as its first value only, so undo silently dropped the
-  rest; an MP3's second `COMM` frame -- a comment in its own right, because
-  its identity is (lang, desc) -- was never recorded, and undo rebuilt one
-  frame with `eng`/`""`; and the batch summary counted files, not fields, so
-  a track-only file was reported as a removed comment.
-- Two more from CodeRabbit's second round on #342, both on FLAC files whose
-  `tracknumber` or `discnumber` holds several values: `_display()` read a
-  string list as an integer pair and raised `ValueError`, so the dry run and
-  the apply died during examination; and undo joined `["5", "12"]` into the
-  single value `"5/12"`, inventing a position/total pair, then reported
-  success. A Vorbis field now keeps its list, and a list of strings is shown
-  side by side rather than parsed as numbers.
-- The default batch is **10**, not 20. Grey, 2026-11-28: run 10 until a run is
-  clean, then the next 10, then 100, then the rest.
-
-### Added
-
-- `musaeus lock status`: names every live holder of the masters lock
-  (what, pid, mode, since) and every running MUSAEUS job, and exits 1 when
-  there is any. Read-only, and it creates nothing. The shell gate
-  (`any_musaeus.py`) reads the same records, so a repair script holding the
-  lock is no longer invisible to it.
-
-### Fixed
-
 - The "Platinum & Gold Collection" and "Gold Collection" series count as
   compilations. The Pointer Sisters' "He's So Shy" has "Special Things" hidden
   behind "(Bonus Track Version)" and "Platinum & Gold Collection: The Pointer
   Sisters" as its only other exact match, so the row was a tie and stayed
   empty -- and before the edition-label change that series was being written
   as the album. "Gold" alone is still allowed: it is a real album name.
+
 - The tagger no longer writes the track number, and `scripts/strip_track.py`
   removes the ones already in the files. Grey, 2026-11-27: "Strip them. and
   have tagger stop writting them back", which reverses the 2026-10-03 request
@@ -547,6 +609,7 @@ removes them in reviewed batches. Full detail in the sections below.
   containment now, and a folder merely named `album..remaster` still restores.
   MP3 is read and written at its own ID3 version, and `--root` alone is enough
   for a dry run.
+
 - Album fill reads through an edition label and accepts a single version. A
   title ending "(Single Version)" is the same studio performance, so its album
   may answer for the song; "(Deluxe Edition)", "(Remastered)" and
@@ -556,6 +619,7 @@ removes them in reviewed batches. Full detail in the sections below.
   A lookup-only sample of 30 of the 274 empty rows, judged old rule against
   new, would have filled 2 and corrected 1 wrong album; nothing was written,
   so those rows still need a real run.
+
 - A locked archive is named, not silently skipped. `chattr +i` on the masters
   made every tag write fail, and `write_beside` reported the refusal as "not
   written": a stage printed `errors: 7,975` with no cause, after copying every
@@ -564,6 +628,7 @@ removes them in reviewed batches. Full detail in the sections below.
   run, `doctor` reports the state, and albumart's summary names the cause
   instead of "check logs". The printed commands quote the folder, so an album
   called "Album Name" does not become two arguments.
+
 - A preflight FAIL stops a real run. It used to be a line on the screen while
   the next stage wrote to the masters: only a failed ffmpeg self-test
   stopped. Now the run stops with one line naming the first FAIL, and reports
@@ -574,38 +639,42 @@ removes them in reviewed batches. Full detail in the sections below.
   with its `Fix:` line, offered for install when someone is at the keyboard,
   and the run continues. A dry run and a lone `musaeus preflight` still only
   report.
+
 - A run never creates the vault. `ensure_dirs()` made the vault root
   unconditionally, so a mistyped or not-yet-mounted `MUSAEUS_VAULT_ROOT`
   became an empty vault and the run filed music into it. The pipeline and
   the console now stop and name the missing path; `musaeus setup` is the
   command that makes a vault.
+
 - Seven more scripts take the masters lock before they write:
   `backfill_identity_tags`, `musaeus_migrate_to_archive`,
   `musaeus_relink_recovered_dupes`, `prune_recovery`,
   `repair_album_artist`, `repair_artist_casing` and
   `split_artist_sort_form`. Each took nothing before, so a second job
   could change the masters beside it. A dry run stays lock-free.
+
 - `musaeus doctor` compares every recorded edition copy with its master and
   reports copies that lost a tag the master still has. The ledger calls a
   copy current while the master's mtime is unchanged, so a tag stripped
   from a copy by hand is never restored and nothing said so. Measured
   2026-11-25: 8,341 of 18,450 copies (track 3,250, comment 5,091, disc 21).
 
-### Changed
+### Removed
 
-- Artist tags spell "and" as "&". Grey, 2026-11-26: "&" for artists and
-  groups, "and" for everything else. Folders have spelled it that way since
-  2026-10-12, so the folder said "Huey Lewis & The News" while the `artist`
-  tag said "And". The tag now follows the folder, `albumartist` follows the
-  tag, and titles stay as released. 10 names, 31 rows in the catalogue.
-- No personal folders in the repository. The helper scripts, the nightly
-  `musaeus_overnight.sh` and the noise tools read the vault from
-  `~/.config/musaeus/settings.env` and stop when it is unset;
-  `scripts/music_backup.py` reads its drive from
-  `MUSAEUS_MASTERS_BACKUP_ROOT`, the ListenBrainz token file is in
-  `MUSAEUS_SECRETS_DIR`. `stage_raw_batch.py --raw-root` and
-  `tribute_songs.py --root` are now required. Tests and documents use
-  example paths; `tests/test_no_personal_paths.py` keeps it so.
+- `musaeus/freebuff_api.py` and `tests/test_freebuff_api.py` (the 270-line
+  test), and the `llm` extra for `openai`. Nothing in the pipeline imported
+  them; the network policy's mention of an LLM client went with them.
+
+## [0.2.1] - 2026-11-29
+
+Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.
+`musaeus lock status`; a locked master now says so instead of failing
+silently; preflight FAIL stops a real run; artist tags spell "and" as "&";
+album fill reads edition labels without writing them; a run never creates
+the vault; seven scripts take the masters lock; the doctor reports edition
+copies that lost a master's tag; `.coderabbit.yaml` asks for one review per
+PR; the tagger stops writing track numbers and `scripts/strip_track.py`
+removes them in reviewed batches. Full detail in the sections below.
 
 ## [0.2.0] - 2026-11-12
 
