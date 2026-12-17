@@ -46,6 +46,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from .net import user_agent
 from .network_policy import check as _network_check
 from .safe_save import fsync_file
 
@@ -53,7 +54,6 @@ logger = logging.getLogger(__name__)
 
 _WIKI_API = "https://en.wikipedia.org/w/api.php"
 _WIKIDATA = "https://www.wikidata.org/wiki/Special:EntityData"
-_USER_AGENT = "Musaeus/1.0 (personal music library; genre suggestions)"
 _TIMEOUT_S = 15
 _MB_PAUSE_S = 1.1  # MusicBrainz: at most one request a second
 _WIKI_PAUSE_S = 1.0
@@ -213,7 +213,7 @@ def _within_the_field(value: str) -> str:
 
 
 def _get_json(url: str, gate: str) -> dict:
-    req = Request(url, headers={"User-Agent": _USER_AGENT})
+    req = Request(url, headers={"User-Agent": user_agent()})
     for attempt in range(_BUSY_TRIES):
         try:
             # Inside the try: a gateway refusal is "no answer" like a timeout --

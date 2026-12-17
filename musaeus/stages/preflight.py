@@ -19,9 +19,8 @@ What it checks, in order:
      ffprobe (loudness/transcode/integrity/auditor/albumart), fpcalc
      (acousticid), fdkaac (car and iPhone editions). Each failure includes
      a concrete install hint.
-  3. Python packages MUSAEUS actually imports: mutagen (hard dependency),
-     rapidfuzz (soft dependency -- neardupe/canon degrade without it, not a
-     hard failure, matching how those modules already guard the import).
+  3. Python packages MUSAEUS actually imports: mutagen and rapidfuzz (both
+     required dependencies).
   4. Disk space on the vault's filesystem -- two-tier fail/warn, wired to
      the same MIN_FREE_GB convention musaeus_overnight.sh already uses
      (not a new hardcoded threshold).
@@ -429,18 +428,17 @@ class PreflightStage(BaseStage):
             )
             self._missing_pip.append("mutagen")
 
-        # Soft dependency: neardupe/canon already guard this import and
-        # degrade gracefully (NearDupeStage.validate() raises StageError
-        # itself if missing when actually invoked) -- warn here, don't fail,
-        # so a preflight run doesn't block stages that don't need it.
+        # Hard dependency: pyproject.toml lists it, and neardupe fails the run
+        # without it.
         try:
             import rapidfuzz  # noqa: F401
 
             ok.append("rapidfuzz: available")
         except ImportError:
-            warn.append(
-                "rapidfuzz: not installed -- neardupe and fuzzy artist/genre "
-                "canon matching will be unavailable. Fix: pip install rapidfuzz"
+            self._block(
+                fail,
+                "rapidfuzz: not installed -- required for neardupe and fuzzy matching. "
+                "Fix: pip install -e .",
             )
             self._missing_pip.append("rapidfuzz")
 

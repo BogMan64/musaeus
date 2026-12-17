@@ -42,12 +42,12 @@ from urllib.parse import quote, urlencode
 
 from .art_quality import MIN_EDGE_PX, describe, image_dimensions, is_too_small
 from .artist_form import act_key, folder_artist
+from .net import user_agent
 from .network_policy import check as _network_check
 from .network_policy import redact
 
 logger = logging.getLogger(__name__)
 
-_UA = "Musaeus/1.0 (music-library-manager; contact@musaeus.local)"
 _TIMEOUT_S = 15
 
 # Below this an image is not worth embedding -- see art_quality.MIN_EDGE_PX.
@@ -77,7 +77,7 @@ def _get(url: str, *, accept: str | None = None) -> bytes | None:
     except Exception as exc:
         raise ArtUnavailable(f"refused by network policy: {exc}") from exc
 
-    headers = {"User-Agent": _UA}
+    headers = {"User-Agent": user_agent()}
     if accept:
         headers["Accept"] = accept
     req = urllib.request.Request(url, headers=headers)
