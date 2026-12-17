@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from musaeus.canon.genre_law import GenreLaw  # noqa: E402
 from musaeus.config import MusicConfig  # noqa: E402
 
+
 def fold(name: str) -> str:
     """Article-folding lookup key.
 

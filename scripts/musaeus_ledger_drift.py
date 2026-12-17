@@ -150,7 +150,7 @@ def _candidates(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 def _tail(path: str) -> tuple[str | None, str]:
     """Split a library path at its dated folder: ('2026-08-18', 'Artist/Album/x.m4a')."""
     m = _DATE_DIR.search(path)
-    return (m.group(1), path[m.end():]) if m else (None, path)
+    return (m.group(1), path[m.end() :]) if m else (None, path)
 
 
 def analyse(ledger: dict[str, set[str]], cands: list[tuple[str, str]]) -> dict:
@@ -233,8 +233,10 @@ def report(a: dict) -> None:
     print(f"    live on disk              {L['paths_live']}")
     print(f"    dead                      {L['paths_dead']}")
     print(f"  hashes with no live path    {L['hashes_with_no_live_path']}")
-    print(f"    of those, >=2 dead paths  {L['hashes_no_live_multi_path']}"
-          "   <- only these could be real duplicates")
+    print(
+        f"    of those, >=2 dead paths  {L['hashes_no_live_multi_path']}"
+        "   <- only these could be real duplicates"
+    )
     print()
     print(f"BATCH  ({n} candidates, cross_dupe branch for branch)")
     for k, label in (
@@ -266,9 +268,12 @@ def report(a: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("--live", action="store_true",
-                    help="query the live DBs directly instead of snapshotting "
-                         "(read-only either way; the snapshot just gives a stable view)")
+    ap.add_argument(
+        "--live",
+        action="store_true",
+        help="query the live DBs directly instead of snapshotting "
+        "(read-only either way; the snapshot just gives a stable view)",
+    )
     ap.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     args = ap.parse_args()
 

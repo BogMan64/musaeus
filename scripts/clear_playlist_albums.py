@@ -61,7 +61,9 @@ def clear(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--execute", action="store_true", help="clear them (default: dry run)")
     args = ap.parse_args()
     cfg = MusicConfig.from_env()
@@ -70,13 +72,17 @@ def main() -> int:
     conn.execute("PRAGMA busy_timeout = 60000")
     rows = playlist_rows(conn)
     names = sorted({r["album"] for r in rows})
-    print(f"{len(rows):,} catalogued song(s) have a playlist name as their album ({len(names)} name(s)):")
+    print(
+        f"{len(rows):,} catalogued song(s) have a playlist name as their album ({len(names)} name(s)):"
+    )
     for n in names[:40]:
         print(f"   {n}  x{sum(1 for r in rows if r['album'] == n)}")
     if not args.execute:
         print("\nDRY RUN: nothing changed. Pass --execute to clear them.")
         return 0
-    print(f"\nCLEARED {clear(conn, rows):,}. Next: musaeus run --act 3 (tagger removes the tags, organize refiles).")
+    print(
+        f"\nCLEARED {clear(conn, rows):,}. Next: musaeus run --act 3 (tagger removes the tags, organize refiles)."
+    )
     return 0
 
 

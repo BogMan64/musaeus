@@ -183,6 +183,13 @@ def main() -> int:
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
 
+    # This run deletes rows and writes the deny ledger. The lock is what makes
+    # two jobs on the archive impossible (audit L12); a dry run stays
+    # lock-free so it can always be asked.
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(exclusive=True, what="scripts/musaeus_close_hand_deleted_rows.py")
 
     # sqlite3.connect() makes an empty database where none is: a missing ledger
     # would be created blank and the denies written into it (Codex on #322).

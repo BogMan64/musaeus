@@ -95,6 +95,13 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # Writing moves library files back: never beside another job on the
+    # archive (audit M10). A dry run stays lock-free and always askable.
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(exclusive=True, what="scripts/musaeus_restore_dupes.py")
+
     if not args.manifest.exists():
         print(f"ERROR: manifest not found: {args.manifest}", file=sys.stderr)
         return 1

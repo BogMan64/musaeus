@@ -349,6 +349,7 @@ def build_library_index(conn) -> dict:
     is on both the Back to the Future soundtrack and Greatest Hits, and
     picking one silently is how a track ends up on the wrong record.
     """
+
     def _key(artist, title):
         # song_key alone is NOT article-insensitive: "Temptations, The" and
         # "The Temptations" hash differently. Today both sides happen to pass
@@ -365,7 +366,7 @@ def build_library_index(conn) -> dict:
     ):
         k = _key(artist, title)
         if k in seen and seen[k] != album:
-            seen[k] = None          # ambiguous: leave it to the sources
+            seen[k] = None  # ambiguous: leave it to the sources
         else:
             seen.setdefault(k, album)
     return seen
@@ -428,7 +429,7 @@ def ask_discogs(artist: str, title: str, throttle: Throttle, **_kw) -> Answer:
     raw = (results[0].get("title") or "").strip()
     album = raw.split(" - ", 1)[1].strip() if " - " in raw else raw
     if not album or comparison_key(album) == comparison_key(artist):
-        return Answer()          # the "album" was just the artist name again
+        return Answer()  # the "album" was just the artist name again
     year = str(results[0].get("year") or "")
     return Answer(album=SINGLE_RE.sub("", album).strip(), year=year[:4], source="discogs")
 
@@ -443,14 +444,18 @@ def ask_musicbrainz(artist: str, title: str, throttle: Throttle, **_kw) -> Answe
     iTunes and Deezer, then handed to _choose, which already prefers the
     earliest non-compilation release.
     """
+
     def _search(name: str) -> dict:
         throttle.wait("musicbrainz")
         query = f'artist:"{name}" AND recording:"{title}"'
-        return _get_json(
-            "https://musicbrainz.org/ws/2/recording?query="
-            + urllib.parse.quote(query)
-            + "&fmt=json&limit=15"
-        ) or {}
+        return (
+            _get_json(
+                "https://musicbrainz.org/ws/2/recording?query="
+                + urllib.parse.quote(query)
+                + "&fmt=json&limit=15"
+            )
+            or {}
+        )
 
     # The article retry lives in ask_with_article_fallback, which wraps all
     # three sources -- one rule, one place.
@@ -471,8 +476,7 @@ def ask_musicbrainz(artist: str, title: str, throttle: Throttle, **_kw) -> Answe
             continue
         credits = rec.get("artist-credit") or []
         if not any(
-            comparison_key((c.get("artist") or {}).get("name", "")) == want_artist
-            for c in credits
+            comparison_key((c.get("artist") or {}).get("name", "")) == want_artist for c in credits
         ):
             continue
         for rel in rec.get("releases") or []:
@@ -490,12 +494,11 @@ def ask_musicbrainz(artist: str, title: str, throttle: Throttle, **_kw) -> Answe
             primary = rg.get("primary-type")
             secondary = rg.get("secondary-types") or []
             if primary is None and not secondary:
-                is_comp = None          # MB told us nothing; let the caller guess
+                is_comp = None  # MB told us nothing; let the caller guess
             else:
                 is_comp = bool(secondary) or primary != "Album"
             candidates.append(
-                (rec.get("title", ""), album, rel.get("date", "") or "",
-                 "musicbrainz", is_comp)
+                (rec.get("title", ""), album, rel.get("date", "") or "", "musicbrainz", is_comp)
             )
     return _choose(candidates)
 
@@ -517,9 +520,7 @@ def ask_itunes(artist: str, title: str, throttle: Throttle, **_kw) -> Answer:
             continue
         if fold(r.get("artistName", "")) != want_artist:
             continue
-        candidates.append(
-            (r.get("trackName", ""), collection, r.get("releaseDate", ""), "itunes")
-        )
+        candidates.append((r.get("trackName", ""), collection, r.get("releaseDate", ""), "itunes"))
     return _choose(candidates)
 
 
@@ -657,7 +658,9 @@ def cache_get(con: sqlite3.Connection, artist: str, title: str, source: str) -> 
     return Answer(row[0], row[1], row[2], bool(row[3])) if row else None
 
 
-def cache_put(con: sqlite3.Connection, artist: str, title: str, source: str, answer: Answer) -> None:
+def cache_put(
+    con: sqlite3.Connection, artist: str, title: str, source: str, answer: Answer
+) -> None:
     con.execute(
         "INSERT OR REPLACE INTO answer(artist,title,source,album,year,is_self_titled) VALUES (?,?,?,?,?,?)",
         (artist, title, source, answer.album, answer.year, int(answer.is_self_titled_fallback)),
@@ -758,10 +761,22 @@ def load_targets(
 
 
 COLUMNS = [
-    "confidence", "artist", "title", "proposed_album", "year", "is_self_titled",
-    "itunes_says", "deezer_says", "musicbrainz_says", "lastfm_says", "discogs_says",
-    "sources_agree", "looks_like_compilation",
-    "note", "archive_id", "file_path",
+    "confidence",
+    "artist",
+    "title",
+    "proposed_album",
+    "year",
+    "is_self_titled",
+    "itunes_says",
+    "deezer_says",
+    "musicbrainz_says",
+    "lastfm_says",
+    "discogs_says",
+    "sources_agree",
+    "looks_like_compilation",
+    "note",
+    "archive_id",
+    "file_path",
 ]
 
 CONFIDENCE_ORDER = {
@@ -805,24 +820,28 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", type=Path, help="default: the catalogue in your MUSAEUS settings")
     ap.add_argument("--limit", type=int, default=0, help="max tracks to consider (0 = all)")
-    ap.add_argument("--rate", type=float, default=RATE_S, help="seconds between requests, per source")
+    ap.add_argument(
+        "--rate", type=float, default=RATE_S, help="seconds between requests, per source"
+    )
     ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--dry-run", action="store_true", help="counts only, no network, no cache read")
-    ap.add_argument("--offline", action="store_true", help="use only cached answers, make no request")
+    ap.add_argument(
+        "--offline", action="store_true", help="use only cached answers, make no request"
+    )
     ap.add_argument(
         "--path-prefix",
         default=None,
         help="only consider rows whose file_path starts with this "
-             "(e.g. /mnt/.../Libraries/ALAC-Archival)",
+        "(e.g. /mnt/.../Libraries/ALAC-Archival)",
     )
     ap.add_argument(
         "--only-file",
         type=Path,
         default=None,
         help="only consider the rows named in this file: one archive id or one "
-             "file path per line, '#' starts a comment. For retrying the rows a "
-             "source answered with 503 instead of re-asking the whole set.",
+        "file path per line, '#' starts a comment. For retrying the rows a "
+        "source answered with 503 instead of re-asking the whole set.",
     )
     args = ap.parse_args(argv)
     if args.db is None:
@@ -871,9 +890,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         num_src = len(active_sources)
-        print(f"DRY RUN -- no network, no cache touched. {len(targets):,} track(s) would be asked about.")
+        print(
+            f"DRY RUN -- no network, no cache touched. {len(targets):,} track(s) would be asked about."
+        )
         print(f"estimated requests: {len(targets) * num_src:,} across {num_src} sources")
-        print(f"estimated time: ~{len(targets) * num_src * args.rate / 3600:.1f} hour(s) at {args.rate}s/request")
+        print(
+            f"estimated time: ~{len(targets) * num_src * args.rate / 3600:.1f} hour(s) at {args.rate}s/request"
+        )
         return 0
 
     con = cache_open(args.cache)
@@ -886,7 +909,9 @@ def main(argv: list[str] | None = None) -> int:
             for source, _ in active_sources
             if cache_get(con, natural_form(artist), title, source) is None
         )
-        print(f"requests still to make     : {todo:,}  (~{todo * args.rate / 3600:.1f} h at {args.rate}s each)")
+        print(
+            f"requests still to make     : {todo:,}  (~{todo * args.rate / 3600:.1f} h at {args.rate}s each)"
+        )
     print()
 
     # Built once: one pass over the filed rows, then every lookup is a dict hit.
@@ -921,16 +946,26 @@ def main(argv: list[str] | None = None) -> int:
             # compilations win that; your own shelf does not have that bias.
             own = ask_library(library_index, artist, title)
             if own.album:
-                rows.append({
-                    "confidence": "0-ALREADY IN YOUR LIBRARY",
-                    "artist": artist, "title": title, "proposed_album": own.album,
-                    "year": "", "is_self_titled": "",
-                    "itunes_says": "", "deezer_says": "", "musicbrainz_says": "",
-                    "lastfm_says": "", "discogs_says": "",
-                    "sources_agree": "", "looks_like_compilation": "",
-                    "note": "already filed under this album elsewhere in your library",
-                    "archive_id": archive_id, "file_path": file_path,
-                })
+                rows.append(
+                    {
+                        "confidence": "0-ALREADY IN YOUR LIBRARY",
+                        "artist": artist,
+                        "title": title,
+                        "proposed_album": own.album,
+                        "year": "",
+                        "is_self_titled": "",
+                        "itunes_says": "",
+                        "deezer_says": "",
+                        "musicbrainz_says": "",
+                        "lastfm_says": "",
+                        "discogs_says": "",
+                        "sources_agree": "",
+                        "looks_like_compilation": "",
+                        "note": "already filed under this album elsewhere in your library",
+                        "archive_id": archive_id,
+                        "file_path": file_path,
+                    }
+                )
                 from_library += 1
                 if n % 100 == 0 or n == len(targets):
                     print(f"  {n:,}/{len(targets):,} processed")
@@ -972,15 +1007,21 @@ def main(argv: list[str] | None = None) -> int:
                     "title": title,
                     "proposed_album": album,
                     "year": winning_ans.year or itunes_ans.year or mb_ans.year or "",
-                    "is_self_titled": "yes" if winning_ans.is_self_titled_fallback else "no" if album else "",
+                    "is_self_titled": "yes"
+                    if winning_ans.is_self_titled_fallback
+                    else "no"
+                    if album
+                    else "",
                     "itunes_says": itunes_ans.album,
                     "deezer_says": deezer_ans.album,
                     "musicbrainz_says": mb_ans.album,
                     "lastfm_says": lastfm_ans.album,
                     "discogs_says": discogs_ans.album,
                     "sources_agree": (
-                        "yes" if confidence == "1-AGREED"
-                        else "" if confidence == "4-NO ANSWER"
+                        "yes"
+                        if confidence == "1-AGREED"
+                        else ""
+                        if confidence == "4-NO ANSWER"
                         else "no"
                     ),
                     "looks_like_compilation": "yes" if is_comp else "",
@@ -1036,7 +1077,9 @@ def main(argv: list[str] | None = None) -> int:
             "self-titled fallback": st_count,
             "output CSV": str(args.out),
         },
-        notes=[f"{k}: {counts[k]:,}" for k in sorted(counts, key=lambda k: CONFIDENCE_ORDER.get(k, 9))],
+        notes=[
+            f"{k}: {counts[k]:,}" for k in sorted(counts, key=lambda k: CONFIDENCE_ORDER.get(k, 9))
+        ],
         problems=problems,
     )
     if hand:

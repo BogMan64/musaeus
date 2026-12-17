@@ -162,9 +162,7 @@ def library_songs(limit: int, *, only_multi: bool) -> list[tuple[str, str, str]]
             }
         finally:
             c2.close()
-        out = [
-            (a, t, m or lookup.get(a.strip().lower(), "")) for a, t, m in out
-        ]
+        out = [(a, t, m or lookup.get(a.strip().lower(), "")) for a, t, m in out]
     return out
 
 
@@ -194,9 +192,7 @@ def score_songs(
 
         want = base_title(title)
         matches = [r for r in records if base_title(r.get("recording_name", "")) == want]
-        kept, floor_waived = apply_floor(
-            matches, floor, lambda r: r.get("total_listen_count")
-        )
+        kept, floor_waived = apply_floor(matches, floor, lambda r: r.get("total_listen_count"))
         candidates = [candidate_from_listenbrainz(r) for r in kept]
 
         if use_musicbrainz:
@@ -300,7 +296,11 @@ def main() -> int:
     if args.screensaver:
         log(
             "screensaver mode: "
-            + ("idle detection available" if gate.available() else "NO idle detection here -- running unthrottled")
+            + (
+                "idle detection available"
+                if gate.available()
+                else "NO idle detection here -- running unthrottled"
+            )
         )
 
     lb = None
