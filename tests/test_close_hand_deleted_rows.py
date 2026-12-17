@@ -29,6 +29,9 @@ def _script(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("close_hand_deleted_rows", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # main() takes the masters lock for --execute and keeps it until process
+    # exit; in-process tests must not leave it held for later tests.
+    monkeypatch.setattr("musaeus.masters_lock.hold_for_process", lambda **kw: None)
     return module
 
 

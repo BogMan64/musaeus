@@ -15,6 +15,13 @@ from musaeus.config import get_config  # noqa: E402  (the vault comes from setti
 DB = str(get_config().db_path)
 APPLY = "--apply" in sys.argv
 
+if APPLY:
+    # Writing moves masters and their rows: never beside another job on the
+    # archive (audit M10). A dry run stays lock-free and always askable.
+    from musaeus.masters_lock import hold_for_process
+
+    hold_for_process(exclusive=True, what="scripts/musaeus_fix_article_paths.py")
+
 conn = sqlite3.connect(DB)
 conn.row_factory = sqlite3.Row
 rows = conn.execute(

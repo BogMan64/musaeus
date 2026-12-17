@@ -74,10 +74,13 @@ comments there say why each stage sits where it does.
   `NO_VERIFICATION` for "I did not look" and `[]` for "I looked and found
   nothing wrong". Mixing them once let a stage report success while every
   write failed.
-- **Removals are moves, with a clock.** Duplicates and tribute copies go to
-  `REVIEW/`, damaged and refused arrivals to `QUARANTINE/`. After 30 days
-  `hold-expiry` deletes them and denies their audio. Outside that hold, no
-  master is deleted without a person's yes.
+- **Removals are the trash, a hold, or an intake delete.** Duplicate losers
+  go to the system trash, with a manifest and restore script. Damaged and
+  refused arrivals go to `QUARANTINE/`, and legacy `REVIEW/` trees stay under
+  a hold. After 30 days `hold-expiry` deletes held files and denies their
+  audio. Tribute, karaoke and meditation copies are deleted at intake, logged
+  in `RUNS/LOGS/junk_deleted_*.csv`. No master is deleted without a recorded
+  reason.
 - **Deleted audio is denied.** `denied_hashes` and the deny-list stage stop
   a removed recording from coming back with the next download.
 - **`hash_index.db` outlives the catalogue.** It lives in `_db_backups/`

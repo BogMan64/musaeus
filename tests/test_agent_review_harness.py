@@ -481,8 +481,34 @@ def test_a_flag_shaped_value_is_not_swallowed(tmp_path, repo):
 def test_missing_opencode_is_caught_before_the_snapshot(tmp_path, repo):
     path, base, _ = repo
     before = git(path, "count-objects", "-v").stdout.splitlines()[0]
+    # A PATH with the tools the script uses and no opencode. /usr/bin works
+    # on a machine without opencode, but an opencode installed there would be
+    # found and the test would run a real review instead.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in (
+        "git",
+        "bash",
+        "sh",
+        "realpath",
+        "date",
+        "wc",
+        "tr",
+        "sha256sum",
+        "xargs",
+        "awk",
+        "grep",
+        "sed",
+        "dirname",
+        "basename",
+        "mktemp",
+        "cat",
+    ):
+        found = shutil.which(name)
+        if found:
+            (bin_dir / name).symlink_to(found)
     env = dict(os.environ)
-    env["PATH"] = "/usr/bin:/bin"  # git and bash, but no opencode
+    env["PATH"] = str(bin_dir)
     env["MUSAEUS_AGENT_REVIEWS"] = str(tmp_path / "worktrees")
 
     done = subprocess.run(
