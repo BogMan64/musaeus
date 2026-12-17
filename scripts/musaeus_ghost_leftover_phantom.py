@@ -56,14 +56,18 @@ def _leftover_phantom_ids(conn: sqlite3.Connection) -> list[int]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--execute", action="store_true", help="Actually write DB changes (default: dry run)")
+    ap.add_argument(
+        "--execute", action="store_true", help="Actually write DB changes (default: dry run)"
+    )
     args = ap.parse_args()
 
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
 
     ids = sorted(_leftover_phantom_ids(conn))
-    print(f"{'EXECUTING' if args.execute else 'DRY RUN'} — {len(ids)} leftover orphaned-phantom row(s)\n")
+    print(
+        f"{'EXECUTING' if args.execute else 'DRY RUN'} — {len(ids)} leftover orphaned-phantom row(s)\n"
+    )
 
     marked = 0
     skipped = 0
@@ -77,11 +81,15 @@ def main() -> int:
             skipped += 1
             continue
         if row["status"] != "CATALOGUED":
-            print(f"  SKIP id={rowid}: status is {row['status']!r}, not CATALOGUED (already handled)")
+            print(
+                f"  SKIP id={rowid}: status is {row['status']!r}, not CATALOGUED (already handled)"
+            )
             skipped += 1
             continue
         if Path(row["file_path"]).exists():
-            print(f"  SKIP id={rowid}: file now exists on disk (recovered since scoping) — {row['file_path']}")
+            print(
+                f"  SKIP id={rowid}: file now exists on disk (recovered since scoping) — {row['file_path']}"
+            )
             skipped += 1
             continue
 

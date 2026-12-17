@@ -142,27 +142,19 @@ def rank(artist: str, title: str, candidates: list[Candidate]) -> Proposal:
 
     live = [v for v in verdicts if not v.excluded]
     if not live:
-        return Proposal(
-            artist, title, verdicts, undecided="every candidate was excluded"
-        )
+        return Proposal(artist, title, verdicts, undecided="every candidate was excluded")
 
     # ── Set-relative facts, computed once over the survivors.
     years = [v.candidate.year for v in live if v.candidate.year is not None]
     earliest = min(years) if years else None
 
-    plays = [
-        v.candidate.listen_count for v in live if v.candidate.listen_count is not None
-    ]
+    plays = [v.candidate.listen_count for v in live if v.candidate.listen_count is not None]
     most_played = max(plays) if plays else None
     # Second distinct count, so a near-tie is not rewarded as a clear win.
     distinct_plays = sorted(set(plays), reverse=True)
     runner_up_plays = distinct_plays[1] if len(distinct_plays) > 1 else None
 
-    lengths = [
-        v.candidate.length_seconds
-        for v in live
-        if v.candidate.length_seconds is not None
-    ]
+    lengths = [v.candidate.length_seconds for v in live if v.candidate.length_seconds is not None]
     shortest = min(lengths) if lengths else None
     longest = max(lengths) if lengths else None
 

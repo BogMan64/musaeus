@@ -48,6 +48,7 @@ for -- do not overwrite anything until you have found a good copy.
 
 Exit codes: 0 all well, 1 problems found, 2 could not run.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -159,7 +160,7 @@ def verify(root: Path) -> int:
             problems.append(f"CHANGED  {rel}  ({why})")
         if i % 500 == 0:
             el = time.time() - started
-            print(f"  {i:,}/{len(recorded):,} checked  ({el/60:.1f} min)")
+            print(f"  {i:,}/{len(recorded):,} checked  ({el / 60:.1f} min)")
 
     new = sorted(on_disk)
     print("\n" + "=" * 58)
@@ -174,7 +175,7 @@ def verify(root: Path) -> int:
         for p in problems[:60]:
             print(f"  {p}")
         if len(problems) > 60:
-            print(f"  ... and {len(problems)-60} more")
+            print(f"  ... and {len(problems) - 60} more")
     for p in new[:20]:
         print(f"  NEW  {p}")
 

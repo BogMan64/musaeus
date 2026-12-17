@@ -85,9 +85,7 @@ class TestArtistFloor:
         assert beatles.value > obscure.value
         # int() truncates, so compare against the truncated expectation.
         assert beatles.value == int(2_093_966 * PEAK_FRACTION)
-        kept, waived = apply_floor(
-            [2_093_966, 2_080_106] + [1] * 2249, beatles, lambda c: c
-        )
+        kept, waived = apply_floor([2_093_966, 2_080_106] + [1] * 2249, beatles, lambda c: c)
         assert kept == [2_093_966, 2_080_106], "the junk tail must be gone"
         assert not waived
 

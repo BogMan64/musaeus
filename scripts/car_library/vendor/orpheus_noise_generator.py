@@ -123,9 +123,7 @@ def _measure(tmp: Path) -> dict:
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
-        raise RuntimeError(
-            f"loudnorm measurement failed for {tmp.name}:\n{res.stderr[-400:]}"
-        )
+        raise RuntimeError(f"loudnorm measurement failed for {tmp.name}:\n{res.stderr[-400:]}")
     start = res.stderr.rfind("{")
     end = res.stderr.rfind("}")
     if start == -1 or end == -1:
