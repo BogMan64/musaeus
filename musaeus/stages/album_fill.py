@@ -71,6 +71,7 @@ from urllib.request import Request, urlopen
 from ..brackets import BRACKETED, CLOSE, OPEN, strip_bracketed
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
+from ..net import user_agent
 from ..network_policy import check as _network_check
 from ..network_policy import redact
 from ..playlist_album import is_playlist_album
@@ -86,7 +87,6 @@ _DISCOGS_URL = "https://api.discogs.com/database/search"
 _DEEZER_URL = "https://api.deezer.com/search"
 _ITUNES_URL = "https://itunes.apple.com/search"
 _MB_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/"
-_UA = "MUSAEUS/1.0 ( musaeus-local )"
 
 _AID_RATE_S = 0.34  # AcoustID: 3 requests/second
 _MB_RATE_S = 1.1  # MusicBrainz: 1 request/second
@@ -352,7 +352,8 @@ def _get_json(url: str, headers: dict[str, str] | None = None) -> dict:
     _network_check(url)
     try:
         with urlopen(
-            Request(url, headers={"User-Agent": _UA, **(headers or {})}), timeout=_TIMEOUT_S
+            Request(url, headers={"User-Agent": user_agent(), **(headers or {})}),
+            timeout=_TIMEOUT_S,
         ) as r:
             data: dict = json.load(r)
             return data
