@@ -392,8 +392,8 @@ ruff check musaeus tests && ruff format --check musaeus tests && mypy musaeus
 ```
 
 The suite needs `ffmpeg` and `fdkaac`; without them the tests that cover
-conversion and deletion skip. It is about 5,900 tests and takes about 17
-minutes (5,884 passed, 16 skipped on 2026-12-17); the `slow` marker covers the
+conversion and deletion skip. It is about 6,100 tests and takes about 20
+minutes (6,089 passed, 16 skipped on 2026-12-17); the `slow` marker covers the
 audio conversion, edition and full-pipeline modules.
 
 ---

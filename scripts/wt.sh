@@ -99,7 +99,7 @@ case "$cmd" in
         ;;
     ls)
         git -C "$REPO" worktree list --porcelain | awk -v repo="$REPO" '
-            /^worktree /{path=$2}
+            /^worktree /{path=substr($0, 10)}
             /^branch /{
                 sub("refs/heads/", "", $2)
                 printf "%-34s %s%s\n", $2, path, (path == repo ? "  (main checkout)" : "")

@@ -42,8 +42,8 @@ file, an empty file, a text file named `.mp3`). The real vault was only read.
 
 ## Tests on 2026-12-17
 
-- Full suite on 2026-12-17: **5,884 passed, 16 skipped** in 16:58
-  (`pytest -q`). Read the summary line, not the exit code.
+- Full suite on 2026-12-17: **6,089 passed, 16 skipped** (`pytest -q`).
+  Read the summary line, not the exit code.
 - Fast pass: `pytest -q -m "not slow"`. The slow module list is
   `SLOW_TEST_FILES` in `tests/conftest.py`.
 - `ruff check musaeus tests` is clean. `scripts/` still has the old lint debt
