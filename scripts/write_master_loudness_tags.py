@@ -140,7 +140,7 @@ def main() -> int:
         keep = {int(x) for x in args.ids.read_text(encoding="utf-8").split()}
         rows = [r for r in rows if r["id"] in keep]
     run_id = "write_master_loudness_tags_" + time.strftime("%Y%m%dT%H%M%S")
-    changed = right = no_loudness = not_master = refused = 0
+    changed = right = no_loudness = not_master = refused = resumed = 0
     rewrite_bytes = 0
     for r in rows:
         fp = r["file_path"]
@@ -150,6 +150,24 @@ def main() -> int:
         audio = MP4(fp)
         todo = wanted(audio.tags, r["lufs"], measurements_of(ledger, r["audio_hash"] or ""))
         if not todo:
+            if (
+                args.execute
+                and not db.execute(
+                    "SELECT 1 FROM events WHERE event_type = 'LOUDNESS_TAGS_WRITTEN' "
+                    "AND file_path = ? LIMIT 1",
+                    (fp,),
+                ).fetchone()
+            ):
+                # Tags already right, no record of the write: a run killed
+                # between the rename and its event. Doctor would warn on every
+                # run; the resume repairs the missing record (audit L10).
+                db.execute(
+                    "INSERT INTO events (run_id, event_type, file_path, stage, note) "
+                    "VALUES (?, 'LOUDNESS_TAGS_WRITTEN', ?, 'write_master_loudness_tags', ?)",
+                    (run_id, fp, "resume: tags already right; missing write record repaired"),
+                )
+                db.commit()
+                resumed += 1
             right += 1
             continue
         if _text(audio.tags, R128_KEY) is None and r["lufs"] is None:
@@ -185,6 +203,8 @@ def main() -> int:
     print(rewrite_note(changed, rewrite_bytes, executed=args.execute))
     if refused:
         print(f"{refused:,} master(s) NOT changed (each listed above, left as it was)")
+    if resumed:
+        print(f"write record repaired for {resumed:,} master(s) already right")
     return 1 if refused else 0
 
 

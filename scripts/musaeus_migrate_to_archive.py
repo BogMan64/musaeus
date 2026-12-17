@@ -182,6 +182,7 @@ def main() -> int:
 
     moved = 0
     skipped = 0
+    unreverted = 0
     for row in rows:
         source = Path(row["file_path"])
 
@@ -238,13 +239,19 @@ def main() -> int:
                 ),
             )
             conn.commit()
-        except sqlite3.IntegrityError as exc:
-            # Collision-safe write (SOP §4.12): DB update failed -- move
-            # the file back rather than leave it orphaned with a stale row.
+        except sqlite3.Error as exc:
+            # Any DB failure, not only a UNIQUE collision: the master is in the
+            # ARCHIVE and the row still names ALAC_Library. Put the file back
+            # or the row and the disk disagree for good (audit L4).
             print(f"    FAILED (DB): {exc} -- reverting disk move", file=sys.stderr)
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
             try:
                 shutil.move(str(target), str(source))
             except OSError as revert_exc:
+                unreverted += 1
                 print(
                     f"    ALSO FAILED to revert move: {revert_exc} -- "
                     f"manual cleanup needed, file is at {target} but DB still says {source}",
@@ -257,7 +264,7 @@ def main() -> int:
         print("    done")
 
     print(f"\n{moved} {'migrated' if args.execute else 'would migrate'}, {skipped} skipped.")
-    return 0
+    return 1 if unreverted else 0
 
 
 if __name__ == "__main__":

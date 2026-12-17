@@ -204,5 +204,7 @@ a tool result. Nine unverified guesses are worse than two measured facts.
 Test command: `python3 -m pytest -q` (the suite sets
 `MUSAEUS_NO_IDLE_THROTTLE=1`; without it the idle throttle SIGSTOPs ffmpeg
 children and tests fail by timing out, which reads exactly like a slow
-disk). Baseline on `main` at `59b0ccb`: **3,781 passed, 13 skipped** locally; CI
-runs 3.10, 3.11 and 3.12. Read the summary line, not the shell exit code.
+disk). Baseline on `main` at `5070166`: **5,932 passed, 1 failed, 16 skipped**
+locally (the failure is the harness PATH test on a machine with `opencode` in
+`/usr/bin`); CI runs 3.10, 3.11 and 3.12. Read the summary line, not the shell
+exit code.

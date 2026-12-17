@@ -41,6 +41,8 @@ def _run(monkeypatch, manifest: Path) -> int:
         "argv",
         ["musaeus_restore_dupes.py", "--manifest", str(manifest), "--group", "near_1", "--execute"],
     )
+    # The lock is held until process exit, which is the test process here.
+    monkeypatch.setattr("musaeus.masters_lock.hold_for_process", lambda **kw: None)
     return restore.main()
 
 

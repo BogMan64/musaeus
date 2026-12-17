@@ -182,6 +182,13 @@ def test_restore_script_puts_back_paths_with_shell_characters(ctx, tmp_path):
         destination.parent.mkdir(parents=True)
         destination.write_bytes(name.encode())
         moves.append({"source": str(source), "destination": str(destination)})
+        # A moved file has a DUPE_REVIEW row at the trash path; the generated
+        # restore now moves that row back with the file (audit M11).
+        ctx.conn.execute(
+            "INSERT INTO archive (file_path, status) VALUES (?, 'DUPE_REVIEW')",
+            (str(destination),),
+        )
+    ctx.conn.commit()
 
     _, script = DupeResolverStage()._write_manifest_and_restore_script(ctx, "2026-01-15", moves)
     if os.name == "nt":

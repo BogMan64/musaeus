@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -468,10 +469,21 @@ def test_the_generated_python_restore_drops_the_per_device_record(
 ) -> None:
     _, source = _other_device(home, monkeypatch)
     destination = trash.move(source)
+    db_path = tmp_path / "musaeus.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE archive (file_path TEXT PRIMARY KEY, status TEXT, finalized_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO archive (file_path, status) VALUES (?, 'DUPE_REVIEW')",
+        (str(destination),),
+    )
+    conn.commit()
+    conn.close()
     script = tmp_path / "restore.py"
     script.write_text(
         restore_script.PYTHON_RESTORE_HEADER
-        + restore_script.python_restore_call(str(source), str(destination)),
+        + restore_script.python_restore_call(str(source), str(destination), str(db_path)),
         encoding="utf-8",
     )
 

@@ -80,7 +80,7 @@ def test_the_album_art_debug_log_names_no_key(gateway, monkeypatch, caplog):
         monkeypatch.setattr(A, name, lambda *a, **k: None)
     with np.policy(np.NetworkPolicy.ALLOWED):
         monkeypatch.setattr(A.urllib.request, "urlopen", down)
-        with caplog.at_level("DEBUG"):
+        with caplog.at_level("DEBUG"), pytest.raises(A.ArtUnavailable):
             A.fetch_album_art("Artist", "Album", lastfm_key=SECRET)
     assert "lastfm" in caplog.text and SECRET not in caplog.text
 

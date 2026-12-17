@@ -87,6 +87,13 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args()
 
+    # Writing moves masters and their rows: never beside another job on the
+    # archive (audit M10). A dry run stays lock-free and always askable.
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(exclusive=True, what="scripts/resolve_collaboration_credits.py")
+
     protected = load_protected()
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
