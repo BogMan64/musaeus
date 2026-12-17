@@ -572,18 +572,17 @@ def test_a_finer_pop_genre_grey_chose_stays_off_the_sheet(tmp_path, vocab):
 
 
 def test_a_wikipedia_refusal_keeps_the_musicbrainz_answer(monkeypatch):
-    import io
-    import json
     import urllib.error
+
+    from musaeus.stages import mb_enrich
 
     mb = {"genres": [{"name": "folk", "count": 3}],
           "relations": [{"type": "wikipedia", "url": {"resource": "https://en.wikipedia.org/wiki/Judy_Collins"}}]}  # fmt: skip
 
     def fake(req, timeout):
-        if "wikipedia" in req.full_url:
-            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
-        return io.BytesIO(json.dumps(mb).encode())
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
 
+    monkeypatch.setattr(mb_enrich, "mb_get", lambda path, params: mb)
     monkeypatch.setattr(gs, "urlopen", fake)
     for pause in ("_MB_PAUSE_S", "_WIKI_PAUSE_S", "_BUSY_WAIT_S"):
         monkeypatch.setattr(gs, pause, 0)

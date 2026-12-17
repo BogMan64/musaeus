@@ -67,10 +67,10 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.identity_tags import read_identity, write_identity  # noqa: E402
+from musaeus.mb_pacing import MB_RATE_S  # noqa: E402
 from musaeus.network_policy import NetworkPolicy, policy  # noqa: E402
 
 _AUDIO_SUFFIXES = (".m4a", ".mp4", ".alac", ".flac")
-_MB_COURTESY_S = 1.05  # MusicBrainz asks for <=1 req/s from anonymous clients
 
 
 # ── inputs ────────────────────────────────────────────────────────────────────
@@ -173,7 +173,7 @@ def resolve_online(unresolved: dict[str, list[Path]]) -> tuple[list[dict[str, st
     with policy(NetworkPolicy.ALLOWED):
         for i, (artist, paths) in enumerate(sorted(unresolved.items())):
             if i:
-                time.sleep(_MB_COURTESY_S)
+                time.sleep(MB_RATE_S)
             try:
                 match = search_artist(artist)
             except LookupUnavailable as exc:

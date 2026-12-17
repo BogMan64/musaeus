@@ -24,6 +24,7 @@ from fmradio.clients import (  # noqa: E402
     FakePopularity,
     FakePressings,
     ListenBrainz,
+    MusicBrainz,
     SourceUnavailable,
     candidate_from_listenbrainz,
     candidate_from_musicbrainz,
@@ -205,3 +206,27 @@ class TestPass2IsOnlyAskedWhenNeeded:
         mb = FakePressings({}, raise_unavailable=True)
         with pytest.raises(SourceUnavailable):
             mb.pressings("A", "B")
+
+    def test_real_musicbrainz_client_uses_public_mb_get(self, monkeypatch):
+        from fmradio import clients
+
+        from musaeus.mb_pacing import MB_RATE_S
+
+        calls: list[tuple[str, dict[str, str]]] = []
+
+        def fake_mb_get(path: str, params: dict[str, str]) -> dict:
+            calls.append((path, params))
+            return {"recordings": [{"id": "r1"}]}
+
+        monkeypatch.setattr(clients, "mb_get", fake_mb_get)
+        assert MusicBrainz().pressings("Beatles, The", "Come Together") == [{"id": "r1"}]
+        assert calls == [
+            (
+                "recording",
+                {
+                    "query": 'artist:"Beatles, The" AND recording:"Come Together"',
+                    "limit": "100",
+                },
+            )
+        ]
+        assert clients.MB_RATE_S == MB_RATE_S

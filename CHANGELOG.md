@@ -210,9 +210,10 @@ genre preview's full-action switch has a test.
 
 - `rapidfuzz` is a required dependency: `pip install -e .` installs it, and
   the `fuzzy`, `bpm` and `llm` extras are gone. Preflight reports a missing
-  `rapidfuzz` as a blocking FAIL. Essentia is not on PyPI; without it the
-  `bpm` stage skips rows that need analysis with a note instead of failing
-  the run (tagged rows still take the tag shortcut).
+  `rapidfuzz` as a blocking FAIL. Essentia has pre-release PyPI wheels but is
+  not a base dependency; without it the `bpm` stage skips rows that need
+  analysis with a note instead of failing the run (tagged rows still take the
+  tag shortcut).
 
 - Every MusicBrainz stage waits the shared 1.6 s pace (`musaeus/mb_pacing.py`).
   Maintenance scripts use the public `mb_enrich.mb_get` and

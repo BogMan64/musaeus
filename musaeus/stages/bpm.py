@@ -11,8 +11,9 @@ pipeline, near Forge, after Finalize.
 Initially built standalone (GhostStage/PermissionsStage precedent) over
 a cost concern: Essentia analysis is genuinely heavy (multi-second
 full-track decode + several DSP passes per file), and essentia itself is
-a large dependency that is not on PyPI (installed separately, not by
-`pip install musaeus`). Wired into DEFAULT_PIPELINE 2026-08-19 after Grey
+a large optional dependency with PyPI pre-release wheels (installed
+separately with `--pre`, not by `pip install musaeus`). Wired into
+DEFAULT_PIPELINE 2026-08-19 after Grey
 corrected that framing: the tag-read-first shortcut below plus
 bpm_analyzed_at resumability mean that cost is paid once per new file,
 ever -- not on every pipeline run -- so the original objection didn't

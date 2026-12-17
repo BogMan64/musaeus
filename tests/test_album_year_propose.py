@@ -326,7 +326,7 @@ def test_sources_deezer_keeps_a_good_detail_when_one_edition_fails(monkeypatch):
             }
         raise RuntimeError("network broke on the second edition")
 
-    monkeypatch.setattr(py.af, "_get_json", fake_get_json)
+    monkeypatch.setattr(py.af, "get_json", fake_get_json)
     source = py.Sources(NoWait())
     assert source.deezer("Artist", "Album").year == "2000"
 

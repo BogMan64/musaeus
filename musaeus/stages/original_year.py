@@ -58,7 +58,7 @@ from ..db import ensure_columns
 from ..mb_pacing import MB_RATE_S
 from .base import NO_VERIFICATION, BaseStage, VerifyResult
 from .enrich import _clean_artist_for_lookup
-from .mb_enrich import _mb_get, _same_artist
+from .mb_enrich import mb_get, same_artist
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +182,7 @@ def find_original_year(
     if not lookup_artist or not lookup_title:
         return None, "no artist or title to search on"
 
-    # NOT quote()d. The whole query is URL-encoded once by _mb_get's
+    # NOT quote()d. The whole query is URL-encoded once by mb_get's
     # urlencode(); pre-encoding here sends "The%20Beach%20Boys" as a literal
     # Lucene term and MusicBrainz matches nothing. Verified live 2026-08-23:
     # the pre-encoded form returned 0 results for a track the plain form
@@ -208,7 +208,7 @@ def find_original_year(
             time.sleep(_PACING_S)
         query = f'recording:"{attempt}" AND artist:"{lookup_artist}"'
         try:
-            data = _mb_get("recording", {"query": query, "limit": str(_CANDIDATE_LIMIT)})
+            data = mb_get("recording", {"query": query, "limit": str(_CANDIDATE_LIMIT)})
         except Exception as exc:  # network/HTTP/parse — all non-fatal for one row
             logger.warning("[original-year] MB error for %r / %r: %s", artist, title, exc)
             return None, f"{_TRANSIENT} {exc}"
@@ -233,7 +233,7 @@ def find_original_year(
         if int(rec.get("score", 0)) < _RECORDING_SCORE:
             continue
 
-        if artist and not any(_same_artist(artist, n) for n in _credited_artists(rec)):
+        if artist and not any(same_artist(artist, n) for n in _credited_artists(rec)):
             rejected = rejected or "artist credit did not match"
             continue
 

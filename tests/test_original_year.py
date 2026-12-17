@@ -129,7 +129,7 @@ class TestGuardsRejectBadMatches:
     def _patch(self, monkeypatch, recordings):
         import musaeus.stages.original_year as oy
 
-        monkeypatch.setattr(oy, "_mb_get", lambda *a, **k: {"recordings": recordings})
+        monkeypatch.setattr(oy, "mb_get", lambda *a, **k: {"recordings": recordings})
         monkeypatch.setattr(oy.time, "sleep", lambda *_: None)
 
     def test_accepts_a_clean_match(self, monkeypatch):
@@ -197,7 +197,7 @@ class TestGuardsRejectBadMatches:
         def boom(*a, **k):
             raise OSError("network down")
 
-        monkeypatch.setattr(oy, "_mb_get", boom)
+        monkeypatch.setattr(oy, "mb_get", boom)
         year, reason = find_original_year("Al Green", "Let's Stay Together", 195.0, 2014)
         assert year is None
         assert "lookup error" in reason
@@ -206,7 +206,7 @@ class TestGuardsRejectBadMatches:
         import musaeus.stages.original_year as oy
 
         called = []
-        monkeypatch.setattr(oy, "_mb_get", lambda *a, **k: called.append(1) or {})
+        monkeypatch.setattr(oy, "mb_get", lambda *a, **k: called.append(1) or {})
         assert find_original_year("", "Let's Stay Together", 195.0, 2014)[0] is None
         assert find_original_year("Al Green", "", 195.0, 2014)[0] is None
         assert not called
@@ -226,7 +226,7 @@ class TestSearchStrategy:
         assert _CANDIDATE_LIMIT == 100
 
     def test_query_is_not_pre_encoded(self, monkeypatch):
-        # quote()-ing inside the Lucene query double-encodes it once _mb_get
+        # quote()-ing inside the Lucene query double-encodes it once mb_get
         # runs urlencode, and MusicBrainz then matches nothing at all.
         import musaeus.stages.original_year as oy
 
@@ -236,7 +236,7 @@ class TestSearchStrategy:
             seen["query"] = params["query"]
             return {"recordings": []}
 
-        monkeypatch.setattr(oy, "_mb_get", capture)
+        monkeypatch.setattr(oy, "mb_get", capture)
         find_original_year("Beach Boys, The", "409", 119.0, 2012)
         assert "%20" not in seen["query"]
         assert 'artist:"The Beach Boys"' in seen["query"]
@@ -263,7 +263,7 @@ class TestSearchStrategy:
                 ]
             }
 
-        monkeypatch.setattr(oy, "_mb_get", two_step)
+        monkeypatch.setattr(oy, "mb_get", two_step)
         monkeypatch.setattr(oy.time, "sleep", lambda *_: None)  # don't pay the rate limit
         year, _ = find_original_year(
             "Petula Clark", "Downtown (64 Original Release with Orchestra)", 187.0, 2007
@@ -289,7 +289,7 @@ class TestSearchStrategy:
                 ]
             }
 
-        monkeypatch.setattr(oy, "_mb_get", once)
+        monkeypatch.setattr(oy, "mb_get", once)
         find_original_year("Al Green", "Let's Stay Together (Remastered)", 195.0, 2014)
         assert len(calls) == 1
 
@@ -400,6 +400,6 @@ class TestTransientFailuresAreRetryable:
         def boom(*a, **k):
             raise OSError("HTTP Error 503")
 
-        monkeypatch.setattr(oy, "_mb_get", boom)
+        monkeypatch.setattr(oy, "mb_get", boom)
         _, reason = find_original_year("Al Green", "Let's Stay Together", 195.0, 2014)
         assert oy.is_transient(reason)

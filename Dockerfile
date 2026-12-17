@@ -32,7 +32,8 @@ COPY musaeus ./musaeus
 COPY scripts ./scripts
 
 # rapidfuzz is a base dependency since 0.2.2, so neardupe always runs.
-# Essentia is not on PyPI; without it the BPM stage skips with a note.
+# Essentia has pre-release PyPI wheels and is not a base dependency; without
+# it the BPM stage skips with a note.
 RUN pip install --no-cache-dir .
 
 # Run as a non-root user whose ids the host can override at build time, so

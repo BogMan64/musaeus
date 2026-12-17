@@ -25,9 +25,10 @@ file, an empty file, a text file named `.mp3`). The real vault was only read.
 
 - `rapidfuzz` is now a required dependency (`pip install -e .`). The `fuzzy`
   extra is gone, and preflight fails on a missing `rapidfuzz`.
-- Essentia is not on PyPI. Without it the `bpm` stage skips rows that need
-  analysis with a note instead of failing the run; rows that already carry
-  BPM tags still take the tag shortcut.
+- Essentia ships as PyPI pre-release wheels; Python 3.11 uses
+  `essentia==2.1b6.dev1389` with `--pre`. Without it the `bpm` stage skips rows
+  that need analysis with a note instead of failing the run; rows that already
+  carry BPM tags still take the tag shortcut.
 - The dead `musaeus/freebuff_api.py` client and its 270-line test are gone,
   with the `llm` extra for `openai`.
 - MusicBrainz requests keep the shared 1.6 s pace (`musaeus/mb_pacing.py`).
@@ -59,10 +60,11 @@ file, an empty file, a text file named `.mp3`). The real vault was only read.
 
 ## Known limitations
 
-1. **Essentia is not on PyPI.** Install it separately (from its own release
-   files) for BPM, key, energy and danceability. Without it the `bpm` stage
-   skips rows that need analysis with a note; rows with existing BPM tags
-   still take the tag shortcut.
+1. **Essentia ships as PyPI pre-release wheels.** Install it separately with
+   `python3 -m pip install --user --pre essentia==2.1b6.dev1389` (last checked
+   2026-12-17; newer wheels need Python 3.14) for BPM, key, energy and
+   danceability. Without it the `bpm` stage skips rows that need analysis with
+   a note; rows with existing BPM tags still take the tag shortcut.
 2. **Some run-report wording still calls a missing Python package or an
    unwritable folder "a crash ... needs a code fix".** The stage error line
    names the real cause.

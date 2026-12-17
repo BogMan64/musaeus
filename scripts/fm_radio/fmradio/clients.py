@@ -36,20 +36,24 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Protocol
 
+from musaeus.mb_pacing import MB_RATE_S
+from musaeus.network_policy import NetworkPolicy, policy
+from musaeus.stages.mb_enrich import mb_get
+
 from .model import Candidate
 from .popularity import ABSOLUTE_NOISE_FLOOR
 
 USER_AGENT = "fm-radio-lab/0.1 ( https://github.com/BogMan64/musaeus )"
 
-#: Both services ask for ONE call per second and will block a client that
-#: ignores it.
+#: ListenBrainz asks for ONE call per second and will block a client that
+#: ignores it. MusicBrainz goes through MUSAEUS's public mb_get helper and
+#: shared MB_RATE_S pace instead.
 #:
 #: LB_MIN_INTERVAL was 0.35 on my assumption that ListenBrainz was more
 #: generous than MusicBrainz. Their documentation says otherwise, in capitals:
 #: "All users of the API must ensure that each of their client applications
 #: never make more than ONE call per second." Corrected 2026-09-10 after
 #: reading rather than assuming.
-MB_MIN_INTERVAL = 1.1
 LB_MIN_INTERVAL = 1.1
 
 #: ListenBrainz returns its own rate-limit accounting in response headers, and
@@ -194,7 +198,7 @@ class ListenBrainz:
 
 @dataclass
 class MusicBrainz:
-    """Pressings. No token -- a User-Agent and one request per second.
+    """Pressings, through MUSAEUS's public mb_get helper and shared 1.6 s pace.
 
     Only ever asked about songs pass 1 could not settle, which is the whole
     point of the two-pass split.
@@ -203,17 +207,20 @@ class MusicBrainz:
     _http: _Throttled = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
-        self._http = _Throttled(MB_MIN_INTERVAL)
+        self._http = _Throttled(MB_RATE_S)
 
     def pressings(self, artist: str, title: str) -> list[dict]:
         query = f'artist:"{_escape(artist)}" AND recording:"{_escape(title)}"'
-        url = (
-            "https://musicbrainz.org/ws/2/recording?fmt=json&limit=100&query="
-            + urllib.parse.quote(query)
-        )
-        data = self._http.get_json(url, {})
+        self._http.wait()
+        try:
+            with policy(NetworkPolicy.ALLOWED):
+                data = mb_get("recording", {"query": query, "limit": "100"})
+        except Exception as exc:  # noqa: BLE001 - a source failure is not an empty answer
+            raise SourceUnavailable(f"MusicBrainz: {type(exc).__name__}: {exc}") from exc
         if not isinstance(data, dict):
-            raise SourceUnavailable(f"expected an object from {url}")
+            raise SourceUnavailable(
+                f"expected an object from MusicBrainz, got {type(data).__name__}"
+            )
         return list(data.get("recordings") or [])
 
 

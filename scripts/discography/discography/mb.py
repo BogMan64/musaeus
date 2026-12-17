@@ -49,7 +49,7 @@ class ReleaseGroupCache:
     permanently suppress an artist while a deliberate "not found" does.
 
     ORPHEUS cached its discography results because the fetch was slow. This
-    is the same reason: 63 artists at 1.1s/request minimum, with paging, is
+    is the same reason: 63 artists at 1.6s/request minimum, with paging, is
     10-15 minutes per run. Without a cache every run re-fetches everything.
 
     Commits per row (not per run) so a keyboard interrupt or timeout mid-run
@@ -118,8 +118,10 @@ class ReleaseGroupCache:
     def close(self) -> None:
         self._conn.close()
 
-#: MusicBrainz asks for ≤1 request/second unauthenticated. 1.1 matches MUSAEUS.
-RATE_LIMIT_S = 1.1
+
+#: MusicBrainz asks for ≤1 request/second unauthenticated. MUSAEUS's shared
+#: 1.6 s pace is used when importable; the fallback is the same number.
+RATE_LIMIT_S: float
 
 #: MB caps browse results at 100 per page.
 PAGE_SIZE = 100
@@ -134,10 +136,13 @@ IMPORT_ERROR: str | None = None
 
 _musaeus_get = None
 try:  # pragma: no cover - depends on the machine
+    from musaeus.mb_pacing import MB_RATE_S  # type: ignore
     from musaeus.stages.mb_enrich import mb_get as _musaeus_get  # type: ignore
 
+    RATE_LIMIT_S = MB_RATE_S
     IMPLEMENTATION = "musaeus"
 except Exception as exc:
+    RATE_LIMIT_S = 1.6
     IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
     _musaeus_get = None
 

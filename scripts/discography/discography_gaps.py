@@ -175,7 +175,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         log()
         log(f"DRY RUN -- no network. Would ask about {len(askable)} artist(s),")
-        log(f"at least {len(askable) * mb_mod.RATE_LIMIT_S / 60:.1f} minute(s) at one request/sec.")
+        log(
+            f"at least {len(askable) * mb_mod.RATE_LIMIT_S / 60:.1f} minute(s) "
+            f"at {mb_mod.RATE_LIMIT_S:.1f} s/request."
+        )
         log()
         log(f"{'artist':<30} {'owned':>5} {'trks':>5}  comp?")
         for a in askable[:25]:

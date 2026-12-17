@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
 from ..mb_pacing import MB_RATE_S
-from .album_fill import Unavailable, _get_json
+from .album_fill import Unavailable, get_json
 from .base import BaseStage
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,7 @@ def completed_title(title: str, mb_title: str) -> str | None:
 def recording_title(mbid: str) -> str | None:
     """The recording's title. Raises Unavailable when MusicBrainz could not be asked."""
     try:
-        data = _get_json(_MB_RECORDING.format(mbid))
+        data = get_json(_MB_RECORDING.format(mbid))
     except Unavailable:
         raise
     except Exception as exc:  # the network policy's refusal, in a preview

@@ -53,16 +53,16 @@ import unicodedata
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from musaeus.brackets import strip_bracketed
 from musaeus.config import MusicConfig
+from musaeus.mb_pacing import MB_RATE_S
+from musaeus.network_policy import NetworkPolicy, policy
+from musaeus.stages.mb_enrich import mb_get
 
 ACOUSTID = "https://api.acoustid.org/v2/lookup"
-MB_RG = "https://musicbrainz.org/ws/2/release-group/{}?fmt=json"
-UA = "MUSAEUS/1.0 ( musaeus-local )"
-MB_RATE_S = 1.1          # MusicBrainz asks for 1 request/second
 AID_RATE_S = 0.35
 PROGRESS = "album_fill_progress.csv"
 
@@ -98,8 +98,9 @@ def acoustid_groups(fp: str, dur: int, key: str) -> list[dict]:
 
 def mb_first_release(mbid: str) -> str | None:
     try:
-        with urlopen(Request(MB_RG.format(mbid), headers={"User-Agent": UA}), timeout=30) as r:
-            return (json.load(r).get("first-release-date") or None)
+        with policy(NetworkPolicy.ALLOWED):
+            data = mb_get(f"release-group/{mbid}", {})
+        return data.get("first-release-date") or None
     except Exception:
         return None
 

@@ -39,7 +39,7 @@ from ..brackets import CLOSE, OPEN, has_bracketed, strip_bracketed
 from ..context import RunContext, StageResult
 from ..duration import could_be_one_take
 from ..mb_pacing import MB_RATE_S
-from .album_fill import Unavailable, _get_json
+from .album_fill import Unavailable, get_json
 from .base import BaseStage
 from .dupe_resolver import _rank
 
@@ -68,7 +68,7 @@ def recording_works(mbid: str) -> tuple[list[str], str, set[str]]:
     Raises Unavailable when MusicBrainz could not be asked.
     """
     try:
-        data = _get_json(_MB_RECORDING.format(mbid))
+        data = get_json(_MB_RECORDING.format(mbid))
     except Unavailable:
         raise
     except Exception as exc:  # the network policy's refusal, in a preview
@@ -89,7 +89,7 @@ def _all_releases(mbid: str) -> list[dict]:
     while True:
         time.sleep(_MB_RATE_S)
         try:
-            page = _get_json(_MB_RELEASES.format(mbid, len(releases)))
+            page = get_json(_MB_RELEASES.format(mbid, len(releases)))
         except Unavailable:
             raise
         except Exception as exc:  # the network policy's refusal, in a preview

@@ -53,6 +53,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import get_config  # noqa: E402  (the vault comes from settings.env)
+from musaeus.mb_pacing import MB_RATE_S  # noqa: E402
 from musaeus.stages.normalize import ARTICLE_LOOKALIKE_ARTISTS  # noqa: E402
 
 CFG = get_config()
@@ -215,7 +216,7 @@ def _confirm_inner(findings: dict[str, dict], limit: int, _search_artist) -> Non
             f["mb_name"] = hit[1]
         else:
             f["mb_name"] = "(no match)"
-        time.sleep(1.2)
+        time.sleep(MB_RATE_S)
 
 
 def main() -> int:

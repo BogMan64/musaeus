@@ -137,9 +137,9 @@ class Throttle:
 
     MINIMUMS = {
         "musicbrainz": MB_RATE_S,
-        "itunes": af._ITUNES_RATE_S,
-        "deezer": af._DEEZER_RATE_S,
-        "discogs": af._DISCOGS_RATE_S,
+        "itunes": af.ITUNES_RATE_S,
+        "deezer": af.DEEZER_RATE_S,
+        "discogs": af.DISCOGS_RATE_S,
     }
 
     def __init__(self) -> None:
@@ -292,7 +292,7 @@ def choose_deezer(details: list[dict], artist: str, album: str) -> YearAnswer:
 def choose_discogs(results: list[dict], artist: str, album: str) -> YearAnswer:
     """Earliest Discogs Album release matching the artist and album name."""
     candidates: list[tuple[str, str, str]] = []
-    bad_formats = set(af._DISCOGS_BAD) | {"live"}
+    bad_formats = set(af.DISCOGS_BAD) | {"live"}
     wanted = act_key(artist)
     for result in results or []:
         title = (result.get("title") or "").strip()
@@ -428,7 +428,7 @@ class Sources:
         self.throttle.wait("itunes")
         try:
             data = _fetch_with_retry(
-                lambda: af._get_json(f"{_ITUNES_URL}?{_itunes_params(artist, album)}")
+                lambda: af.get_json(f"{_ITUNES_URL}?{_itunes_params(artist, album)}")
             )
         except Exception as exc:  # noqa: BLE001
             raise SourceUnavailable(_short_error(exc)) from None
@@ -441,7 +441,7 @@ class Sources:
         self.throttle.wait("deezer")
         try:
             data = _fetch_with_retry(
-                lambda: af._get_json(
+                lambda: af.get_json(
                     f"{_DEEZER_SEARCH_URL}?{_deezer_search_params(artist, album)}"
                 )
             )
@@ -457,7 +457,7 @@ class Sources:
             self.throttle.wait("deezer")
             try:
                 detail = _fetch_with_retry(
-                    lambda album_id=album_id: af._get_json(
+                    lambda album_id=album_id: af.get_json(
                         _DEEZER_ALBUM_URL.format(album_id)
                     )
                 )
@@ -483,7 +483,7 @@ class Sources:
         }
         try:
             data = _fetch_with_retry(
-                lambda: af._get_json(
+                lambda: af.get_json(
                     f"{_DISCOGS_URL}?{_discogs_params(artist, album)}", headers
                 )
             )

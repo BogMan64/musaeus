@@ -98,16 +98,17 @@ from musaeus.brackets import CLOSE, OPEN  # noqa: E402
 from musaeus.db import ensure_columns  # noqa: E402
 from musaeus.doctor import song_key  # noqa: E402
 from musaeus.handoff import write_tool_handoff  # noqa: E402
+from musaeus.mb_pacing import MB_RATE_S  # noqa: E402
+from musaeus.network_policy import NetworkPolicy, policy  # noqa: E402
+from musaeus.stages.mb_enrich import mb_get  # noqa: E402
 
 DEFAULT_CACHE = Path.home() / ".cache" / "album-names" / "cache.db"
 DEFAULT_OUT = Path.home() / "Desktop" / "MUSAEUS_album_names_PROPOSED.csv"
 
-# MusicBrainz requires a contactable User-Agent and throttles anonymous
-# clients to ~1 request/second. Identify honestly rather than hide.
+# Generic sources (iTunes, Deezer, Last.fm, Discogs) send this User-Agent.
+# MusicBrainz goes through mb_enrich.mb_get, which sends the shared
+# User-Agent and uses the shared MusicBrainz pace (MB_RATE_S).
 _FALLBACK_UA = "MUSAEUS-album-names/1.0 (https://github.com/BogMan64/musaeus)"
-
-#: MusicBrainz asks for no more than one request a second and means it.
-MB_MIN_GAP_S = 1.1
 
 
 class FetchError(RuntimeError):
@@ -199,16 +200,16 @@ class Throttle:
 
     `--rate` is the operator's choice for how hard to push, but MusicBrainz
     enforces ~1 request/second for anonymous clients and answers 503 when
-    that is ignored. A shared gap would either throttle iTunes and Deezer
-    needlessly or get MusicBrainz blocked, so each source keeps its own gap
-    and a source-specific minimum wins when it is slower.
+    that is ignored. MUSAEUS uses 1.6 s for it (`MB_RATE_S`). Per-source
+    gaps keep iTunes and Deezer fast while MusicBrainz keeps its own
+    minimum when that is slower.
     """
 
     #: Gaps a source requires regardless of --rate.
     #: Gaps a source insists on regardless of --rate. Discogs documents 60
     #: requests/minute for an authenticated client; Last.fm is unpublished but
     #: throttles, so it gets the same courtesy as MusicBrainz.
-    MINIMUMS = {"musicbrainz": MB_MIN_GAP_S, "discogs": 1.1, "lastfm": 0.3}
+    MINIMUMS = {"musicbrainz": MB_RATE_S, "discogs": 1.1, "lastfm": 0.3}
 
     def __init__(self, gap: float = RATE_S):
         self.gap = gap
@@ -446,11 +447,11 @@ def ask_musicbrainz(artist: str, title: str, throttle: Throttle, **_kw) -> Answe
     def _search(name: str) -> dict:
         throttle.wait("musicbrainz")
         query = f'artist:"{name}" AND recording:"{title}"'
-        return _get_json(
-            "https://musicbrainz.org/ws/2/recording?query="
-            + urllib.parse.quote(query)
-            + "&fmt=json&limit=15"
-        ) or {}
+        try:
+            with policy(NetworkPolicy.ALLOWED):
+                return mb_get("recording", {"query": query, "limit": "15"}) or {}
+        except Exception as exc:  # noqa: BLE001 - a transport failure is not an answer
+            raise FetchError(f"{type(exc).__name__}: {exc}") from exc
 
     # The article retry lives in ask_with_article_fallback, which wraps all
     # three sources -- one rule, one place.
@@ -479,7 +480,7 @@ def ask_musicbrainz(artist: str, title: str, throttle: Throttle, **_kw) -> Answe
             album = rel.get("title", "") or ""
             if not album:
                 continue
-            # The whole reason MusicBrainz is worth its 1.1s/request: it says
+            # The whole reason MusicBrainz is worth its 1.6s/request: it says
             # outright what KIND of release this is, so "is it a compilation"
             # stops being a guess from the title. A release group is a studio
             # album when its primary type is Album and it carries no secondary
@@ -837,9 +838,9 @@ def main(argv: list[str] | None = None) -> int:
     # and a "2 sources" line nobody had reason to question.
     _load_musaeus_credentials()
 
-    # Three sources, none of them trusted alone. MusicBrainz gets its own
-    # slower throttle: it asks for <=1 req/s from anonymous clients and
-    # enforces it, while iTunes and Deezer tolerate the default rate.
+    # Three sources, none of them trusted alone. MusicBrainz is paced at the
+    # shared 1.6 s and goes through mb_enrich.mb_get; iTunes and Deezer
+    # tolerate the default rate.
     active_sources = [
         ("itunes", ask_itunes),
         ("deezer", ask_deezer),

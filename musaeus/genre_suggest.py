@@ -335,11 +335,18 @@ def look_up(artist: str, mbid: str | None) -> Found:
             return found
         found.mbid = hit[0]
     time.sleep(_MB_PAUSE_S)
-    data = _get_json(
-        f"{mb_enrich._MB_BASE}/artist/{found.mbid}?"
-        + urlencode({"inc": "genres+url-rels", "fmt": "json"}),
-        mb_enrich._MB_BASE,
-    )
+    try:
+        data = mb_enrich.mb_get(
+            f"artist/{found.mbid}",
+            {"inc": "genres+url-rels"},
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            data = {}
+        else:
+            raise LookupUnavailable(f"MusicBrainz: HTTP {exc.code}") from exc
+    except Exception as exc:  # timeout, DNS, a gateway refusal
+        raise LookupUnavailable(f"MusicBrainz: {exc}") from exc
     if not data:
         found.note = "MusicBrainz returned nothing for this act's MBID"
     found.musicbrainz = sorted(

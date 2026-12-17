@@ -189,7 +189,7 @@ def test_artist_identity_has_exactly_one_definition():
     copy would have kept the "&" gap after this one was fixed."""
     from musaeus.stages import original_year
 
-    assert original_year._same_artist is mb_enrich._same_artist
+    assert original_year.same_artist is mb_enrich.same_artist
 
 
 # ── the query must also use MusicBrainz's NATURAL name form ───────────────────

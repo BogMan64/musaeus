@@ -91,19 +91,19 @@ _MB_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/"
 
 _AID_RATE_S = 0.34  # AcoustID: 3 requests/second
 _MB_RATE_S = MB_RATE_S
-_DISCOGS_RATE_S = 1.1  # Discogs: 60 requests/minute authenticated
-_DEEZER_RATE_S = 0.25
-_ITUNES_RATE_S = 3.0  # Apple publishes about 20 requests per minute
+DISCOGS_RATE_S = 1.1  # Discogs: 60 requests/minute authenticated
+DEEZER_RATE_S = 0.25
+ITUNES_RATE_S = 3.0  # Apple publishes about 20 requests per minute
 _TIMEOUT_S = 30
 _COMMIT_EVERY = 25
 _MB_CANDIDATES_MAX = 6  # cap MusicBrainz calls per track
 
-_DISCOGS_BAD = {"single", "ep", "compilation", "unofficial release", "promo", "sampler"}
+DISCOGS_BAD = {"single", "ep", "compilation", "unofficial release", "promo", "sampler"}
 #: A title naming a DIFFERENT recording: a live take, a remix, a demo ...
 #: A ``Single Version`` is deliberately NOT here (Grey, 2026-11-26): it is the
 #: same studio performance cut for radio, so a source naming it is answering
 #: about our song. Its album is still held to every other rule.
-_VERSION_QUALIFIER = re.compile(
+VERSION_QUALIFIER = re.compile(
     r"\b(live|unplugged|in concert|remix|re-?recorded|acoustic|demo|"
     r"radio edit|extended|instrumental|karaoke|reprise|"
     r"mono|stereo version|alternate)\b",
@@ -122,7 +122,7 @@ _EDIT_LABEL = re.compile(
 
 def _names_a_version(title: str) -> bool:
     """A live take, a remix ... or an "(Edit)" -- a title naming a version."""
-    return bool(_VERSION_QUALIFIER.search(title or "") or _EDIT_LABEL.search(title or ""))
+    return bool(VERSION_QUALIFIER.search(title or "") or _EDIT_LABEL.search(title or ""))
 
 
 #: A classical work by its title: a catalogue number, or a known composer's name
@@ -349,7 +349,7 @@ def same_name(a: str | None, b: str | None) -> bool:
     return norm(a) == norm(b) or flat(a) == flat(b)
 
 
-def _get_json(url: str, headers: dict[str, str] | None = None) -> dict:
+def get_json(url: str, headers: dict[str, str] | None = None) -> dict:
     _network_check(url)
     try:
         with urlopen(
@@ -387,7 +387,7 @@ def acoustid_release_groups(
         "meta": "recordings releasegroups",
         "format": "json",
     }
-    data = _get_json(f"{_ACOUSTID_URL}?{urlencode(params)}")
+    data = get_json(f"{_ACOUSTID_URL}?{urlencode(params)}")
     if data.get("status") != "ok":
         raise Unavailable(f"status={data.get('status')!r}")
     results = sorted(data.get("results") or [], key=lambda x: x.get("score", 0), reverse=True)
@@ -451,19 +451,19 @@ def _pick_again(
 
 
 def mb_first_release(release_group_id: str) -> str | None:
-    return _get_json(_MB_RG_URL.format(release_group_id)).get("first-release-date") or None
+    return get_json(_MB_RG_URL.format(release_group_id)).get("first-release-date") or None
 
 
 def discogs_search(artist: str, title: str, key: str, secret: str) -> list[dict]:
     q = {"artist": artist, "track": title, "type": "release", "per_page": 25}
     auth = {"Authorization": f"Discogs key={key}, secret={secret}"}
-    results: list[dict] = _get_json(f"{_DISCOGS_URL}?{urlencode(q)}", auth).get("results", [])
+    results: list[dict] = get_json(f"{_DISCOGS_URL}?{urlencode(q)}", auth).get("results", [])
     return results
 
 
 def deezer_search(artist: str, title: str) -> list[dict]:
     query = urlencode({"q": f"{artist} {title}", "limit": 10})
-    items: list[dict] = _get_json(f"{_DEEZER_URL}?{query}").get("data", [])
+    items: list[dict] = get_json(f"{_DEEZER_URL}?{query}").get("data", [])
     return items
 
 
@@ -497,7 +497,7 @@ def mb_confirm(
             f' AND release:"{form(album)}" AND status:official AND primarytype:album'
         )
         time.sleep(_MB_RATE_S)
-        data = _get_json(
+        data = get_json(
             f"{_MB_RECORDING_URL}?{urlencode({'query': query, 'fmt': 'json', 'limit': 25})}"
         )
         return list(data.get("recordings", []))
@@ -540,7 +540,7 @@ def mb_confirm(
 
 def itunes_search(artist: str, title: str) -> list[dict]:
     query = urlencode({"term": f"{artist} {title}", "entity": "song", "limit": 25})
-    results: list[dict] = _get_json(f"{_ITUNES_URL}?{query}").get("results", [])
+    results: list[dict] = get_json(f"{_ITUNES_URL}?{query}").get("results", [])
     return results
 
 
@@ -587,7 +587,7 @@ def choose_from_discogs(results: list[dict], artist: str) -> tuple[str | None, s
     cands = []
     for x in results:
         fmts = {f.lower() for f in (x.get("format") or [])}
-        if "album" not in fmts or (fmts & _DISCOGS_BAD):
+        if "album" not in fmts or (fmts & DISCOGS_BAD):
             continue
         title = x.get("title") or ""
         if " - " not in title:
@@ -683,8 +683,8 @@ def discogs_confirm(artist: str, album: str, title: str, key: str, secret: str) 
         "per_page": 25,
     }
     auth = {"Authorization": f"Discogs key={key}, secret={secret}"}
-    time.sleep(_DISCOGS_RATE_S)
-    results = _get_json(f"{_DISCOGS_URL}?{urlencode(q)}", auth).get("results", [])
+    time.sleep(DISCOGS_RATE_S)
+    results = get_json(f"{_DISCOGS_URL}?{urlencode(q)}", auth).get("results", [])
     return choose_discogs_confirmation(results, artist, album)
 
 
@@ -693,7 +693,7 @@ def choose_discogs_confirmation(results: list[dict], artist: str, album: str) ->
     first = norm(artist).split(" ")[0] if artist else ""
     for x in results:
         fmts = {f.lower() for f in (x.get("format") or [])}
-        if "album" not in fmts or (fmts & _DISCOGS_BAD):
+        if "album" not in fmts or (fmts & DISCOGS_BAD):
             continue
         title = x.get("title") or ""
         if " - " not in title:
@@ -1003,7 +1003,7 @@ class AlbumFillStage(BaseStage):
                 if _live_only(groups) and album is None:
                     reason = "a live recording: no studio album by name"
                 if album is None and text_ok and dg_key and dg_secret:
-                    time.sleep(_DISCOGS_RATE_S)
+                    time.sleep(DISCOGS_RATE_S)
                     album, reason = _confirmed(
                         choose_from_discogs(
                             discogs_search(artist, title, dg_key, dg_secret), artist
@@ -1014,7 +1014,7 @@ class AlbumFillStage(BaseStage):
                     )
                     source, answered = "discogs", True
                 if album is None and text_ok:
-                    time.sleep(_DEEZER_RATE_S)
+                    time.sleep(DEEZER_RATE_S)
                     album, reason = _confirmed(
                         choose_from_deezer(deezer_search(artist, title), artist, title),
                         artist,
@@ -1023,7 +1023,7 @@ class AlbumFillStage(BaseStage):
                     )
                     source, answered = "deezer", True
                 if album is None and text_ok:
-                    time.sleep(_ITUNES_RATE_S)
+                    time.sleep(ITUNES_RATE_S)
                     album, reason = _confirmed(
                         choose_from_itunes(itunes_search(artist, title), artist, title),
                         artist,
@@ -1108,7 +1108,7 @@ class AlbumFillStage(BaseStage):
             # The version as a label -- "(Live)", "- Live 1972" -- not a word of
             # the title: "Live and Let Die" is checked (Codex review of #229, round 3).
             label = " ".join(BRACKETED.findall(title)) + " " + title.partition(" - ")[2]
-            if _VERSION_QUALIFIER.search(label) or _EDIT_LABEL.search(title):
+            if VERSION_QUALIFIER.search(label) or _EDIT_LABEL.search(title):
                 ctx.conn.execute(
                     "UPDATE archive SET album_verified_at=? WHERE id=?",
                     (f"not asked: the title names a version ({now})", row["id"]),

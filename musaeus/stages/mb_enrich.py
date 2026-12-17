@@ -233,6 +233,11 @@ def search_artist(artist_name: str) -> tuple[str, str] | None:
     return _search_artist(artist_name)
 
 
+def same_artist(ours: str, theirs: str) -> bool:
+    """Public artist-name comparison for scripts; the pipeline calls this too."""
+    return _same_artist(ours, theirs)
+
+
 def _lucene_quote(text: str) -> str:
     """Text safe inside a quoted MusicBrainz (Lucene) phrase."""
     return text.replace("\\", "\\\\").replace('"', '\\"')

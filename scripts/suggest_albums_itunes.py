@@ -133,11 +133,11 @@ def _run() -> int:
     print(f"{len(todo):,} row(s) to ask iTunes about", flush=True)
     for n, r in enumerate(todo, 1):
         artist, title = ws.cell(r, col["Artist"]).value, ws.cell(r, col["Song"]).value
-        if not (artist and title) or af._VERSION_QUALIFIER.search(str(title)):
+        if not (artist and title) or af.VERSION_QUALIFIER.search(str(title)):
             ws.cell(r, col[EVIDENCE], "not asked: a version title is never searched by text")
             continue
         try:
-            time.sleep(af._ITUNES_RATE_S)
+            time.sleep(af.ITUNES_RATE_S)
             album, why = af.choose_from_itunes(
                 af.itunes_search(str(artist), str(title)), str(artist), str(title)
             )

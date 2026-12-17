@@ -17,8 +17,8 @@ TWO PASSES, because the two sources cost very different amounts.
           one call can narrow the field for every song by that artist at once.
 
   PASS 2  MusicBrainz, one request per SONG, and only for songs pass 1 could
-          not settle. This is the expensive half -- one call per second -- so
-          the point of pass 1 is to make pass 2 small.
+          not settle. This is the expensive half -- at the shared 1.6 s pace --
+          so the point of pass 1 is to make pass 2 small.
 
 WHAT IT CANNOT DO, stated plainly because the wishlist asks for it: prefer the
 pressing that "actually charted". No chart data exists in MusicBrainz, and the
@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from fmradio.cache import Cache  # noqa: E402
 from fmradio.clients import (  # noqa: E402

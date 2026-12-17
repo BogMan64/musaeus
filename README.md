@@ -93,7 +93,7 @@ mode needs locking that Docker Desktop's bind mounts do not reliably give.
 | `ffmpeg`, `ffprobe` | everything that reads audio | nothing works |
 | `mutagen` (Python) | tags | installed with the package |
 | `rapidfuzz` (Python) | near-duplicate detection, fuzzy name matching | required; installed with the package. Without it the `neardupe` stage fails and preflight stops a real run |
-| `essentia` (Python) | BPM, key, energy | not on PyPI, so installed separately. Without it the `bpm` stage skips rows that need analysis with a note; rows already tagged with BPM still take the shortcut |
+| `essentia` (Python) | BPM, key, energy | PyPI has pre-release wheels; Python 3.11 uses `essentia==2.1b6.dev1389` installed with `--pre`. Without it the `bpm` stage skips rows that need analysis with a note; rows already tagged with BPM still take the shortcut |
 | `fpcalc` (`libchromaprint-tools`) | AcoustID fingerprints | no acoustic duplicate detection |
 | `fdkaac` | car and iPhone editions | those two builds fail |
 | `ifuse`, `rsync` | `musaeus iphone-sync` | no phone copy |
@@ -363,11 +363,13 @@ next. [CHANGELOG.md](CHANGELOG.md) is the history.
   preview ("no preview available"), because what they would do depends on
   hashes and tags that only a real run reads. The first honest preview is a
   real run on a small copy.
-- **BPM needs Essentia, which is not on PyPI.** Install Essentia separately
-  (from its own release files) to analyse BPM, key, energy and danceability.
-  Without it the `bpm` stage skips rows that need analysis with a note and
-  does not fail the run; rows that already carry BPM tags still take the
-  shortcut. `rapidfuzz` is a required dependency and comes with the package.
+- **BPM needs Essentia, which ships as PyPI pre-release wheels.** Install it
+  separately with `python3 -m pip install --user --pre essentia==2.1b6.dev1389`
+  (last checked 2026-12-17; newer wheels need Python 3.14) to analyse BPM, key,
+  energy and danceability. Without it the `bpm` stage skips rows that need
+  analysis with a note and does not fail the run; rows that already carry BPM
+  tags still take the shortcut. `rapidfuzz` is a required dependency and comes
+  with the package.
 - **A wrong `MUSAEUS_VAULT_ROOT` stops the run** instead of making a new, empty
   vault (`VaultRootMissing`, exit 2, before any lock folder is created). Check
   `musaeus status` shows the vault you expect.

@@ -158,7 +158,7 @@ def test_only_the_albums_of_the_recording_that_matches_the_song(env, monkeypatch
     # earliest album of every linked recording won.
     monkeypatch.setattr(af, "acoustid_release_groups", _REAL_ACOUSTID_RELEASE_GROUPS)
     monkeypatch.setattr(
-        af, "_get_json", lambda url: _acoustid_reply(parse_qs(urlparse(url).query)["meta"][0])
+        af, "get_json", lambda url: _acoustid_reply(parse_qs(urlparse(url).query)["meta"][0])
     )
     p = env.add("All About Soul", artist="Billy Joel")
     env.answers["mb"] = {"rod": "1993-08-10", "turn": "1976-05-19"}
@@ -169,7 +169,7 @@ def test_only_the_albums_of_the_recording_that_matches_the_song(env, monkeypatch
 def test_no_recording_matching_the_song_gives_no_album_from_the_fingerprint(env, monkeypatch):
     monkeypatch.setattr(af, "acoustid_release_groups", _REAL_ACOUSTID_RELEASE_GROUPS)
     monkeypatch.setattr(
-        af, "_get_json", lambda url: _acoustid_reply(parse_qs(urlparse(url).query)["meta"][0])
+        af, "get_json", lambda url: _acoustid_reply(parse_qs(urlparse(url).query)["meta"][0])
     )
     p = env.add("Piano Man", artist="Billy Joel")
     env.answers["mb"] = {"rod": "1993-08-10", "turn": "1976-05-19"}
@@ -186,7 +186,7 @@ def _aid_rec(rid, title, artist, *groups):
 
 def test_the_song_is_found_in_a_later_result_as_the_acoustid_stage_finds_it(monkeypatch):
     # Codex review of #223: only the top result was read.
-    monkeypatch.setattr(af, "_get_json", lambda url: {"status": "ok", "results": [
+    monkeypatch.setattr(af, "get_json", lambda url: {"status": "ok", "results": [
         {"score": 0.99, "recordings": [_aid_rec("x", "Piano Man", "Billy Joel", _rg("pm", "Piano Man"))]},
         {"score": 0.95, "recordings": [_aid_rec("s", "All About Soul", "Billy Joel",
                                             _rg("rod", "River of Dreams", "Billy Joel"))]},
@@ -197,7 +197,7 @@ def test_the_song_is_found_in_a_later_result_as_the_acoustid_stage_finds_it(monk
 
 def test_a_recording_with_no_artist_credit_is_not_the_song(monkeypatch):
     # Codex review of #223: "Hurt" with no artist took another act's album.
-    monkeypatch.setattr(af, "_get_json", lambda url: {"status": "ok", "results": [
+    monkeypatch.setattr(af, "get_json", lambda url: {"status": "ok", "results": [
         {"score": 0.99, "recordings": [_aid_rec("h", "Hurt", "", _rg("d", "The Downward Spiral", "Nine Inch Nails"))]},
     ]})  # fmt: skip
     assert af.acoustid_release_groups("FP", 200.0, "k", "Johnny Cash", "Hurt") == []
@@ -206,7 +206,7 @@ def test_a_recording_with_no_artist_credit_is_not_the_song(monkeypatch):
 def test_a_song_with_no_artist_is_not_asked_and_not_stamped(env, monkeypatch):
     # Codex review of #223, round 2: with no artist to check, any "Hurt" agreed.
     monkeypatch.setattr(af, "acoustid_release_groups", _REAL_ACOUSTID_RELEASE_GROUPS)
-    monkeypatch.setattr(af, "_get_json", lambda url: {"status": "ok", "results": [
+    monkeypatch.setattr(af, "get_json", lambda url: {"status": "ok", "results": [
         {"score": 0.99, "recordings": [_aid_rec("h", "Hurt", "Nine Inch Nails",
                                                 _rg("d", "The Downward Spiral", "Nine Inch Nails"))]},
     ]})  # fmt: skip
@@ -219,7 +219,7 @@ def test_an_album_with_no_credit_of_its_own_is_not_ours(monkeypatch):
     # Codex review of #223, rounds 3 and 4: it could be a various-artists
     # album. Unknown is left empty; a wrong album is worse than none.
     rod = {**_rg("rod", "River of Dreams"), "artists": []}
-    monkeypatch.setattr(af, "_get_json", lambda url: {"status": "ok", "results": [
+    monkeypatch.setattr(af, "get_json", lambda url: {"status": "ok", "results": [
         {"score": 0.99, "recordings": [_aid_rec("s", "All About Soul", "Billy Joel", rod)]},
     ]})  # fmt: skip
     groups = af.acoustid_release_groups("FP", 200.0, "k", "Billy Joel", "All About Soul")
@@ -228,7 +228,7 @@ def test_an_album_with_no_credit_of_its_own_is_not_ours(monkeypatch):
 
 def test_a_matching_recording_with_no_albums_does_not_hide_one_with_albums(monkeypatch):
     # Codex review of #223, round 4.
-    monkeypatch.setattr(af, "_get_json", lambda url: {"status": "ok", "results": [
+    monkeypatch.setattr(af, "get_json", lambda url: {"status": "ok", "results": [
         {"score": 0.99, "recordings": [
             _aid_rec("bare", "All About Soul", "Billy Joel"),
             _aid_rec("s", "All About Soul", "Billy Joel", _rg("rod", "River of Dreams", "Billy Joel")),
@@ -252,7 +252,7 @@ def test_of_several_recordings_of_the_song_the_one_its_length_is_gives_the_album
         **_aid_rec("dlb", "Feelin' Satisfied", "Boston", _rg("d", "Don't Look Back", "Boston")),
         "duration": 252.026,
     }
-    monkeypatch.setattr(af, "_get_json", lambda url: {"status": "ok", "results": [
+    monkeypatch.setattr(af, "get_json", lambda url: {"status": "ok", "results": [
         {"score": 0.98, "recordings": [boot, studio]},
     ]})  # fmt: skip
     groups = af.acoustid_release_groups("FP", 251.8, "k", "Boston", "Feelin' Satisfied")
@@ -346,7 +346,7 @@ def test_musicbrainz_is_asked_for_official_albums_only(monkeypatch):
     were all bootlegs, and the studio album was never confirmed (2026-10-22)."""
     urls = []
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", lambda url, headers=None: urls.append(url) or {})
+    monkeypatch.setattr(af, "get_json", lambda url, headers=None: urls.append(url) or {})
     af.mb_confirm("Bruce Springsteen", "Tunnel Of Love", "Brilliant Disguise")
     query = parse_qs(urlparse(urls[0]).query)["query"][0]
     assert "status:official" in query and "primarytype:album" in query
@@ -1191,7 +1191,7 @@ def test_a_joint_credit_that_finds_nothing_is_asked_by_its_first_name(
         return {"recordings": [rec] if whole else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     if artist.startswith("Earth"):
         rec["artist-credit"] = [{"name": "Earth, Wind & Fire"}]
     ok, _ = af.mb_confirm(artist, "Red Rose Speedway", "My Love")
@@ -1225,7 +1225,7 @@ def test_words_in_brackets_are_asked_again_as_plain_words(monkeypatch):
         return {"recordings": whole if "We Salute You" in query else stripped}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     ok, why = af.mb_confirm("AC/DC", name, name)
     assert ok and len(asked) == 2, why
 
@@ -1268,7 +1268,7 @@ def test_a_name_without_brackets_is_asked_once(monkeypatch):
         return {"recordings": []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     assert af.mb_confirm("Toto", "Toto IV", "Rosanna")[0] is False and len(asked) == 1
 
 
@@ -1284,7 +1284,7 @@ def test_a_retry_by_first_name_needs_every_name_of_the_credit(monkeypatch):
         return {"recordings": [earth] if 'artist:"Earth"' in query else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     assert af.mb_confirm("Earth, Wind & Fire", "All 'N All", "Fantasy")[0] is False
 
 
@@ -1315,7 +1315,7 @@ def test_a_retry_names_the_same_acts_and_is_not_skipped_by_a_stray_hit(
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
     monkeypatch.setattr(
         af,
-        "_get_json",
+        "get_json",
         lambda url, headers=None: {
             "recordings": full
             if f'artist:"{credit}"' in parse_qs(urlparse(url).query)["query"][0]
@@ -1336,7 +1336,7 @@ def test_a_band_named_with_commas_is_never_split_into_acts(monkeypatch):
         return {"recordings": [] if len(asked) == 1 else [three]}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     assert af.mb_confirm("Earth, Wind & Fire", "Album", "Song")[0] is False and len(asked) == 1
 
 
@@ -1371,7 +1371,7 @@ def test_an_act_is_also_asked_by_its_musicbrainz_name(monkeypatch):
         return {"recordings": [rec] if 'artistname:"Harry Nilsson"' in query else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     assert af.mb_confirm("Harry Nilsson", "Nilsson Schmilsson", "Without You")[0]
 
 
@@ -1404,7 +1404,7 @@ def test_a_joint_credit_is_confirmed_by_a_credit_naming_only_its_acts(
         return {"recordings": [] if f'artist:"{arriving}"' in query else [rec]}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     assert af.mb_confirm(arriving, "Album", "Song")[0] is ok
 
 
@@ -1522,7 +1522,7 @@ def test_the_fingerprint_finds_our_song_in_musicbrainz_s_form(
 ):
     groups = [{"id": "g", "title": "Album", "type": "Album", "secondarytypes": [],
                "artists": [{"name": mb_artists[0]}]}]  # fmt: skip
-    monkeypatch.setattr(af, "_get_json", lambda url: _aid_answer(mb_title, mb_artists, groups))
+    monkeypatch.setattr(af, "get_json", lambda url: _aid_answer(mb_title, mb_artists, groups))
     assert bool(af.acoustid_release_groups("FP", 200, "k", artist, title)) is found
 
 
@@ -1541,7 +1541,7 @@ def test_a_title_with_a_dropped_g_is_asked_again_spelled_out(monkeypatch):
         return {"recordings": [rec] if "Putting Up With The Joneses" in query else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     ok, _ = af.mb_confirm("Spirit Of The West", "Save This House", "Puttin' Up With The Joneses")
     assert ok
 
@@ -1589,7 +1589,7 @@ def test_a_joint_credit_is_asked_again_with_its_title_spelled_out(monkeypatch):
         return {"recordings": [rec] if both else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "_get_json", _mb)
+    monkeypatch.setattr(af, "get_json", _mb)
     ok, _ = af.mb_confirm(
         "Spirit Of The West, Guest Fiddler", "Save This House", "Puttin' Up With The Joneses"
     )

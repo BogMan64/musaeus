@@ -147,10 +147,11 @@ It is **not** a MetaBrainz OAuth client id/secret and **not** a MetaBrainz
 access token; those are different credentials for different services and
 neither works here. MusicBrainz itself needs no token, only a User-Agent.
 
-Both services allow **one call per second**. `clients.py` also reads
-`X-RateLimit-Remaining` and `X-RateLimit-Reset-In` and obeys the server's own
-accounting, which their docs recommend over a fixed sleep because it survives a
-client with a wrong clock.
+ListenBrainz allows **one call per second**; MusicBrainz goes through MUSAEUS's
+public `mb_get` helper at the shared 1.6 s pace. For ListenBrainz, `clients.py`
+also reads `X-RateLimit-Remaining` and `X-RateLimit-Reset-In` and obeys the
+server's own accounting, which their docs recommend over a fixed sleep because
+it survives a client with a wrong clock.
 
 ## Known gaps
 
