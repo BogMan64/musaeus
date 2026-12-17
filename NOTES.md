@@ -37,6 +37,12 @@ was only read.
 
 ## Known limitations
 
+Status on 2026-12-17: limitation 1 is fixed (`rapidfuzz` is a base
+dependency and `bpm` skips without Essentia), limitation 3 is fixed on main
+(a preflight FAIL stops the run), limitation 4 is fixed in PR #375, and
+limitation 6 is fixed by the shared User-Agent with `MUSAEUS_MB_CONTACT`.
+The text below is the 2026-11-11 snapshot.
+
 1. **A base install fails two stages on every run.** Without `rapidfuzz`
    the `neardupe` stage fails; without `essentia` the `bpm` stage fails.
    The run goes on, ends "finished with errors" and exits 1. In the test,

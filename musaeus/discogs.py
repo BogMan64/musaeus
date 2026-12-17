@@ -68,12 +68,12 @@ import urllib.error
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .net import user_agent
 from .network_policy import check as _network_check
 
 logger = logging.getLogger(__name__)
 
 _DISCOGS_BASE = "https://api.discogs.com"
-_USER_AGENT = "MUSAEUS/1.0 +https://github.com/BogMan64/musaeus"
 _TIMEOUT_S = 15
 _RETRY_WAIT_S = 5
 
@@ -109,7 +109,7 @@ def _discogs_get(
     """
     full_params = {**params, "key": consumer_key, "secret": consumer_secret}
     url = f"{_DISCOGS_BASE}/{path}?{urlencode(full_params)}"
-    req = Request(url, headers={"User-Agent": _USER_AGENT})
+    req = Request(url, headers={"User-Agent": user_agent()})
     for attempt in range(2):
         try:
             _network_check(_DISCOGS_BASE)
