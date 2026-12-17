@@ -48,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import get_config  # noqa: E402
 from musaeus.db import (  # noqa: E402
+    LIVE_ISSUES,
     RETIRED_ISSUE_CODES,
     STALE_ISSUES,
     drop_validation_issues,
@@ -68,10 +69,7 @@ def _dead_paths(conn: sqlite3.Connection) -> list[str]:
 def _issues_of_live_files(conn: sqlite3.Connection) -> dict[str, set[str]]:
     """Each catalogue path that has issues, and the issues it has."""
     out: dict[str, set[str]] = {}
-    for path, issue in conn.execute(
-        "SELECT v.file_path, v.issue FROM validation_issues v "
-        "JOIN archive a ON a.file_path = v.file_path"
-    ):
+    for path, issue in conn.execute(f"SELECT v.file_path, v.issue FROM {LIVE_ISSUES}"):
         out.setdefault(path, set()).add(issue)
     return out
 

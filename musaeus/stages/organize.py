@@ -89,6 +89,7 @@ from pathlib import Path
 from ..artist_form import ampersand, folder_artist, sort_form
 from ..canon.protected_artists import PROTECTED_ARTIST_NAMES
 from ..context import RunContext, StageResult
+from ..db import PATH_COLUMNS as _PATH_COLUMNS
 from ..db import repath_validation_issues
 from ..filing import load as filing_load
 from ..filing import ruling_for
@@ -496,15 +497,6 @@ def library_relpath(
 #: Tables whose rows are keyed by the path alone: a row already naming a free
 #: destination describes a file that is not there, and would block the move.
 _PATH_KEYED = frozenset({"archive_tier_hashes", "metadata_cache"})
-
-#: Tables that name a master by path (scripts/consolidate_artist_folders.py
-#: keeps the same list).
-_PATH_COLUMNS = (
-    ("archive_tier_hashes", "path"),
-    ("duplicates", "file_path"),
-    ("validation_issues", "file_path"),
-    ("metadata_cache", "file_path"),
-)
 
 #: How close a listed act must come to an act that HAS songs to be read as its
 #: typo. "Bob Segre & The Silver Bullet Band" scores 97 against the real band;

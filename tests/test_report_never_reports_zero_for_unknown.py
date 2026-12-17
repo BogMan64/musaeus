@@ -98,6 +98,24 @@ def test_a_count_that_cannot_be_taken_is_unknown_not_zero(tmp_path, capsys) -> N
     assert "NOT zero pending" in out
 
 
+def test_health_counts_that_cannot_be_taken_are_unknown_not_zero(tmp_path, capsys) -> None:
+    """The same silent zero, in the health block: a missing table read as
+    "no health problems" because zero prints nothing."""
+    conn = open_db(tmp_path / "musaeus.db")
+    conn.execute("DROP TABLE validation_issues")
+    conn.commit()
+
+    d = report._gather(conn, _FakeConfig(tmp_path))
+    assert d["health_errors"] is None
+    assert d["health_warnings"] is None
+    assert d["health_stale"] is None
+
+    report._print_report(d, _FakeConfig(tmp_path))
+    out = capsys.readouterr().out
+    assert "health counts unavailable" in out
+    assert "NOT zero problems" in out
+
+
 def test_one_broken_query_does_not_zero_the_others(tmp_path) -> None:
     """The specific 2026-09-09 defect: the counts are taken independently,
     so a column missing for one does not erase the answers to the rest."""

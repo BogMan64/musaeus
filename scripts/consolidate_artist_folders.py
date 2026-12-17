@@ -93,6 +93,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from musaeus.artist_form import comparison_key  # noqa: E402
 from musaeus.config import MusicConfig  # noqa: E402
+from musaeus.db import PATH_COLUMNS as _PATH_COLUMNS  # noqa: E402
 from musaeus.filing import load as filing_load  # noqa: E402
 from musaeus.stages.organize import (  # noqa: E402
     _MAX_COMPONENT_BYTES,
@@ -285,18 +286,6 @@ def _remove_empty_parents(start: Path, stop_at: set[Path]) -> int:
     return removed
 
 
-# Tables that name a file by its absolute path. A move that leaves them behind
-# orphans them: bit-rot baselines for masters that "vanished" while new ones
-# sit unbaselined, and duplicate-group members pointing at a freed path --
-# the shape duplicate-resolver bug 1 acts on. Measured before the 2026-09-24
-# batch: 197 baselines, 76 duplicate rows and 109 validation rows named files
-# it would move.
-_PATH_COLUMNS = (
-    ("archive_tier_hashes", "path"),
-    ("duplicates", "file_path"),
-    ("validation_issues", "file_path"),
-    ("metadata_cache", "file_path"),
-)
 
 
 def _record_row(conn, rp, plan, path_tables, run_id, now, note, counts) -> None:

@@ -40,7 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from musaeus.config import MusicConfig
-from musaeus.db import SET_ASIDE_STATUSES
+from musaeus.db import PATH_COLUMNS, SET_ASIDE_STATUSES
 from musaeus.hasher import HasherError, audio_hash
 from musaeus.stages.organize import build_track_filename, sanitize_path_component, unique_path
 
@@ -53,15 +53,9 @@ REVIEW_ROOT = CFG.tribute_review_dir
 TUNEMYMUSIC_CSV = ALAC_LIBRARY / "TuneMyMusic_Tribute_Replacements.csv"
 BATCH_DATE = "2026-08-12"
 
-#: Tables that name a master by path -- the same list organize._apply_rename
-#: keeps. Every one of them follows a move; a baseline left naming the vacated
-#: path makes a later arrival there look like rot (audit 2026-12-01, M38).
-PATH_COLUMNS = (
-    ("archive_tier_hashes", "path"),
-    ("duplicates", "file_path"),
-    ("validation_issues", "file_path"),
-    ("metadata_cache", "file_path"),
-)
+# PATH_COLUMNS is musaeus.db's list: every table that names a master by path
+# follows a move, or a baseline left at the vacated path makes a later arrival
+# look like rot (audit 2026-12-01, M38).
 
 # rowid -> (real_artist, clean_title, tribute_act_tag)
 ROWS = {

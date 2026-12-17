@@ -1120,6 +1120,17 @@ ACTIVE_ISSUES = (
     "AND v.severity = 'warning')"
 )
 
+#: Tables that name a master by its absolute path. A move must update them, or
+#: the row names a place the file is not. OrganizeStage, the consolidate script
+#: and the tribute-removal script all walk this one list (AGENTS.md, on copies
+#: of one mechanism).
+PATH_COLUMNS = (
+    ("archive_tier_hashes", "path"),
+    ("duplicates", "file_path"),
+    ("validation_issues", "file_path"),
+    ("metadata_cache", "file_path"),
+)
+
 
 # ── validation issues follow their file ──────────────────────────────────────
 # validation_issues is keyed by file_path. Until 2026-12-08 only organize kept
@@ -1133,21 +1144,15 @@ def repath_validation_issues(conn: sqlite3.Connection, old_path, new_path) -> in
     """Carry a file's validation rows to its new path; return rows moved.
 
     The moved file's rows win: a row already at the destination for one of
-    the same issues belongs to whatever was there before, and the FILE THAT
-    NOW SITS THERE is described by the rows that followed it. It is dropped,
-    not moved, because the table is UNIQUE(file_path, issue); without this the
-    UPDATE would raise on the constraint and fail the move just made on disk.
+    the same issues describes whatever was there before, so REPLACE drops it.
+    The table is UNIQUE(file_path, issue), so a plain UPDATE would raise on
+    that collision and fail the move just made on disk.
     """
     old, new = str(old_path), str(new_path)
     if old == new:
         return 0
-    conn.execute(
-        "DELETE FROM validation_issues WHERE file_path = ? AND issue IN "
-        "(SELECT issue FROM validation_issues WHERE file_path = ?)",
-        (new, old),
-    )
     return conn.execute(
-        "UPDATE validation_issues SET file_path = ? WHERE file_path = ?", (new, old)
+        "UPDATE OR REPLACE validation_issues SET file_path = ? WHERE file_path = ?", (new, old)
     ).rowcount
 
 
