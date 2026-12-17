@@ -222,9 +222,11 @@ def _audio_hash_and_stderr(path: Path, *, allow_fallback: bool = True) -> tuple[
     drainer.start()
 
     h = hashlib.sha256()
+    decoded = 0
     assert proc.stdout is not None
     try:
         while chunk := proc.stdout.read(_READ_BYTES):
+            decoded += len(chunk)
             h.update(chunk)
         rc = proc.wait()
     finally:
@@ -276,6 +278,13 @@ def _audio_hash_and_stderr(path: Path, *, allow_fallback: bool = True) -> tuple[
                 ) from exc
         raise HasherError(f"ffmpeg exited {rc} for {path}: {stderr[:200]}")
 
+    if rc == 0 and decoded == 0:
+        # ffmpeg exited 0 having written no PCM: a valid container with no
+        # samples. The SHA-256 of an empty stream is not an identity -- every
+        # such file would share it -- so this is a decode failure like any
+        # other, and no digest is returned (audit M25).
+        raise HasherError(f"decoded to no audio (empty PCM stream) for {path}")
+
     # What ffmpeg reported while decoding, even though it exited 0. The Who's
     # "Cut My Hair" master hashed cleanly with 6,194 broken frames in it
     # (2026-09-26): an exit code alone does not say the audio was all there.
@@ -311,7 +320,10 @@ def audio_hash_checked(path: Path) -> tuple[str | None, str | None, str]:
     audio that decodes WITH errors at no extra cost.
     """
     try:
-        h, said = _audio_hash_and_stderr(path)
+        # Sentinel writes this value as the recording's identity, so it must
+        # never be a whole-container digest: a timeout is a failure here, not
+        # a fallback (audit M26).
+        h, said = _audio_hash_and_stderr(path, allow_fallback=False)
         return h, None, said
     except HasherError as exc:
         logger.warning("audio_hash failed for %s: %s", path, exc)

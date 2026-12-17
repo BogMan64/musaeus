@@ -381,7 +381,7 @@ def ffmpeg_decode_check(path: Path, seconds: int = 0) -> tuple[bool, str]:
     # artwork also emits "Error while decoding stream #0:1" and "Too many
     # packets buffered for output stream 0:1", neither of which is a fact
     # about the audio.
-    cmd += ["-vn", "-f", "null", "-"]
+    cmd += ["-vn", "-f", "null", "-", "-progress", "pipe:1", "-nostats"]
     try:
         proc = subprocess.run(
             cmd,
@@ -415,6 +415,17 @@ def ffmpeg_decode_check(path: Path, seconds: int = 0) -> tuple[bool, str]:
     detail = audio_relevant_stderr(raw, audio_stream_index(path)) if raw else ""
     if proc.returncode != 0 or detail:
         return False, (detail or f"ffmpeg exited {proc.returncode}").strip()[:200]
+    # A clean exit over a stream with no samples at all: the container is
+    # valid and holds no audio. `-f null` discards the PCM, so the only signal
+    # is the progress block: out_time_us counts what ffmpeg actually decoded.
+    out_us = None
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("out_time_us="):
+            value = line.split("=", 1)[1].strip()
+            if value.isdigit():
+                out_us = int(value)
+    if out_us == 0:
+        return False, "decoded to no audio (empty PCM stream)"
     return True, ""
 
 

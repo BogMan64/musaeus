@@ -175,8 +175,14 @@ def keep_reason(fields: dict[str, str]) -> str:
         return "no artist to copy from"
     if aa == artist:
         return "already agrees"
-    if _fold_name(aa) in {"various artists", "various", "va", "soundtrack",
-                          "original soundtrack", "ost"}:
+    if _fold_name(aa) in {
+        "various artists",
+        "various",
+        "va",
+        "soundtrack",
+        "original soundtrack",
+        "ost",
+    }:
         return "compilation marker"
     if genre.strip().lower() == "classical" or _ENSEMBLE.search(aa):
         return "classical composer vs performer"
@@ -316,7 +322,9 @@ def default_journal_dir() -> Path:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--root", type=Path, help="library root (default: MUSAEUS_ALAC_LIBRARY)")
     ap.add_argument("--apply", action="store_true", help="write; without it this is a dry run")
     ap.add_argument("--limit", type=int, help="stop after this many changes")

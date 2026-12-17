@@ -61,14 +61,19 @@ def main() -> int:
         ).fetchall()
         print(f"deny-list: {len(rows)} recording(s)\n")
         for r in rows:
-            print(f"  {r['audio_hash'][:12]}  {Path(r['source_path'] or '?').name[:58]:<60} {r['reason']}")
+            print(
+                f"  {r['audio_hash'][:12]}  {Path(r['source_path'] or '?').name[:58]:<60} {r['reason']}"
+            )
         led.close()
         return 0
 
     db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    held = {h for (h,) in db.execute(
-        "SELECT audio_hash FROM archive WHERE audio_hash IS NOT NULL AND trim(audio_hash) != ''"
-    )}
+    held = {
+        h
+        for (h,) in db.execute(
+            "SELECT audio_hash FROM archive WHERE audio_hash IS NOT NULL AND trim(audio_hash) != ''"
+        )
+    }
     db.close()
 
     already = {h for (h,) in led.execute("SELECT audio_hash FROM denied_hashes")}
@@ -78,7 +83,7 @@ def main() -> int:
         if Path(r["file_path"]).exists():
             continue
         if r["audio_hash"] in held:
-            moved += 1          # renamed/moved: the owner still has this audio
+            moved += 1  # renamed/moved: the owner still has this audio
             continue
         if r["audio_hash"] in already or r["audio_hash"] in seen:
             continue
@@ -97,8 +102,9 @@ def main() -> int:
 
     if args.apply:
         for r in removed:
-            deny_hash(led, r["audio_hash"], "removed from the library by owner decision",
-                      r["file_path"])
+            deny_hash(
+                led, r["audio_hash"], "removed from the library by owner decision", r["file_path"]
+            )
         led.commit()
         total = led.execute("SELECT COUNT(*) FROM denied_hashes").fetchone()[0]
         print(f"\napplied. deny-list now holds {total} recording(s).")

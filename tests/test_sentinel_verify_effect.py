@@ -152,15 +152,15 @@ def test_a_hashed_file_that_vanished_is_reported(conn, tmp_path: Path) -> None:
     assert any("not on disk" in x for x in problems)
 
 
-def test_the_timeout_fallback_is_not_cried_wolf_over(conn, tmp_path: Path) -> None:
-    """audio_hash() falls back to a full-file hash on a real timeout, and
-    says so. Re-deriving may take the other branch and disagree. That is
-    working code, and verification that flags it gets switched off."""
+def test_the_timeout_fallback_is_reported_not_skipped(conn, tmp_path: Path) -> None:
+    """A stored audio_hash equal to full_hash is the whole-file fallback, not
+    the PCM of the audio, and verify_effect must fail on it (audit M26)."""
     p = _track(tmp_path)
     same = "c" * 64
     _hashed(conn, p, audio_hash=same, full_hash=same)
     with patch("musaeus.stages.sentinel.audio_hash_safe", return_value=(_OTHER, None)) as m:
-        assert SentinelStage().verify_effect(_Ctx(conn), _Result()) == []
+        problems = SentinelStage().verify_effect(_Ctx(conn), _Result())
+    assert any("whole-file hash" in x for x in problems)
     assert not m.called, "the fallback row should not be re-hashed at all"
 
 

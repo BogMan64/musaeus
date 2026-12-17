@@ -92,9 +92,7 @@ class ReleaseGroupCache:
         )
         # Also clear any prior failure record -- if we got data now, a cached
         # failure from a transient 503 should not suppress this artist next run.
-        self._conn.execute(
-            "DELETE FROM failures WHERE artist_mbid = ?", (artist_mbid,)
-        )
+        self._conn.execute("DELETE FROM failures WHERE artist_mbid = ?", (artist_mbid,))
         self._conn.commit()
 
     def note_failure(self, artist_mbid: str, reason: str) -> None:
@@ -116,6 +114,7 @@ class ReleaseGroupCache:
 
     def close(self) -> None:
         self._conn.close()
+
 
 #: MusicBrainz asks for ≤1 request/second unauthenticated. 1.1 matches MUSAEUS.
 RATE_LIMIT_S = 1.1
@@ -141,8 +140,7 @@ except Exception as exc:
     _musaeus_get = None
 
 _FALLBACK_UA = (
-    "discography-lab/0.1 ( https://github.com/BogMan64/musaeus ) "
-    "python-urllib standalone-fallback"
+    "discography-lab/0.1 ( https://github.com/BogMan64/musaeus ) python-urllib standalone-fallback"
 )
 
 
@@ -190,8 +188,7 @@ def allow_network() -> Iterator[str]:
         return
     with policy(NetworkPolicy.ALLOWED):
         yield (
-            "MUSAEUS network policy: temporarily ALLOWED for this run "
-            "(scoped, restored on exit)"
+            "MUSAEUS network policy: temporarily ALLOWED for this run (scoped, restored on exit)"
         )
 
 
@@ -326,16 +323,19 @@ class MusicBrainz:
         # Cache the result as plain dicts -- ReleaseGroup is not JSON-serialisable
         # directly, and storing the raw fields means the deserialiser above can
         # reconstruct them without needing the scope module at read time.
-        self.cache.put(artist_mbid, [
-            {
-                "mbid": rg.mbid,
-                "title": rg.title,
-                "primary_type": rg.primary_type,
-                "secondary_types": list(rg.secondary_types),
-                "first_release_date": rg.first_release_date,
-            }
-            for rg in out
-        ])
+        self.cache.put(
+            artist_mbid,
+            [
+                {
+                    "mbid": rg.mbid,
+                    "title": rg.title,
+                    "primary_type": rg.primary_type,
+                    "secondary_types": list(rg.secondary_types),
+                    "first_release_date": rg.first_release_date,
+                }
+                for rg in out
+            ],
+        )
         return out
 
     def close(self) -> None:
