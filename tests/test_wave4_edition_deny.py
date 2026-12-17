@@ -208,3 +208,24 @@ def test_a_target_name_owned_by_a_row_is_not_chosen(ctx, monkeypatch):
     assert moved.name == "returning (2).m4a", f"clobbered another row's path: {moved}"
     assert moved.exists()
     assert result.files_errored == 0
+
+
+def test_a_wrong_audio_file_in_quarantine_is_not_adopted(ctx, monkeypatch):
+    _deny(ctx)
+    src = ctx.config.inbox / "returning.m4a"
+    wrong = ctx.config.quarantine / "denied" / "unrelated.m4a"
+    wrong.parent.mkdir(parents=True, exist_ok=True)
+    wrong.write_bytes(b"different audio")
+    upsert_archive(
+        ctx.conn,
+        {"file_path": str(src), "status": "HASHED", "audio_hash": "h" * 64},
+    )
+    ctx.conn.commit()
+    monkeypatch.setattr(deny_list, "audio_hash_safe", lambda p: ("x" * 64, None))
+
+    result = DenyListStage().run(ctx)
+
+    row = ctx.conn.execute("SELECT status, file_path FROM archive").fetchone()
+    assert row["status"] == "HASHED" and row["file_path"] == str(src)
+    assert wrong.exists() and result.files_errored == 1
+    assert any("recorded file is gone" in e for e in result.errors)
