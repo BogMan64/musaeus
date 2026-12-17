@@ -1180,6 +1180,12 @@ def test_a_label_a_number_or_an_opera_act_is_not_a_medley(title):
     assert is_junk("Some Band", title, "Album", known_artist=True) == (False, "")
 
 
+def test_a_soundtrack_cue_slash_is_not_a_medley():
+    """Trial t1000b, 2026-12-13: Eric Clapton's "Main Title / (I) Get Lost"
+    was set aside as a medley. "Main Title" is a score cue, not a second song."""
+    assert is_junk("Eric Clapton", "Main Title / (I) Get Lost", "The Story of Us") == (False, "")
+
+
 def test_a_medleys_songs_go_on_the_wanted_list():
     """Grey, 2026-10-31: "place individual tracks onto tunemymusic"; a song
     already in the library is not wanted."""

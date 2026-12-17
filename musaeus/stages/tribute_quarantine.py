@@ -128,6 +128,16 @@ _WORD_RE = re.compile(r"[^\W\d_]{2,}")
 _CLASSICAL_RE = re.compile(
     r"\b(?:act|scene|op\.|bwv|hwv|rv|k\.|z\.?)\s*(?:\d|[ivx]+\b)", re.IGNORECASE
 )
+#: A score cue is not a song. "Main Title / (I) Get Lost" (Eric Clapton, The
+#: Story of Us) is one soundtrack track, not a medley: trial t1000b set it
+#: aside on 2026-12-13. "Main Title", "End Credits" and "Opening Theme"
+#: name a cue; a slash joining one to a song does not join two songs.
+_CUE_LABEL_RE = re.compile(
+    r"^(?:main|end|opening|closing|title|credit|credits)\s+"
+    r"(?:title|titles|theme|themes|credit|credits|music|score)\b"
+    r"|^(?:prologue|epilogue|overture|prelude|interlude|finale|suite)\b",
+    re.IGNORECASE,
+)
 # One song each (Grey's test vault, 2026-11-04): "Jesus in 3/4 Time" (a time
 # signature) and "What Goes Around.../...Comes Around" (one line carried on).
 _NOT_A_JOIN_RE = re.compile(
@@ -140,7 +150,8 @@ def is_medley(title: str) -> bool:
     t = title or ""
     # "Song - Live/Edit" is a label, not two songs (CodeRabbit, review of #271).
     parts = _NOT_A_JOIN_RE.sub(" ", strip_label_suffix(strip_bracketed(t))).split("/")
-    joined = len(parts) > 1 and all(_WORD_RE.search(p) for p in parts)
+    score_cue = any(_CUE_LABEL_RE.search(p.strip()) for p in parts)
+    joined = len(parts) > 1 and all(_WORD_RE.search(p) for p in parts) and not score_cue
     return bool(_MEDLEY_RE.search(t) or (joined and not _CLASSICAL_RE.search(t)))
 
 
