@@ -119,3 +119,24 @@ def test_a_preview_asks_nobody(ctx, monkeypatch):
     monkeypatch.setattr(tc, "recording_title", boom)
     ctx.dry_run = True
     tc.TitleCompleteStage().execute(ctx)
+
+
+def test_the_recording_lookup_uses_public_mb_get(monkeypatch):
+    calls = []
+
+    def fake_mb_get(path, params):
+        calls.append((path, params))
+        return {"title": "Under the Bridge"}
+
+    monkeypatch.setattr(tc, "mb_get", fake_mb_get)
+    assert tc.recording_title("mb-rhcp") == "Under the Bridge"
+    assert calls == [("recording/mb-rhcp", {})]
+
+
+def test_a_recording_lookup_error_is_unavailable(monkeypatch):
+    def down(path, params):
+        raise OSError("offline")
+
+    monkeypatch.setattr(tc, "mb_get", down)
+    with pytest.raises(Unavailable):
+        tc.recording_title("mb-rhcp")

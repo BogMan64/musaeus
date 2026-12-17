@@ -641,10 +641,9 @@ def check_and_repair_filesystem(dest_root: Path, run=subprocess.run) -> tuple[Pa
     except _StillBeingChecked:
         raise
     except UsbTargetError:
-        try:
+        # The check's own error is the one to report.
+        with contextlib.suppress(UsbTargetError):
             _remount(partition, run)
-        except UsbTargetError:
-            pass  # the check's own error is the one to report
         raise
     return _remount(partition, run) / inside, said
 
@@ -1131,7 +1130,7 @@ def read_sync_manifest(dest_root: Path) -> dict[str, tuple[int, int]]:
 
 def update_sync_manifest(dest_root: Path, source_root: Path, done: list[Path]) -> None:
     """Record the source version of every file now right on the stick."""
-    entries = {k: v for k, v in read_sync_manifest(dest_root).items()}
+    entries = dict(read_sync_manifest(dest_root))
     names: dict[str, str] = {}
     for src in done:
         rel = src.relative_to(source_root).as_posix()
@@ -1141,7 +1140,9 @@ def update_sync_manifest(dest_root: Path, source_root: Path, done: list[Path]) -
     _write_text_owned(
         dest_root,
         dest_root / _SYNC_MANIFEST,
-        "".join(f"{names.get(k, k)}\t{size}\t{mtime}\n" for k, (size, mtime) in sorted(entries.items())),
+        "".join(
+            f"{names.get(k, k)}\t{size}\t{mtime}\n" for k, (size, mtime) in sorted(entries.items())
+        ),
     )
 
 
@@ -1198,7 +1199,10 @@ def plan_sync(
         rel = p.relative_to(dest_root)
         if _is_hidden(rel) or not p.is_file():
             continue
-        if p.name.endswith(_PART_SUFFIX) and Path(p.name[: -len(_PART_SUFFIX)]).suffix.lower() in kinds:
+        if (
+            p.name.endswith(_PART_SUFFIX)
+            and Path(p.name[: -len(_PART_SUFFIX)]).suffix.lower() in kinds
+        ):
             plan.delete.append(p)  # an interrupted copy
             continue
         if p.suffix.lower() not in kinds:
@@ -1392,7 +1396,11 @@ def _run_sync(
     print(
         f"Sync: {plan.new} new, {plan.changed} changed, {plan.case_only} letter-case renames, "
         f"{len(plan.delete) - plan.case_only} to delete, {plan.unchanged} already right"
-        + (f" ({plan.case_left} differ only in letter case, left as they are: FAT)" if plan.case_left else "")
+        + (
+            f" ({plan.case_left} differ only in letter case, left as they are: FAT)"
+            if plan.case_left
+            else ""
+        )
     )
     for label, paths, root in (
         ("copy", plan.copy, source_root),

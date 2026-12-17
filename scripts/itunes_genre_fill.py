@@ -57,7 +57,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.canon.genre_law import GenreLaw  # noqa: E402
 from musaeus.config import MusicConfig  # noqa: E402
-from musaeus.network_policy import NetworkPolicy, check as network_check, set_policy  # noqa: E402
+from musaeus.network_policy import NetworkPolicy, set_policy  # noqa: E402
+from musaeus.network_policy import check as network_check
 
 _API = "https://itunes.apple.com/search"
 _THROTTLE_S = 3.5  # ~17/min, under the unauthenticated limit
@@ -72,8 +73,11 @@ def fold(name: str) -> str:
 
 def allowed_genres(cfg: MusicConfig) -> set[str]:
     p = cfg.meta_dir / "Genre_Allowed.txt"
-    return {ln.strip() for ln in p.read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.startswith("#")}
+    return {
+        ln.strip()
+        for ln in p.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    }
 
 
 def genre_map(cfg: MusicConfig) -> dict[str, str]:
@@ -94,8 +98,18 @@ def genre_map(cfg: MusicConfig) -> dict[str, str]:
 # "Holiday" for a Blues Brothers covers act on the first live run, and the
 # high-confidence test happily wrote it, because "Holiday" IS in the
 # vocabulary. Rare genres are exactly where a wrong answer hides.
-SUSPICIOUS = frozenset({"Holiday", "Sports", "Comedy", "Children's Music",
-                        "Spoken Word", "Karaoke", "Tribute", "Hypnotherapy"})
+SUSPICIOUS = frozenset(
+    {
+        "Holiday",
+        "Sports",
+        "Comedy",
+        "Children's Music",
+        "Spoken Word",
+        "Karaoke",
+        "Tribute",
+        "Hypnotherapy",
+    }
+)
 
 
 def library_genre(cfg: MusicConfig, artist: str) -> str | None:
@@ -109,9 +123,14 @@ def library_genre(cfg: MusicConfig, artist: str) -> str | None:
     library than a search API is, and it costs no request.
     """
     conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
-    rows = [g for (g,) in conn.execute(
-        "SELECT DISTINCT genre FROM archive WHERE artist=? AND status='CATALOGUED' "
-        "AND genre IS NOT NULL AND trim(genre)!=''", (artist,))]
+    rows = [
+        g
+        for (g,) in conn.execute(
+            "SELECT DISTINCT genre FROM archive WHERE artist=? AND status='CATALOGUED' "
+            "AND genre IS NOT NULL AND trim(genre)!=''",
+            (artist,),
+        )
+    ]
     conn.close()
     return rows[0] if len(rows) == 1 else None
 
@@ -129,14 +148,13 @@ def unknown_artists(cfg: MusicConfig) -> list[tuple[str, int]]:
         "AND artist IS NOT NULL AND trim(artist)!='' GROUP BY artist"
     ).fetchall()
     conn.close()
-    return sorted(((a, n) for a, n in rows if fold(a) not in known),
-                  key=lambda x: -x[1])
+    return sorted(((a, n) for a, n in rows if fold(a) not in known), key=lambda x: -x[1])
 
 
 def ask_itunes(artist: str, timeout: int = 20) -> tuple[str, str] | None:
     """(artistName, primaryGenreName) for the best match, or None."""
-    url = "%s?%s" % (_API, urlencode(
-        {"term": artist, "entity": "musicArtist", "limit": 5}))
+    query = urlencode({"term": artist, "entity": "musicArtist", "limit": 5})
+    url = f"{_API}?{query}"
     network_check(url)
     with urlopen(url, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
@@ -150,10 +168,14 @@ def ask_itunes(artist: str, timeout: int = 20) -> tuple[str, str] | None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--apply", action="store_true",
-                    help="query iTunes and write; without it nothing leaves the machine")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--apply",
+        action="store_true",
+        help="query iTunes and write; without it nothing leaves the machine",
+    )
     ap.add_argument("--limit", type=int, default=0, help="stop after N artists")
     args = ap.parse_args()
 
@@ -162,15 +184,15 @@ def main() -> int:
     gmap = genre_map(cfg)
     todo = unknown_artists(cfg)
     if args.limit:
-        todo = todo[:args.limit]
+        todo = todo[: args.limit]
 
     if not todo:
         print("Every catalogued artist already has a MasterLaw entry. Nothing to do.")
         return 0
-    print("%d artist(s) unknown to MasterLaw" % len(todo))
+    print(f"{len(todo)} artist(s) unknown to MasterLaw")
     if not args.apply:
         for a, n in todo[:20]:
-            print("   %4dt  %s" % (n, a))
+            print(f"   {n:4d}t  {a}")
         print("\nPREVIEW ONLY — no network request was made. Re-run with --apply.")
         return 0
 
@@ -181,39 +203,75 @@ def main() -> int:
         # that settles it and no request is made.
         own = library_genre(cfg, artist)
         if own and own in allowed:
-            high.append({"artist": artist, "genre": own, "tracks": tracks,
-                         "itunes_genre": "(not asked -- the library already agreed)"})
-            print("  [%d/%d] %-34s HIGH (from the library)" % (i, len(todo), artist[:34]))
+            high.append(
+                {
+                    "artist": artist,
+                    "genre": own,
+                    "tracks": tracks,
+                    "itunes_genre": "(not asked -- the library already agreed)",
+                }
+            )
+            print(f"  [{i}/{len(todo)}] {artist[:34]:<34} HIGH (from the library)")
             continue
         try:
             got = ask_itunes(artist)
-        except Exception as exc:                       # noqa: BLE001
-            low.append({"artist": artist, "tracks": tracks, "itunes_artist": "",
-                        "itunes_genre": "", "mapped": "",
-                        "why": "lookup failed: %s" % exc})
+        except Exception as exc:  # noqa: BLE001
+            low.append(
+                {
+                    "artist": artist,
+                    "tracks": tracks,
+                    "itunes_artist": "",
+                    "itunes_genre": "",
+                    "mapped": "",
+                    "why": f"lookup failed: {exc}",
+                }
+            )
             got = None
         if got:
             name, raw = got
             mapped = gmap.get((raw or "").lower(), raw or "")
             exact = fold(name) == fold(artist)
             if exact and mapped in SUSPICIOUS:
-                low.append({"artist": artist, "tracks": tracks, "itunes_artist": name,
-                            "itunes_genre": raw, "mapped": mapped,
-                            "why": "%r is rarely right for a music artist" % mapped})
+                low.append(
+                    {
+                        "artist": artist,
+                        "tracks": tracks,
+                        "itunes_artist": name,
+                        "itunes_genre": raw,
+                        "mapped": mapped,
+                        "why": f"{mapped!r} is rarely right for a music artist",
+                    }
+                )
             elif exact and mapped in allowed:
-                high.append({"artist": artist, "genre": mapped, "tracks": tracks,
-                             "itunes_genre": raw})
+                high.append(
+                    {"artist": artist, "genre": mapped, "tracks": tracks, "itunes_genre": raw}
+                )
             else:
-                low.append({"artist": artist, "tracks": tracks, "itunes_artist": name,
-                            "itunes_genre": raw, "mapped": mapped,
-                            "why": "iTunes returned a different artist" if not exact
-                                   else "%r is not in Genre_Allowed.txt" % mapped})
+                low.append(
+                    {
+                        "artist": artist,
+                        "tracks": tracks,
+                        "itunes_artist": name,
+                        "itunes_genre": raw,
+                        "mapped": mapped,
+                        "why": "iTunes returned a different artist"
+                        if not exact
+                        else f"{mapped!r} is not in Genre_Allowed.txt",
+                    }
+                )
         elif not any(r["artist"] == artist for r in low):
-            low.append({"artist": artist, "tracks": tracks, "itunes_artist": "",
-                        "itunes_genre": "", "mapped": "", "why": "no result"})
-        print("  [%d/%d] %-34s %s" % (i, len(todo), artist[:34],
-                                      "HIGH" if high and high[-1]["artist"] == artist
-                                      else "low"))
+            low.append(
+                {
+                    "artist": artist,
+                    "tracks": tracks,
+                    "itunes_artist": "",
+                    "itunes_genre": "",
+                    "mapped": "",
+                    "why": "no result",
+                }
+            )
+        confidence = "HIGH" if high and high[-1]["artist"] == artist else "low"
+        print(f"  [{i}/{len(todo)}] {artist[:34]:<34} {confidence}")
         if i < len(todo):
             time.sleep(_THROTTLE_S)
 
@@ -224,20 +282,28 @@ def main() -> int:
     if low:
         out = cfg.alac_archive / "ArtistGenreReview.csv"
         with out.open("w", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=["GENRE? (type one)", "artist", "tracks",
-                                               "itunes_artist", "itunes_genre",
-                                               "mapped", "why"])
+            w = csv.DictWriter(
+                fh,
+                fieldnames=[
+                    "GENRE? (type one)",
+                    "artist",
+                    "tracks",
+                    "itunes_artist",
+                    "itunes_genre",
+                    "mapped",
+                    "why",
+                ],
+            )
             w.writeheader()
             for r in low:
                 w.writerow({"GENRE? (type one)": "", **r})
 
-    print("\nHIGH confidence, written to MasterLaw.csv : %d" % len(high))
+    print(f"\nHIGH confidence, written to MasterLaw.csv : {len(high)}")
     for r in high:
-        print("   %-34s %-18s (iTunes said %r)" % (r["artist"][:34], r["genre"],
-                                                   r["itunes_genre"]))
-    print("LOW confidence, for review                : %d" % len(low))
+        print(f"   {r['artist'][:34]:<34} {r['genre']:<18} (iTunes said {r['itunes_genre']!r})")
+    print(f"LOW confidence, for review                : {len(low)}")
     for r in low:
-        print("   %-34s %s" % (r["artist"][:34], r["why"]))
+        print(f"   {r['artist'][:34]:<34} {r['why']}")
     return 0
 
 

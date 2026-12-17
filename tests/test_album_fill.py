@@ -341,14 +341,35 @@ def test_an_unconfirmed_text_album_is_left_empty_and_stamped(env):
     assert note.startswith("itunes:"), "every source was asked"
 
 
+def test_mb_first_release_uses_public_mb_get(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        af,
+        "mb_get",
+        lambda path, params: calls.append((path, params)) or {"first-release-date": "1971-08-14"},
+    )
+    assert af.mb_first_release("rg-1") == "1971-08-14"
+    assert calls == [("release-group/rg-1", {})]
+
+
+def test_mb_first_release_maps_transport_error_to_unavailable(monkeypatch):
+    def down(path, params):
+        raise OSError("offline")
+
+    monkeypatch.setattr(af, "mb_get", down)
+    with pytest.raises(Unavailable):
+        af.mb_first_release("rg-1")
+
+
 def test_musicbrainz_is_asked_for_official_albums_only(monkeypatch):
     """Unfiltered, the first answers for "Brilliant Disguise" on "Tunnel Of Love"
     were all bootlegs, and the studio album was never confirmed (2026-10-22)."""
-    urls = []
+    calls = []
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", lambda url, headers=None: urls.append(url) or {})
+    monkeypatch.setattr(af, "mb_get", lambda path, params: calls.append((path, params)) or {})
     af.mb_confirm("Bruce Springsteen", "Tunnel Of Love", "Brilliant Disguise")
-    query = parse_qs(urlparse(urls[0]).query)["query"][0]
+    assert calls[0][0] == "recording"
+    query = calls[0][1]["query"]
     assert "status:official" in query and "primarytype:album" in query
 
 
@@ -1184,14 +1205,14 @@ def test_a_joint_credit_that_finds_nothing_is_asked_by_its_first_name(
                          "release-group": {"primary-type": "Album", "secondary-types": []}}]}  # fmt: skip
     asked = []
 
-    def _mb(url, headers=None):
-        query = parse_qs(urlparse(url).query)["query"][0]
+    def _mb(path, params):
+        query = params["query"]
         asked.append(query)
         whole = 'artist:"Earth, Wind & Fire"' in query or 'artist:"Paul McCartney"' in query
         return {"recordings": [rec] if whole else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     if artist.startswith("Earth"):
         rec["artist-credit"] = [{"name": "Earth, Wind & Fire"}]
     ok, _ = af.mb_confirm(artist, "Red Rose Speedway", "My Love")
@@ -1219,13 +1240,13 @@ def test_words_in_brackets_are_asked_again_as_plain_words(monkeypatch):
     whole = [dict(stripped[1], score=100)]
     asked = []
 
-    def _mb(url, headers=None):
-        query = parse_qs(urlparse(url).query)["query"][0]
+    def _mb(path, params):
+        query = params["query"]
         asked.append(query)
         return {"recordings": whole if "We Salute You" in query else stripped}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     ok, why = af.mb_confirm("AC/DC", name, name)
     assert ok and len(asked) == 2, why
 
@@ -1263,12 +1284,12 @@ def test_every_name_of_the_arriving_credit_must_be_credited(arriving, credited, 
 def test_a_name_without_brackets_is_asked_once(monkeypatch):
     asked = []
 
-    def _mb(url, headers=None):
-        asked.append(url)
+    def _mb(path, params):
+        asked.append((path, params))
         return {"recordings": []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     assert af.mb_confirm("Toto", "Toto IV", "Rosanna")[0] is False and len(asked) == 1
 
 
@@ -1279,12 +1300,12 @@ def test_a_retry_by_first_name_needs_every_name_of_the_credit(monkeypatch):
              "releases": [{"title": "All 'N All", "status": "Official", "date": "1977",
                            "release-group": {"primary-type": "Album", "secondary-types": []}}]}  # fmt: skip
 
-    def _mb(url, headers=None):
-        query = parse_qs(urlparse(url).query)["query"][0]
+    def _mb(path, params):
+        query = params["query"]
         return {"recordings": [earth] if 'artist:"Earth"' in query else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     assert af.mb_confirm("Earth, Wind & Fire", "All 'N All", "Fantasy")[0] is False
 
 
@@ -1315,11 +1336,9 @@ def test_a_retry_names_the_same_acts_and_is_not_skipped_by_a_stray_hit(
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
     monkeypatch.setattr(
         af,
-        "get_json",
-        lambda url, headers=None: {
-            "recordings": full
-            if f'artist:"{credit}"' in parse_qs(urlparse(url).query)["query"][0]
-            else retry
+        "mb_get",
+        lambda path, params: {
+            "recordings": full if f'artist:"{credit}"' in params["query"] else retry
         },
     )
     assert af.mb_confirm(credit, "Album", "Song")[0] is confirmed
@@ -1331,12 +1350,12 @@ def test_a_band_named_with_commas_is_never_split_into_acts(monkeypatch):
     asked = []
     three = _credit_rec("Earth & Wind & Fire")
 
-    def _mb(url, headers=None):
-        asked.append(url)
+    def _mb(path, params):
+        asked.append((path, params))
         return {"recordings": [] if len(asked) == 1 else [three]}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     assert af.mb_confirm("Earth, Wind & Fire", "Album", "Song")[0] is False and len(asked) == 1
 
 
@@ -1366,12 +1385,12 @@ def test_an_act_is_also_asked_by_its_musicbrainz_name(monkeypatch):
     rec = {"score": 100, "title": "Without You", "artist-credit": _named(("Nilsson", "Harry Nilsson", "")),
            "releases": [_rel_on("Nilsson Schmilsson", date="1971")]}  # fmt: skip
 
-    def _mb(url, headers=None):
-        query = parse_qs(urlparse(url).query)["query"][0]
+    def _mb(path, params):
+        query = params["query"]
         return {"recordings": [rec] if 'artistname:"Harry Nilsson"' in query else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     assert af.mb_confirm("Harry Nilsson", "Nilsson Schmilsson", "Without You")[0]
 
 
@@ -1399,12 +1418,12 @@ def test_a_joint_credit_is_confirmed_by_a_credit_naming_only_its_acts(
 ):
     rec = {"score": 100, "title": "Song", "artist-credit": credit, "releases": [_rel_on("Album")]}
 
-    def _mb(url, headers=None):
-        query = parse_qs(urlparse(url).query)["query"][0]
+    def _mb(path, params):
+        query = params["query"]
         return {"recordings": [] if f'artist:"{arriving}"' in query else [rec]}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     assert af.mb_confirm(arriving, "Album", "Song")[0] is ok
 
 
@@ -1536,12 +1555,12 @@ def test_a_title_with_a_dropped_g_is_asked_again_spelled_out(monkeypatch):
     rec = {"score": 100, "title": "(Putting Up With) The Joneses",
            "artist-credit": [{"name": "Spirit of the West"}], "releases": [_rel_on("Save This House")]}  # fmt: skip
 
-    def _mb(url, headers=None):
-        query = parse_qs(urlparse(url).query)["query"][0]
+    def _mb(path, params):
+        query = params["query"]
         return {"recordings": [rec] if "Putting Up With The Joneses" in query else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     ok, _ = af.mb_confirm("Spirit Of The West", "Save This House", "Puttin' Up With The Joneses")
     assert ok
 
@@ -1583,13 +1602,13 @@ def test_a_joint_credit_is_asked_again_with_its_title_spelled_out(monkeypatch):
     rec = {"score": 100, "title": "(Putting Up With) The Joneses",
            "artist-credit": [{"name": "Spirit of the West"}], "releases": [_rel_on("Save This House")]}  # fmt: skip
 
-    def _mb(url, headers=None):
-        query = parse_qs(urlparse(url).query)["query"][0]
+    def _mb(path, params):
+        query = params["query"]
         both = 'artist:"Spirit Of The West"' in query and "Putting Up With The Joneses" in query
         return {"recordings": [rec] if both else []}
 
     monkeypatch.setattr(af.time, "sleep", lambda *_: None)
-    monkeypatch.setattr(af, "get_json", _mb)
+    monkeypatch.setattr(af, "mb_get", _mb)
     ok, _ = af.mb_confirm(
         "Spirit Of The West, Guest Fiddler", "Save This House", "Puttin' Up With The Joneses"
     )

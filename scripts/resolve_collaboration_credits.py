@@ -34,6 +34,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import shutil
 import sqlite3
@@ -133,7 +134,7 @@ def main() -> int:
         print(f"  ... and {len(plan) - 20} more")
 
     if skipped_bands:
-        print(f"\n  SKIPPED — \"X, The Y\" looks like one act, not a credit ({len(skipped_bands)}):")
+        print(f'\n  SKIPPED — "X, The Y" looks like one act, not a credit ({len(skipped_bands)}):')
         for c in sorted(skipped_bands)[:10]:
             print(f"    {c}")
         if len(skipped_bands) > 10:
@@ -158,22 +159,29 @@ def main() -> int:
         # only from the USB2 mirror.
         dst = unique_path(dst)
         dst_dir.mkdir(parents=True, exist_ok=True)
-        conn.execute("UPDATE archive SET artist=?, file_path=? WHERE id=?",
-                     (winner, str(dst), r["id"]))
+        conn.execute(
+            "UPDATE archive SET artist=?, file_path=? WHERE id=?", (winner, str(dst), r["id"])
+        )
         shutil.move(str(src), str(dst))
         conn.execute(
             "INSERT INTO events (run_id,event_type,file_path,old_value,new_value,stage,note) "
             "VALUES (?,?,?,?,?,?,?)",
-            ("collab-resolve", "COLLAB_CREDIT_RESOLVED", str(dst), r["artist"], winner,
-             "manual", "assigned to the most-held component artist; owner rule 2026-08-24"))
+            (
+                "collab-resolve",
+                "COLLAB_CREDIT_RESOLVED",
+                str(dst),
+                r["artist"],
+                winner,
+                "manual",
+                "assigned to the most-held component artist; owner rule 2026-08-24",
+            ),
+        )
         conn.commit()
         conn.commit()
         moved += 1
         for d in (album_dir, artist_dir):
-            try:
+            with contextlib.suppress(OSError):
                 d.rmdir()
-            except OSError:
-                pass
     conn.commit()
     print(f"\napplied: {moved} track(s) reassigned")
     conn.close()

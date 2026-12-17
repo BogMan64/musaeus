@@ -115,7 +115,9 @@ def is_studio_album(rg: ReleaseGroup) -> bool:
     return not excluded_because(rg)
 
 
-def partition(groups: list[ReleaseGroup]) -> tuple[list[ReleaseGroup], list[tuple[ReleaseGroup, str]]]:
+def partition(
+    groups: list[ReleaseGroup],
+) -> tuple[list[ReleaseGroup], list[tuple[ReleaseGroup, str]]]:
     """(studio albums, [(everything else, why)]).
 
     Both halves are returned because the excluded count is the number that

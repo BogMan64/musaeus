@@ -1,5 +1,9 @@
 # MUSAEUS — what is left, in priority order
 
+> **Historical record, as of 2026-10-11 or earlier.** Counts and statuses may
+> not match the current code. For current state see [NOTES.md](../../NOTES.md)
+> and the handover file.
+
 **Rewritten 2026-10-11.** Measured against the live vault the same day. This is the short list.
 
 - The detail is in `MUSAEUS_TODO.md`, section "State on 2026-10-11".

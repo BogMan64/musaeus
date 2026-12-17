@@ -62,23 +62,19 @@ Design differences from the ORPHEUS original:
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import shutil
 import time
 import urllib.error
 from pathlib import Path
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 from ..context import RunContext, StageResult
 from ..filing import load as filing_load
 from ..mb_pacing import MB_RATE_S
-from ..net import user_agent
 from ..network_policy import NetworkDenied
-from ..network_policy import check as _network_check
 from .base import BaseStage
+from .mb_enrich import mb_get
 from .normalize import stored_artist, stored_title
 from .organize import _is_collision_name_for, library_relpath, unique_path
 
@@ -105,9 +101,7 @@ _VARIOUS_PREFIX_FORMS = frozenset({"various artists", "various artist"})
 # "Artist - Title [Real Artist]" or "Artist - Title [Real Artist-Label]"
 _BRACKET_RE = re.compile(r"\[([^\]]+)\]")
 
-_MB_BASE = "https://musicbrainz.org/ws/2"
 _MB_RATE_LIMIT_S = MB_RATE_S
-_MB_TIMEOUT_S = 15
 
 
 def is_various(artist: str) -> bool:
@@ -338,23 +332,15 @@ def _lookup_musicbrainz(title: str, album: str = "") -> str:
     """Query MusicBrainz's recording search for the credited artist of a
     track by title (+ album, if known). Returns "" on any failure --
     never raises, matching every other best-effort MB call in this
-    project."""
+    project. Uses the shared public mb_get helper."""
     try:
         query = f'recording:"{title}"'
         if album:
             query += f' AND release:"{album}"'
-        url = f"{_MB_BASE}/recording?" + urlencode({"query": query, "fmt": "json", "limit": "1"})
-        req = Request(url, headers={"User-Agent": user_agent()})
-        # Every lookup asks the gateway first (CLAUDE.md: "may I reach the
-        # network -> musaeus.network_policy"); this one called urlopen
-        # directly (review of slice A).
-        _network_check(_MB_BASE)
-        with urlopen(req, timeout=_MB_TIMEOUT_S) as resp:  # nosec B310
-            data = json.loads(resp.read().decode("utf-8"))
+        data = mb_get("recording", {"query": query, "limit": "1"})
     except (
         NetworkDenied,
         urllib.error.URLError,
-        urllib.error.HTTPError,
         TimeoutError,
         OSError,
     ) as exc:

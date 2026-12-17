@@ -202,9 +202,7 @@ def _gather(conn, cfg) -> dict:  # type: ignore[type-arg]
         d["health_warnings"] = conn.execute(
             f"SELECT COUNT(*) FROM {ACTIVE_ISSUES} WHERE v.severity='warning'"
         ).fetchone()[0]
-        d["health_accepted"] = conn.execute(
-            f"SELECT COUNT(*) FROM {ACCEPTED_ISSUES}"
-        ).fetchone()[0]
+        d["health_accepted"] = conn.execute(f"SELECT COUNT(*) FROM {ACCEPTED_ISSUES}").fetchone()[0]
         d["health_stale"] = conn.execute(
             f"SELECT COUNT(*) FROM {STALE_ISSUES} WHERE a.id IS NULL"
         ).fetchone()[0]

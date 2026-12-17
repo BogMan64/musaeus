@@ -29,12 +29,12 @@ from datetime import datetime, timezone
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
 from ..mb_pacing import MB_RATE_S
-from .album_fill import Unavailable, get_json
+from .album_fill import Unavailable
 from .base import BaseStage
+from .mb_enrich import mb_get
 
 logger = logging.getLogger(__name__)
 
-_MB_RECORDING = "https://musicbrainz.org/ws/2/recording/{}?fmt=json"
 _MB_RATE_S = MB_RATE_S
 #: Shorter than this, "starts with" says nothing ("Lola" is the start of many titles).
 _MIN_TITLE_CHARS = 12
@@ -95,10 +95,8 @@ def completed_title(title: str, mb_title: str) -> str | None:
 def recording_title(mbid: str) -> str | None:
     """The recording's title. Raises Unavailable when MusicBrainz could not be asked."""
     try:
-        data = get_json(_MB_RECORDING.format(mbid))
-    except Unavailable:
-        raise
-    except Exception as exc:  # the network policy's refusal, in a preview
+        data = mb_get(f"recording/{mbid}", {})
+    except Exception as exc:  # transport error or the network policy's refusal
         raise Unavailable(str(exc)) from exc
     title = data.get("title")
     return str(title) if title else None

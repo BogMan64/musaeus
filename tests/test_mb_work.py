@@ -286,13 +286,17 @@ def test_an_album_name_also_on_a_studio_release_is_not_live(releases, album):
 def test_the_lookup_reads_the_releases(monkeypatch):
     data = {"disambiguation": "", "relations": [{"work": {"id": "w1"}}],
             "artist-credit": [{"name": "Bob Dylan"}], "releases": [_rel("Before the Flood", "Live")]}  # fmt: skip
-    asked: list[str] = []
-    monkeypatch.setattr(mw, "get_json", lambda url: asked.append(url) or data)
+    asked: list[tuple[str, dict[str, str]]] = []
+    monkeypatch.setattr(mw, "mb_get", lambda path, params: asked.append((path, params)) or data)
 
     assert mw.recording_works("rec") == (["w1"], "Bob Dylan", {"before the flood"})
     # The releases come only if the lookup asks for them (CodeRabbit, review of #275).
-    assert asked == ["https://musicbrainz.org/ws/2/recording/rec?fmt=json"
-                     "&inc=artist-credits+work-rels+releases+release-groups"]  # fmt: skip
+    assert asked == [
+        (
+            "recording/rec",
+            {"inc": "artist-credits+work-rels+releases+release-groups"},
+        )
+    ]
 
 
 def test_a_studio_copy_matched_to_a_live_recording_stays_studio(ctx, monkeypatch):
@@ -300,7 +304,7 @@ def test_a_studio_copy_matched_to_a_live_recording_stays_studio(ctx, monkeypatch
     "Band On The Run"), because AcoustID matched them to a live recording."""
     data = {"disambiguation": "live, 1972-08-16: Osaka", "relations": [{"work": {"id": "w1"}}],
             "artist-credit": [{"name": "The Police"}], "releases": [_rel("Made in Japan", "Live")]}  # fmt: skip
-    monkeypatch.setattr(mw, "get_json", lambda url: data)
+    monkeypatch.setattr(mw, "mb_get", lambda path, params: data)
     monkeypatch.setattr(mw, "_MB_RATE_S", 0)
 
     mw.MBWorkStage().execute(ctx)
@@ -314,12 +318,13 @@ def test_a_live_album_past_the_listed_releases_still_counts(monkeypatch):
     pages = {0: {"releases": listed[:20], "release-count": 26},
              20: {"releases": [*listed[20:], _rel("Before the Flood", "Live")], "release-count": 26}}  # fmt: skip
 
-    def get(url):
-        if "/recording/" in url:
+    def get(path, params):
+        if path == "recording/rec":
             return {"disambiguation": "", "relations": [], "artist-credit": [], "releases": listed}
-        return pages[int(url.rsplit("offset=", 1)[1])]
+        assert path == "release"
+        return pages[int(params["offset"])]
 
-    monkeypatch.setattr(mw, "get_json", get)
+    monkeypatch.setattr(mw, "mb_get", get)
     monkeypatch.setattr(mw, "_MB_RATE_S", 0)
 
     assert mw.album_key("Before The Flood") in mw.recording_works("rec")[2]

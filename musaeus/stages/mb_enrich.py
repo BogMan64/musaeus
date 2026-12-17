@@ -224,7 +224,7 @@ def _search_artist(artist_name: str) -> tuple[str, str] | None:
 
 
 def mb_get(path: str, params: dict[str, str]) -> dict:
-    """Public MusicBrainz GET for scripts; the pipeline calls this too."""
+    """Public MusicBrainz GET for scripts and pipeline stages."""
     return _mb_get(path, params)
 
 

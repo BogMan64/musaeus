@@ -46,6 +46,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import shutil
 import sqlite3
 import sys
@@ -69,7 +70,6 @@ CFG = get_config()
 VAULT = CFG.vault_root
 DB = CFG.db_path
 CANON = CFG.meta_dir / "Composer_Canon.tsv"
-
 
 
 def main() -> int:
@@ -137,16 +137,21 @@ def main() -> int:
         conn.execute(
             "INSERT INTO events (run_id,event_type,file_path,old_value,new_value,stage,note) "
             "VALUES (?,?,?,?,?,?,?)",
-            ("classical-composer", "ARTIST_SET_TO_COMPOSER", str(dst), r["artist"], comp,
-             "manual", "classical filed under composer per owner ruling 2026-08-24"),
+            (
+                "classical-composer",
+                "ARTIST_SET_TO_COMPOSER",
+                str(dst),
+                r["artist"],
+                comp,
+                "manual",
+                "classical filed under composer per owner ruling 2026-08-24",
+            ),
         )
         conn.commit()
         moved += 1
         for d in (album_dir, artist_dir):
-            try:
+            with contextlib.suppress(OSError):
                 d.rmdir()
-            except OSError:
-                pass
     conn.commit()
     print(f"\napplied: {moved} track(s) refiled under their composer")
     conn.close()

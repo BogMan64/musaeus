@@ -8,7 +8,9 @@ should need MusicBrainz to be checkable.
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -148,7 +150,7 @@ class TestMatching:
         assert [g.album for g in gaps] == ["Stereo"]
 
     def test_a_bracket_with_real_words_is_kept(self):
-        """"(Just When I Thought I Was Over You)" is part of the title, not an
+        """ "(Just When I Thought I Was Over You)" is part of the title, not an
         edition. Only brackets made entirely of edition words are removed."""
         gaps, matched = find_gaps(
             "X", {"Here I Am (Just When I Thought I Was Over You)"}, [rg("Here I Am")]
@@ -157,7 +159,7 @@ class TestMatching:
         assert not matched
 
     def test_a_dash_tail_that_is_not_an_edition_survives(self):
-        """"Zuma - Live Rust" must not lose its tail to the dash rule."""
+        """ "Zuma - Live Rust" must not lose its tail to the dash rule."""
         gaps, _ = find_gaps("X", {"Zuma - Live Rust"}, [rg("Zuma")])
         assert [g.album for g in gaps] == ["Zuma"]
 
@@ -166,7 +168,9 @@ class TestMatching:
         assert not gaps
 
     def test_a_real_gap_is_reported(self):
-        gaps, matched = find_gaps("Springsteen", {"Born to Run"}, [rg("Born to Run"), rg("Nebraska", date="1982")])
+        gaps, matched = find_gaps(
+            "Springsteen", {"Born to Run"}, [rg("Born to Run"), rg("Nebraska", date="1982")]
+        )
         assert [g.album for g in gaps] == ["Nebraska"]
         assert gaps[0].year == 1982
         assert len(matched) == 1
@@ -262,7 +266,10 @@ def _fixture_db(tmp_path: Path) -> Path:
     )
     rows = [
         # album-oriented: 3 albums, 6 tracks
-        *[("Big Artist", f"Album {i}", "CATALOGUED", "mbid-big", "Big Artist", "Rock") for i in (1, 1, 2, 2, 3, 3)],
+        *[
+            ("Big Artist", f"Album {i}", "CATALOGUED", "mbid-big", "Big Artist", "Rock")
+            for i in (1, 1, 2, 2, 3, 3)
+        ],
         # one-track artist: the 277-artist majority
         ("Tiny Artist", "Some Album", "CATALOGUED", "", "", "Rock"),
         # plenty of tracks but all on a playlist -- no real album
@@ -324,7 +331,10 @@ class TestEligibility:
             # "The Beatles", and the cache key below moved with it: archive.artist
             # migrated to natural form on 2026-09-16. Leaving the sort form here
             # would have kept testing a shape the library no longer stores.
-            [("The Beatles", f"Album {i}", "CATALOGUED", "", "", "Rock") for i in (1, 1, 2, 2, 3, 3)],
+            [
+                ("The Beatles", f"Album {i}", "CATALOGUED", "", "", "Rock")
+                for i in (1, 1, 2, 2, 3, 3)
+            ],
         )
         conn.commit()
         conn.close()
@@ -392,3 +402,158 @@ class TestGapDataclass:
         g = Gap(artist="A", album="B", mbid="m", year=1970)
         assert (g.artist, g.album, g.mbid, g.year) == ("A", "B", "m", 1970)
         assert g.may_be_covered_by_compilation is False
+
+
+class TestStandaloneFallback:
+    def test_mb_fallback_rate_limit_and_http_wrapper(self, tmp_path):
+        """Without MUSAEUS on the path, mb.py keeps its own 1.6 s pace and HTTP client."""
+        script = textwrap.dedent(
+            """\
+            import importlib.util
+            import sys
+            import tempfile
+            import urllib.error
+            import urllib.request
+            from pathlib import Path
+
+            assert importlib.util.find_spec("musaeus") is None
+            sys.path[:] = [
+                str(Path(sys.argv[1])),
+                *(p for p in sys.path if not (Path(p or ".") / "musaeus").exists()),
+            ]
+            assert importlib.util.find_spec("musaeus") is None
+
+            import discography.mb as mb
+
+            assert mb.IMPLEMENTATION == "builtin", (mb.IMPLEMENTATION, mb.IMPORT_ERROR)
+            assert mb._musaeus_get is None
+            assert mb.RATE_LIMIT_S == 1.6
+            assert mb.IMPORT_ERROR and "musaeus" in mb.IMPORT_ERROR.lower()
+            assert "standalone fallback" in mb.provenance()
+
+            sleeps = []
+            requests = []
+
+            class Reply:
+                def __init__(self, payload):
+                    self.payload = payload
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self):
+                    return self.payload
+
+            def retry_then_ok(req, timeout=None):
+                requests.append((req, timeout))
+                if len(requests) == 1:
+                    raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, None)
+                if len(requests) == 2:
+                    raise urllib.error.HTTPError(req.full_url, 429, "slow down", {}, None)
+                return Reply(b'{"release-groups": [{"id": "rg-1"}]}')
+
+            original_urlopen = urllib.request.urlopen
+            mb.time.sleep = sleeps.append
+            mb.urllib.request.urlopen = retry_then_ok
+            try:
+                data = mb._fallback_get("release-group", {"artist": "abc", "limit": "100"})
+            finally:
+                mb.urllib.request.urlopen = original_urlopen
+            assert data == {"release-groups": [{"id": "rg-1"}]}
+            assert sleeps == [5.0, 10.0]
+            assert len(requests) == 3
+            req, timeout = requests[0]
+            assert timeout == 30
+            assert req.full_url == (
+                "https://musicbrainz.org/ws/2/release-group"
+                "?artist=abc&limit=100&fmt=json"
+            )
+            assert req.get_header("User-agent") == mb._FALLBACK_UA
+
+            sleeps.clear()
+            requests.clear()
+
+            def forbidden(req, timeout=None):
+                requests.append((req, timeout))
+                raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
+
+            mb.urllib.request.urlopen = forbidden
+            try:
+                try:
+                    mb._fallback_get("release-group", {"artist": "abc"})
+                except mb.Unavailable as exc:
+                    assert "refused the request (403)" in str(exc)
+                else:
+                    raise AssertionError("403 did not raise Unavailable")
+            finally:
+                mb.urllib.request.urlopen = original_urlopen
+            assert len(requests) == 1
+            assert sleeps == []
+
+            sleeps.clear()
+            requests.clear()
+
+            def always_503(req, timeout=None):
+                requests.append((req, timeout))
+                raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, None)
+
+            mb.urllib.request.urlopen = always_503
+            try:
+                try:
+                    mb._fallback_get("release-group", {"artist": "abc"})
+                except mb.Unavailable as exc:
+                    assert "HTTP 503" in str(exc)
+                else:
+                    raise AssertionError("exhausted 503 retries did not raise Unavailable")
+            finally:
+                mb.urllib.request.urlopen = original_urlopen
+            assert len(requests) == 3
+            assert sleeps == [5.0, 10.0]
+
+            sleeps.clear()
+            requests.clear()
+            mb.time.monotonic = lambda: 100.0
+
+            def get_ok(req, timeout=None):
+                requests.append((req, timeout))
+                return Reply(
+                    b'{"release-groups": [{"id": "rg-1", "title": "Album", '
+                    b'"primary-type": "Album"}], "release-group-count": 1}'
+                )
+
+            mb.urllib.request.urlopen = get_ok
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    client = mb.MusicBrainz(cache=mb.ReleaseGroupCache(Path(tmp) / "mb.db"))
+                    try:
+                        assert client.sleep_s == 1.6
+                        client._last = 100.0
+                        groups = client.release_groups("artist-1")
+                        assert sleeps == [1.6], sleeps
+                        assert client.calls == 1
+                        assert [(g.mbid, g.title, g.primary_type) for g in groups] == [
+                            ("rg-1", "Album", "Album")
+                        ]
+                        assert len(requests) == 1
+                        assert requests[0][1] == 30
+                        assert requests[0][0].get_header("User-agent") == mb._FALLBACK_UA
+                        assert "artist=artist-1" in requests[0][0].full_url
+                        assert "limit=100" in requests[0][0].full_url
+                        assert "offset=0" in requests[0][0].full_url
+                    finally:
+                        client.close()
+            finally:
+                mb.urllib.request.urlopen = original_urlopen
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-S", "-c", script, str(Path(__file__).resolve().parent.parent)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr

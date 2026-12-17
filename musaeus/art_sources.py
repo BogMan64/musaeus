@@ -97,6 +97,7 @@ def _get(url: str, *, accept: str | None = None) -> bytes | None:
 
 
 def _get_json(url: str) -> dict | None:
+    """JSON GET for the non-MusicBrainz art and metadata sources."""
     raw = _get(url, accept="application/json")
     if raw is None:
         return None
@@ -420,8 +421,21 @@ def fetch_coverartarchive(artist: str, album: str, asked: Asked | None = None) -
     asked = asked or Asked(artist)
     if not artist or not album:
         return None
-    q = quote(f'artist:"{artist}" AND releasegroup:"{album}"')
-    data = _get_json(f"https://musicbrainz.org/ws/2/release-group?query={q}&limit=3&fmt=json")
+    # Imported here, not at module level: stages/__init__ loads stages that
+    # import art_sources, so a top-level import would create a cycle.
+    from .stages.mb_enrich import mb_get
+
+    query = f'artist:"{artist}" AND releasegroup:"{album}"'
+    data: dict | None
+    try:
+        data = mb_get("release-group", {"query": query, "limit": "3"})
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 404):
+            data = None
+        else:
+            raise ArtUnavailable(redact(str(exc))) from None
+    except Exception as exc:
+        raise ArtUnavailable(redact(str(exc))) from None
     time.sleep(_MB_RATE_S)
     if not data:
         return None

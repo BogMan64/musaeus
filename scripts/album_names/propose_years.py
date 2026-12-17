@@ -215,11 +215,7 @@ def choose_musicbrainz(groups: list[dict], artist: str, album: str) -> YearAnswe
             continue
         credits = group.get("artist-credit") or []
         names = [
-            (
-                credit.get("name")
-                or (credit.get("artist") or {}).get("name")
-                or ""
-            ).strip()
+            (credit.get("name") or (credit.get("artist") or {}).get("name") or "").strip()
             for credit in credits
         ]
         if not any(name and act_key(name) == act_key(artist) for name in names):
@@ -250,9 +246,7 @@ def choose_itunes(results: list[dict], artist: str, album: str) -> YearAnswer:
     return _answer_from_candidates(candidates, "iTunes")
 
 
-def deezer_matching_items(
-    items: list[dict], artist: str, album: str
-) -> list[dict]:
+def deezer_matching_items(items: list[dict], artist: str, album: str) -> list[dict]:
     """Deezer search rows that match both the artist and the album name."""
     wanted = act_key(artist)
     matches: list[dict] = []
@@ -332,11 +326,7 @@ def verdict(answers: dict[str, YearAnswer]) -> tuple[str, str, str]:
     if ranked[0][1] >= 2 and (len(ranked) == 1 or ranked[1][1] < ranked[0][1]):
         year = ranked[0][0]
         agreeing = [s for s in SOURCES if valid.get(s) == year]
-        others = [
-            f"{s}={valid[s]}"
-            for s in SOURCES
-            if s in valid and valid[s] != year
-        ]
+        others = [f"{s}={valid[s]}" for s in SOURCES if s in valid and valid[s] != year]
         note = "Agreed by: " + ", ".join(agreeing)
         if others:
             note += "; other: " + ", ".join(others)
@@ -365,7 +355,11 @@ def _fetch_with_retry(fn):
         return fn()
     except Exception as exc:  # noqa: BLE001 - keep the source boundary explicit
         message = str(exc)
-        if "429" not in message and "503" not in message and "temporarily unavailable" not in message.lower():
+        if (
+            "429" not in message
+            and "503" not in message
+            and "temporarily unavailable" not in message.lower()
+        ):
             raise
         time.sleep(5)
         return fn()
@@ -409,8 +403,7 @@ class Sources:
 
     def musicbrainz(self, artist: str, album: str) -> YearAnswer:
         query = (
-            f'releasegroup:"{_query_text(album)}" '
-            f'AND artist:"{_query_text(natural_form(artist))}"'
+            f'releasegroup:"{_query_text(album)}" AND artist:"{_query_text(natural_form(artist))}"'
         )
         self.throttle.wait("musicbrainz")
         try:
@@ -441,9 +434,7 @@ class Sources:
         self.throttle.wait("deezer")
         try:
             data = _fetch_with_retry(
-                lambda: af.get_json(
-                    f"{_DEEZER_SEARCH_URL}?{_deezer_search_params(artist, album)}"
-                )
+                lambda: af.get_json(f"{_DEEZER_SEARCH_URL}?{_deezer_search_params(artist, album)}")
             )
         except Exception as exc:  # noqa: BLE001
             raise SourceUnavailable(_short_error(exc)) from None
@@ -457,9 +448,7 @@ class Sources:
             self.throttle.wait("deezer")
             try:
                 detail = _fetch_with_retry(
-                    lambda album_id=album_id: af.get_json(
-                        _DEEZER_ALBUM_URL.format(album_id)
-                    )
+                    lambda album_id=album_id: af.get_json(_DEEZER_ALBUM_URL.format(album_id))
                 )
             except Exception as exc:  # noqa: BLE001
                 # One edition failing must not throw away another edition's
@@ -478,14 +467,10 @@ class Sources:
         if not (self.discogs_key and self.discogs_secret):
             raise SourceUnavailable("Discogs credentials are not configured")
         self.throttle.wait("discogs")
-        headers = {
-            "Authorization": f"Discogs key={self.discogs_key}, secret={self.discogs_secret}"
-        }
+        headers = {"Authorization": f"Discogs key={self.discogs_key}, secret={self.discogs_secret}"}
         try:
             data = _fetch_with_retry(
-                lambda: af.get_json(
-                    f"{_DISCOGS_URL}?{_discogs_params(artist, album)}", headers
-                )
+                lambda: af.get_json(f"{_DISCOGS_URL}?{_discogs_params(artist, album)}", headers)
             )
         except Exception as exc:  # noqa: BLE001
             raise SourceUnavailable(_short_error(exc)) from None
@@ -515,9 +500,7 @@ def cache_open(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def cache_get(
-    conn: sqlite3.Connection, artist: str, album: str, source: str
-) -> YearAnswer | None:
+def cache_get(conn: sqlite3.Connection, artist: str, album: str, source: str) -> YearAnswer | None:
     row = conn.execute(
         "SELECT year, detail FROM answer WHERE artist=? AND album=? AND source=?",
         (natural_form(artist), album, source),
@@ -617,9 +600,7 @@ def _row_result(
     else:
         confidence, proposed, note = verdict(answers)
     evidence = "; ".join(
-        answers[source].detail
-        for source in SOURCES
-        if source in answers and answers[source].detail
+        answers[source].detail for source in SOURCES if source in answers and answers[source].detail
     )
     source_errors = "; ".join(
         f"{source}: {errors[source]}" for source in SOURCES if source in errors
@@ -742,9 +723,7 @@ def main(argv: list[str] | None = None) -> int:
                         fail_streak[source] = 0
                         answers[source] = answer
                         cache_put(cache, target["artist"], album, source, answer)
-                sibling_years = sorted(
-                    siblings.get(_sibling_key(target["artist"], album), set())
-                )
+                sibling_years = sorted(siblings.get(_sibling_key(target["artist"], album), set()))
                 rows.append(_row_result(target, answers, errors, sibling_years))
                 if n % 5 == 0 or n == len(targets):
                     print(f"  {n:,}/{len(targets):,} processed", flush=True)

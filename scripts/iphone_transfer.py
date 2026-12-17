@@ -27,6 +27,7 @@ shown.
     python3 scripts/iphone_transfer.py            # check, then print the steps
     python3 scripts/iphone_transfer.py --wipe     # include the clear-first line
 """
+
 from __future__ import annotations
 
 import argparse
@@ -63,12 +64,15 @@ def _run(cmd: list[str], timeout: int = 10) -> tuple[int, str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--wipe", action="store_true",
-                    help="include the line that clears the phone folder first")
-    ap.add_argument("--mount", default=str(Path.home() / "iphone"),
-                    help="where to mount (default: ~/iphone)")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--wipe", action="store_true", help="include the line that clears the phone folder first"
+    )
+    ap.add_argument(
+        "--mount", default=str(Path.home() / "iphone"), help="where to mount (default: ~/iphone)"
+    )
     args = ap.parse_args()
 
     cfg = MusicConfig.from_env()

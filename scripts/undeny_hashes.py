@@ -39,11 +39,15 @@ from musaeus.db import undeny_hash  # noqa: E402
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument(
         "ids", type=Path, help="file of archive ids, or hash:<fingerprint> lines, one per line"
     )
-    ap.add_argument("--reason", required=True, help="why the ruling is being reversed; recorded on every event")
+    ap.add_argument(
+        "--reason", required=True, help="why the ruling is being reversed; recorded on every event"
+    )
     ap.add_argument("--execute", action="store_true", help="actually lift (default: dry run)")
     args = ap.parse_args()
 
@@ -72,7 +76,9 @@ def main() -> int:
             n_absent += 1
             continue
         h = row["audio_hash"]
-        denied = led.execute("SELECT reason, denied_at FROM denied_hashes WHERE audio_hash=?", (h,)).fetchone()
+        denied = led.execute(
+            "SELECT reason, denied_at FROM denied_hashes WHERE audio_hash=?", (h,)
+        ).fetchone()
         label = f"id={i}  {row['artist']} - {row['title']}"
         if denied is None:
             print(f"  {label}: not on the deny list -- nothing to lift")
@@ -85,8 +91,15 @@ def main() -> int:
             conn.execute(
                 "INSERT INTO events (run_id, ts, event_type, file_path, old_value, new_value, note) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (run_id, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), "UNDENIED_BY_REVIEW",
-                 row["file_path"], h, "", f"{args.reason} [was denied: {was}]"),
+                (
+                    run_id,
+                    datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                    "UNDENIED_BY_REVIEW",
+                    row["file_path"],
+                    h,
+                    "",
+                    f"{args.reason} [was denied: {was}]",
+                ),
             )
         n_lifted += 1
     for h in hashes:
@@ -112,9 +125,15 @@ def main() -> int:
             conn.execute(
                 "INSERT INTO events (run_id, ts, event_type, file_path, old_value, new_value, note) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (run_id, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), "UNDENIED_BY_REVIEW",
-                 lifted.get("source_path") or "", h, "",
-                 f"{args.reason} [was denied: {lifted['reason']} ({lifted['denied_at']})]"),
+                (
+                    run_id,
+                    datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                    "UNDENIED_BY_REVIEW",
+                    lifted.get("source_path") or "",
+                    h,
+                    "",
+                    f"{args.reason} [was denied: {lifted['reason']} ({lifted['denied_at']})]",
+                ),
             )
         n_lifted += 1
     if args.execute:
@@ -122,9 +141,11 @@ def main() -> int:
         conn.commit()
     led.close()
     conn.close()
-    print(f"\n{'LIFTED' if args.execute else 'DRY RUN'}: {n_lifted} deny entr{'y' if n_lifted == 1 else 'ies'}"
-          + (f", {n_not_denied} track(s) not on the deny list" if n_not_denied else "")
-          + (f", {n_absent} id(s) with no catalogue row or no fingerprint" if n_absent else ""))
+    print(
+        f"\n{'LIFTED' if args.execute else 'DRY RUN'}: {n_lifted} deny entr{'y' if n_lifted == 1 else 'ies'}"
+        + (f", {n_not_denied} track(s) not on the deny list" if n_not_denied else "")
+        + (f", {n_absent} id(s) with no catalogue row or no fingerprint" if n_absent else "")
+    )
     return 0
 
 

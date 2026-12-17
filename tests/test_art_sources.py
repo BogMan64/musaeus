@@ -197,15 +197,22 @@ def _sources(monkeypatch, itunes=(), deezer=(), tracks=None, groups=()):
         if "api.deezer.com/album/" in url:
             aid = url.split("/album/")[1].split("/")[0]
             return {"data": [{"artist": {"name": a}} for a in tracks.get(aid, [])]}
-        if "musicbrainz.org" in url:
-            return {"release-groups": list(groups)}
         raise AssertionError(url)
+
+    def fake_mb_get(path, params):
+        assert path == "release-group"
+        assert 'artist:"' in params["query"] and "releasegroup:" in params["query"]
+        assert params["limit"] == "3"
+        return {"release-groups": list(groups)}
 
     def fake_get(url, accept=None):
         fetched.append(url)
         return _png(1200, 1200)
 
+    from musaeus.stages import mb_enrich
+
     monkeypatch.setattr(A, "_get_json", fake_json)
+    monkeypatch.setattr(mb_enrich, "mb_get", fake_mb_get)
     monkeypatch.setattr(A, "_get", fake_get)
     monkeypatch.setattr(A.time, "sleep", lambda s: None)
     return fetched
@@ -301,6 +308,18 @@ def test_cover_art_archive_skips_another_acts_release_group(monkeypatch):
     got.clear()
     assert A.fetch_coverartarchive("Wings", "Greatest Hits")
     assert got == ["https://coverartarchive.org/release-group/right/front"]
+
+
+def test_cover_art_archive_reports_mb_failure_as_unavailable(monkeypatch):
+    from musaeus.stages import mb_enrich
+
+    def down(path, params):
+        raise OSError("offline")
+
+    monkeypatch.setattr(mb_enrich, "mb_get", down)
+    monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    with pytest.raises(A.ArtUnavailable):
+        A.fetch_coverartarchive("Artist", "Album")
 
 
 # ── Review of #199 ────────────────────────────────────────────────────────────

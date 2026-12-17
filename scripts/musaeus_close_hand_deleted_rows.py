@@ -189,7 +189,6 @@ def main() -> int:
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
 
-
     # sqlite3.connect() makes an empty database where none is: a missing ledger
     # would be created blank and the denies written into it (Codex on #322).
     for db in (DB, HASH_INDEX):

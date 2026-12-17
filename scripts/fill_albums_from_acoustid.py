@@ -39,6 +39,7 @@ indistinguishable from a definitive negative -- it read as "0 of 2,192
 fillable" until a control test on a known track exposed it. Ask for one meta
 value at a time.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -76,8 +77,9 @@ def norm(s: str | None) -> str:
 
 def fingerprint(path: Path) -> tuple[str, int] | None:
     try:
-        out = subprocess.run(["fpcalc", "-json", str(path)],
-                             capture_output=True, text=True, timeout=120).stdout
+        out = subprocess.run(
+            ["fpcalc", "-json", str(path)], capture_output=True, text=True, timeout=120
+        ).stdout
         d = json.loads(out)
         return d["fingerprint"], int(d["duration"])
     except Exception:
@@ -85,8 +87,13 @@ def fingerprint(path: Path) -> tuple[str, int] | None:
 
 
 def acoustid_groups(fp: str, dur: int, key: str) -> list[dict]:
-    params = {"client": key, "fingerprint": fp, "duration": str(dur),
-              "meta": "releasegroups", "format": "json"}
+    params = {
+        "client": key,
+        "fingerprint": fp,
+        "duration": str(dur),
+        "meta": "releasegroups",
+        "format": "json",
+    }
     try:
         with urlopen(f"{ACOUSTID}?{urlencode(params)}", timeout=45) as r:
             data = json.load(r)
@@ -107,15 +114,15 @@ def mb_first_release(mbid: str) -> str | None:
 
 def choose(groups: list[dict], artist: str) -> tuple[str | None, str]:
     """Return (album_title, reason). album_title is None when unsure."""
-    clean = [g for g in groups
-             if g.get("type") == "Album" and not g.get("secondarytypes")]
+    clean = [g for g in groups if g.get("type") == "Album" and not g.get("secondarytypes")]
     if not clean:
         return None, "no plain Album among candidates"
 
     want = norm(artist).split(" ")[0] if artist else ""
     if want:
-        matched = [g for g in clean
-                   if any(want in norm(a.get("name")) for a in (g.get("artists") or []))]
+        matched = [
+            g for g in clean if any(want in norm(a.get("name")) for a in (g.get("artists") or []))
+        ]
         if matched:
             clean = matched
         elif len(clean) > 1:
@@ -125,7 +132,7 @@ def choose(groups: list[dict], artist: str) -> tuple[str | None, str]:
         return clean[0].get("title"), "single clean Album"
 
     dated = []
-    for g in clean[:6]:                      # cap MB calls per track
+    for g in clean[:6]:  # cap MB calls per track
         d = mb_first_release(g["id"])
         time.sleep(MB_RATE_S)
         if d:
@@ -158,11 +165,15 @@ def main() -> int:
         with progress.open(encoding="utf-8") as fh:
             done = {r["file_path"] for r in csv.DictReader(fh)}
 
-    rows = [r for r in db.execute(
-        "SELECT id, file_path, artist, title FROM archive "
-        " WHERE status='CATALOGUED' AND (album IS NULL OR TRIM(album)='') "
-        "   AND file_path IS NOT NULL ORDER BY artist, title")
-        if r["file_path"] not in done]
+    rows = [
+        r
+        for r in db.execute(
+            "SELECT id, file_path, artist, title FROM archive "
+            " WHERE status='CATALOGUED' AND (album IS NULL OR TRIM(album)='') "
+            "   AND file_path IS NOT NULL ORDER BY artist, title"
+        )
+        if r["file_path"] not in done
+    ]
     if args.limit:
         rows = rows[: args.limit]
     print(f"{len(rows):,} to try ({len(done):,} already attempted)", flush=True)
@@ -189,14 +200,23 @@ def main() -> int:
                 else:
                     album, reason = choose(groups, r["artist"] or "")
         if album and args.apply:
-            db.execute("UPDATE archive SET album=? WHERE id=? AND (album IS NULL OR TRIM(album)='')",
-                       (album, r["id"]))
+            db.execute(
+                "UPDATE archive SET album=? WHERE id=? AND (album IS NULL OR TRIM(album)='')",
+                (album, r["id"]),
+            )
         if album:
             filled += 1
         else:
             skipped += 1
-        w.writerow({"file_path": r["file_path"], "artist": r["artist"],
-                    "title": r["title"], "album": album or "", "reason": reason})
+        w.writerow(
+            {
+                "file_path": r["file_path"],
+                "artist": r["artist"],
+                "title": r["title"],
+                "album": album or "",
+                "reason": reason,
+            }
+        )
         if i % 25 == 0:
             fh.flush()
             db.commit()

@@ -28,6 +28,7 @@ file will not let them merge.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import urllib.error
@@ -146,10 +147,8 @@ class _Throttled:
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 detail = ""
-                try:
+                with contextlib.suppress(Exception):
                     detail = exc.read()[:300].decode("utf-8", "replace")
-                except Exception:
-                    pass
                 raise AuthRequired(f"HTTP {exc.code} from {url}: {detail}") from exc
             raise SourceUnavailable(f"HTTP {exc.code} from {url}") from exc
         except Exception as exc:

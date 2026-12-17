@@ -78,16 +78,15 @@ from ..network_policy import redact
 from ..playlist_album import is_playlist_album
 from .acousticid import _pick_matching_recording
 from .base import BaseStage
+from .mb_enrich import mb_get
 from .normalize import stored_album
 
 logger = logging.getLogger(__name__)
 
 _ACOUSTID_URL = "https://api.acoustid.org/v2/lookup"
-_MB_RG_URL = "https://musicbrainz.org/ws/2/release-group/{}?fmt=json"
 _DISCOGS_URL = "https://api.discogs.com/database/search"
 _DEEZER_URL = "https://api.deezer.com/search"
 _ITUNES_URL = "https://itunes.apple.com/search"
-_MB_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/"
 
 _AID_RATE_S = 0.34  # AcoustID: 3 requests/second
 _MB_RATE_S = MB_RATE_S
@@ -350,6 +349,7 @@ def same_name(a: str | None, b: str | None) -> bool:
 
 
 def get_json(url: str, headers: dict[str, str] | None = None) -> dict:
+    """JSON GET for the non-MusicBrainz APIs (AcoustID, Discogs, Deezer, iTunes)."""
     _network_check(url)
     try:
         with urlopen(
@@ -360,6 +360,14 @@ def get_json(url: str, headers: dict[str, str] | None = None) -> dict:
             return data
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         # A transport error's own text can carry the URL and its key (F5).
+        raise Unavailable(redact(str(exc))) from None
+
+
+def _mb_json(path: str, params: dict[str, str]) -> dict:
+    """Call public mb_get; report transport failure as Unavailable."""
+    try:
+        return mb_get(path, params)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         raise Unavailable(redact(str(exc))) from None
 
 
@@ -451,7 +459,7 @@ def _pick_again(
 
 
 def mb_first_release(release_group_id: str) -> str | None:
-    return get_json(_MB_RG_URL.format(release_group_id)).get("first-release-date") or None
+    return _mb_json(f"release-group/{release_group_id}", {}).get("first-release-date") or None
 
 
 def discogs_search(artist: str, title: str, key: str, secret: str) -> list[dict]:
@@ -497,9 +505,7 @@ def mb_confirm(
             f' AND release:"{form(album)}" AND status:official AND primarytype:album'
         )
         time.sleep(_MB_RATE_S)
-        data = get_json(
-            f"{_MB_RECORDING_URL}?{urlencode({'query': query, 'fmt': 'json', 'limit': 25})}"
-        )
+        data = _mb_json("recording", {"query": query, "limit": "25"})
         return list(data.get("recordings", []))
 
     found = choose_mb_confirmation(search(artist), artist, title, album, live_ok=live_ok)

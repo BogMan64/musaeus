@@ -1,5 +1,9 @@
 # MUSAEUS — TODO
 
+> **Historical record, as of 2026-10-11 or earlier.** Counts and statuses may
+> not match the current code. For current state see [NOTES.md](../../NOTES.md)
+> and the handover file.
+
 **Merged 2026-09-07.** This file was two: MUSAEUS_TODO.md ("execution order,
 defers to OPEN_ITEMS for what is open") and MUSAEUS_OPEN_ITEMS.md ("source of
 truth on what is open, execution order lives in TODO"). Each named the other

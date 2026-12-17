@@ -28,10 +28,9 @@ Environment variables (optional):
 
 from __future__ import annotations
 
-import pathlib
-
 import argparse
 import os
+import pathlib
 import subprocess
 import sys
 

@@ -200,7 +200,7 @@ def main() -> int:
     )
     if losers:
         print(f"\n{len(losers)} same-name collision(s) decided by quality then length:")
-        for a, b, why in losers[:12]:
+        for a, _b, why in losers[:12]:
             print(f"   {why:<20}{a.parent.name}/{a.name[:44]}")
     return 0
 

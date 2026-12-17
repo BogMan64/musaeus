@@ -43,13 +43,14 @@ file, an empty file, a text file named `.mp3`). The real vault was only read.
 
 ## Tests on 2026-12-17
 
-- Full suite on 2026-12-17: **6,089 passed, 16 skipped** (`pytest -q`).
-  Read the summary line, not the exit code.
+- The last recorded full suite passed **6,091 tests, with 16 skipped**
+  (`pytest -q`). A fresh collection after the hygiene pass reports 6,124
+  tests, so run the full suite before the release. Read the summary line,
+  not the exit code.
 - Fast pass: `pytest -q -m "not slow"`. The slow module list is
   `SLOW_TEST_FILES` in `tests/conftest.py`.
-- `ruff check musaeus tests` is clean. `scripts/` still has the old lint debt
-  (46 findings, untouched by this release pass; CI lints `musaeus/` and
-  `tests/` only).
+- `ruff check .` and `ruff format --check .` are clean. Semgrep and mypy
+  pass. CI lints `musaeus/` and `tests/` only.
 - Historical 2026-11-11 coverage of `musaeus/`: 83%. The modules that move or
   delete masters (canonicalize, finalize, the resolver, the hold, organize,
   bit rot, backup, the safety layer) were at 86–100%. Not re-measured for
@@ -82,10 +83,10 @@ file, an empty file, a text file named `.mp3`). The real vault was only read.
    by hand with a script.)
 7. **`iphone-sync` reads the phone's free space once**, before a build that
    can take hours.
-8. **The Docker image is from September** and has no `fdkaac`, so it cannot
-   build the car and iPhone editions. Its Dockerfile was updated for 0.2.2
-   (base install, no Essentia extra) but the image has not been rebuilt or
-   tested since.
+8. **The Docker image has no `fdkaac`**, so it cannot build the car and
+   iPhone editions. A local image was rebuilt and tested on 2026-12-17 for
+   0.2.2: `--version`, `--help`, and an empty-vault `run --dry-run` passed.
+   No image has been published.
 9. **Linux only.** The Windows port is paused with two Windows tests failing
    on the base.
 10. **No GitHub release page exists.** The `.deb` builds from a checkout
@@ -110,8 +111,9 @@ file, an empty file, a text file named `.mp3`). The real vault was only read.
   reviewer stage; the command prints the help and exits 1. `rebuild-db` is
   listed and disabled on purpose.
 - **`scripts/` holds about 30 one-off repair scripts.** Their folders come
-  from `~/.config/musaeus/settings.env` since 2026-11-12. CI does not lint
-  them (46 small lint findings, left alone: untested code, no gain).
+  from `~/.config/musaeus/settings.env` since 2026-11-12. CI still lints
+  only `musaeus/` and `tests/`, but the whole tree is now clean under
+  `ruff check .` and `ruff format --check .`.
 - **The local lab tests run with plain `pytest`.** The old
   `suite_chunks.sh` runner mentioned in earlier notes is not in this tree;
   `pyproject.toml` `testpaths` includes `scripts/fm_radio/tests` and
@@ -129,11 +131,21 @@ file, an empty file, a text file named `.mp3`). The real vault was only read.
 ## Housekeeping left
 
 - Publish the `0.2.2` `.deb` on a GitHub release with the `v0.2.2` tag.
+- A local 0.2.2 `.deb` was built with placeholder metadata on 2026-12-17:
+  `dist/musaeus_0.2.2-1~local1_all.deb`, SHA-256
+  `24274f6ab0d40ea6cd8d535c3c2114e09049713cd00bb35864170e084d8824f9`.
+  It passed `--version`, `--help`, an empty-vault `run --dry-run`, and the
+  missing-vault refusal check. A release build and upload need the
+  maintainer email and your approval.
 - 310 branches on GitHub, 269 of them already merged; 206 local branches.
-- Five review-only pull requests are still open (#143–#147). Their
-  findings were all fixed in October.
-- `docs/reconstruction/MUSAEUS_TODO.md` and `MUSAEUS_PRIORITIES_*.md` stop
-  at 2026-10-11; later work is only in the handover file.
+- The five review-only pull requests (#143–#147) were closed on 2026-11-12.
+  Their findings were all fixed in October.
+- `docs/reconstruction/MUSAEUS_TODO.md` and `MUSAEUS_PRIORITIES_*.md` are
+  historical records from 2026-10-11 or earlier. They now carry a banner
+  pointing to `NOTES.md` and the handover file.
+- Open GitHub issues: #328 (hide track numbers in player views), #329
+  (process guard for standalone scripts and detached jobs, high priority),
+  and #330 (edition-only artist and album-artist metadata).
 - The repository is public; the README said "private" until 2026-11-11.
 - Personal folders (2026-11-12): about 220 lines in `scripts/`, `tests/`,
   `docs/` and `musaeus_overnight.sh` named this machine's folders. They now
@@ -152,7 +164,8 @@ In the order I would take them:
 2. Move on to the GUI on this architecture: plan previews, the event log,
    the handoff reports and the stage classes are the seams to call.
 3. Close held rows whose file is gone (needs a yes: it deletes rows).
-4. Bring `MUSAEUS_TODO.md` up to date from the handover file, or retire it.
+4. Decide whether to remove the historical `MUSAEUS_TODO.md` and
+   `MUSAEUS_PRIORITIES_*.md` files; they are now marked historical.
 5. Delete the merged branches and close #143–#147.
 6. From the wishlist: a pre-wipe rehearsal command; a "what lives where"
    audit in `doctor`.

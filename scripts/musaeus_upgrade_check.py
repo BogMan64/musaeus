@@ -25,20 +25,17 @@ from __future__ import annotations
 
 import argparse
 import csv
-import re
 import sys
-import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from musaeus.config import LOSSLESS_EXTENSIONS, LOSSY_EXTENSIONS, get_config
 from musaeus.artist_form import fuzzy_key
+from musaeus.config import LOSSLESS_EXTENSIONS, LOSSY_EXTENSIONS, get_config
 from musaeus.db import open_db
 
 # ── Normalisation ─────────────────────────────────────────────────────────────
-
 
 
 def _norm(s: str) -> str:

@@ -121,6 +121,7 @@ def resolve_input_dir(profile_name: str) -> Path:
 FFMPEG = "ffmpeg"
 FFPROBE = "ffprobe"
 
+
 def _workers_default() -> int:
     """How many tracks to encode at once.
 
@@ -145,6 +146,8 @@ def _workers_default() -> int:
 
 MAX_WORKERS = _workers_default()
 OVERWRITE = True
+
+
 def _env_flag(name: str) -> bool:
     """Read a boolean environment variable by its VALUE, not its presence.
 
@@ -220,6 +223,7 @@ def _duration_tolerance(recorded_sec: float | None) -> float:
     if not recorded_sec or recorded_sec <= 0:
         return _DURATION_TOLERANCE_SEC
     return max(_DURATION_TOLERANCE_SEC, recorded_sec * 0.02)
+
 
 PROFILES = {
     "car": {
@@ -477,7 +481,7 @@ def car_sample_rate(source_rate: int | None) -> int | None:
     rather than crossing families and resampling at 160/147.
     """
     if not source_rate:
-        return None                      # unreadable: do not guess
+        return None  # unreadable: do not guess
     if source_rate <= 48_000:
         # Pin it to itself rather than returning None. The rate must ALWAYS
         # be stated: ffmpeg's loudnorm filter resamples internally and emits
@@ -494,9 +498,21 @@ def probe_sample_rate(file_path: Path) -> int | None:
     """Source sample rate, or None when it cannot be read (leave it alone)."""
     try:
         proc = subprocess.run(
-            [FFPROBE, "-v", "error", "-select_streams", "a:0",
-             "-show_entries", "stream=sample_rate", "-of", "csv=p=0", str(file_path)],
-            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_SEC,
+            [
+                FFPROBE,
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=sample_rate",
+                "-of",
+                "csv=p=0",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT_SEC,
         )
     except (subprocess.SubprocessError, OSError):
         # A deadline that fires means what a bad exit code already means
@@ -522,9 +538,21 @@ def probe_channels(file_path: Path) -> int | None:
     """
     try:
         proc = subprocess.run(
-            [FFPROBE, "-v", "error", "-select_streams", "a:0",
-             "-show_entries", "stream=channels", "-of", "csv=p=0", str(file_path)],
-            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_SEC,
+            [
+                FFPROBE,
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=channels",
+                "-of",
+                "csv=p=0",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT_SEC,
         )
     except (subprocess.SubprocessError, OSError):
         # See probe_sample_rate: a fired deadline is an unreadable file.
@@ -627,10 +655,22 @@ def _probe_rate_and_channels(path: Path) -> tuple[int | None, int | None]:
     """
     try:
         proc = subprocess.run(
-            [FFPROBE, "-v", "error", "-select_streams", "a:0",
-             "-show_entries", "stream=sample_rate,channels",
-             "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_SEC)
+            [
+                FFPROBE,
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=sample_rate,channels",
+                "-of",
+                "csv=p=0",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT_SEC,
+        )
     except (subprocess.SubprocessError, OSError):
         return None, None
     raw = (proc.stdout or "").strip().splitlines()
@@ -706,9 +746,19 @@ def _output_matches_source(source: Path, output: Path) -> bool:
 def _probe_duration(path: Path) -> float | None:
     try:
         res = subprocess.run(
-            [FFPROBE, "-v", "error", "-show_entries", "format=duration",
-             "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_SEC,
+            [
+                FFPROBE,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT_SEC,
         )
     except (subprocess.SubprocessError, OSError):
         # See probe_sample_rate: a fired deadline is an unreadable file.
@@ -835,9 +885,13 @@ def convert_one(file_path: Path, profile_name: str) -> str:
         # previous build. See _published_twin below for why this matters.
         published = _published_twin(output_file)
 
-        if not FORCE_REENCODE and published is not None and published.exists():
-            if _output_matches_source(file_path, published):
-                return f"SKIP DONE | {file_path.name} | already published"
+        if (
+            not FORCE_REENCODE
+            and published is not None
+            and published.exists()
+            and _output_matches_source(file_path, published)
+        ):
+            return f"SKIP DONE | {file_path.name} | already published"
 
         if output_file.exists() and not FORCE_REENCODE:
             if _output_matches_source(file_path, output_file):
@@ -858,7 +912,8 @@ def convert_one(file_path: Path, profile_name: str) -> str:
                 raise RuntimeError(
                     "source could not be probed, so the existing encode cannot "
                     "be verified against it -- the encode has been left in "
-                    "place. Check the source before re-running.")
+                    "place. Check the source before re-running."
+                )
             output_file.unlink()  # genuinely unusable: fall through and redo it
 
         # Refuse rather than encode unpinned. Both flags below are emitted
@@ -875,7 +930,8 @@ def convert_one(file_path: Path, profile_name: str) -> str:
             raise RuntimeError(
                 "could not read the source sample rate or channel count, so "
                 "the encode would be unpinned and could come out at the "
-                "filter's rate rather than the source's -- refusing this file")
+                "filter's rate rather than the source's -- refusing this file"
+            )
         target_rate = car_sample_rate(source_rate)
 
         measured = ffmpeg_measure_loudnorm(file_path, target_i, TARGET_TP, TARGET_LRA)
@@ -1008,20 +1064,40 @@ def copy_noise_tracks(output_root: Path) -> None:
         source_rate = probe_sample_rate(src)
         target = car_sample_rate(source_rate)
         if target is not None and target < (source_rate or 0):
-            cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-                   "-i", str(src), "-c:a", "aac", "-b:a", "256k",
-                   "-ar", str(target), "-map_metadata", "0", "-f", "mp4", str(dst)]
+            cmd = [
+                FFMPEG,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "256k",
+                "-ar",
+                str(target),
+                "-map_metadata",
+                "0",
+                "-f",
+                "mp4",
+                str(dst),
+            ]
             res = subprocess.run(cmd, capture_output=True, text=True)
             if res.returncode != 0:
                 # Was: copy as-is. That shipped the very 96 kHz file the
                 # re-encode existed to replace, under a line saying so -- the
                 # failure path quietly undoing the fix on the success path.
-                print(f"[Noise] REFUSED {src.name} — re-encode to {target} Hz failed: "
-                      f"{res.stderr.strip().splitlines()[-1] if res.stderr.strip() else 'no detail'}")
+                print(
+                    f"[Noise] REFUSED {src.name} — re-encode to {target} Hz failed: "
+                    f"{res.stderr.strip().splitlines()[-1] if res.stderr.strip() else 'no detail'}"
+                )
                 dst.unlink(missing_ok=True)
                 continue
-            print(f"[Noise] {src.name}  →  {dst.relative_to(output_root)}  "
-                  f"(resampled to {target} Hz)")
+            print(
+                f"[Noise] {src.name}  →  {dst.relative_to(output_root)}  (resampled to {target} Hz)"
+            )
             copied += 1
             continue
         _shutil.copy2(src, dst)

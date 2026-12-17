@@ -39,21 +39,17 @@ from ..brackets import CLOSE, OPEN, has_bracketed, strip_bracketed
 from ..context import RunContext, StageResult
 from ..duration import could_be_one_take
 from ..mb_pacing import MB_RATE_S
-from .album_fill import Unavailable, get_json
+from .album_fill import Unavailable
 from .base import BaseStage
 from .dupe_resolver import _rank
+from .mb_enrich import mb_get
 
 logger = logging.getLogger(__name__)
 
-_MB_RECORDING = (
-    "https://musicbrainz.org/ws/2/recording/{}?fmt=json"
-    "&inc=artist-credits+work-rels+releases+release-groups"
-)
 _MB_RATE_S = MB_RATE_S
 #: A recording lookup lists at most 25 releases; past that every release is browsed,
 #: so a live album further down still counts (CodeRabbit, review of #276).
 _MB_LISTED = 25
-_MB_RELEASES = "https://musicbrainz.org/ws/2/release?recording={}&inc=release-groups&fmt=json&limit=100&offset={}"
 _COMMIT_EVERY = 50
 _LIVE_RE = re.compile(r"\blive\b", re.IGNORECASE)
 _LIVE_BRACKET_RE = re.compile(
@@ -68,10 +64,11 @@ def recording_works(mbid: str) -> tuple[list[str], str, set[str]]:
     Raises Unavailable when MusicBrainz could not be asked.
     """
     try:
-        data = get_json(_MB_RECORDING.format(mbid))
-    except Unavailable:
-        raise
-    except Exception as exc:  # the network policy's refusal, in a preview
+        data = mb_get(
+            f"recording/{mbid}",
+            {"inc": "artist-credits+work-rels+releases+release-groups"},
+        )
+    except Exception as exc:  # transport error or the network policy's refusal
         raise Unavailable(str(exc)) from exc
     works = sorted(
         {r["work"]["id"] for r in data.get("relations") or [] if (r.get("work") or {}).get("id")}
@@ -89,10 +86,16 @@ def _all_releases(mbid: str) -> list[dict]:
     while True:
         time.sleep(_MB_RATE_S)
         try:
-            page = get_json(_MB_RELEASES.format(mbid, len(releases)))
-        except Unavailable:
-            raise
-        except Exception as exc:  # the network policy's refusal, in a preview
+            page = mb_get(
+                "release",
+                {
+                    "recording": mbid,
+                    "inc": "release-groups",
+                    "limit": "100",
+                    "offset": str(len(releases)),
+                },
+            )
+        except Exception as exc:  # transport error or the network policy's refusal
             raise Unavailable(str(exc)) from exc
         got = page.get("releases") or []
         releases += got

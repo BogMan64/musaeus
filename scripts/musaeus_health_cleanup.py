@@ -125,12 +125,9 @@ def _report(actions: dict, before: dict) -> None:
     print(f"  delete  {actions['retired']:>7}  retired-code row(s) {RETIRED_ISSUE_CODES}")
     print(f"  delete  {len(actions['fixed']):>7}  row(s) that no longer reproduce")
     print(f"\n  live issues now: {before['live_total']:,} on {before['live_paths']:,} file(s)")
+    print(f"    active       : {before['active_total']:,} on {before['active_paths']:,} file(s)")
     print(
-        f"    active       : {before['active_total']:,} on {before['active_paths']:,} file(s)"
-    )
-    print(
-        f"    accepted     : {before['accepted_total']:,} on "
-        f"{before['accepted_paths']:,} file(s)"
+        f"    accepted     : {before['accepted_total']:,} on {before['accepted_paths']:,} file(s)"
     )
     print(f"  stale rows now : {before['stale_total']:,}")
 

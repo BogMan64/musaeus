@@ -146,9 +146,7 @@ class TestAdaptersDoNotInventFacts:
         assert c.length_seconds is None
 
     def test_an_absent_listen_count_stays_None(self):
-        c = candidate_from_listenbrainz(
-            {"recording_name": "X", "total_listen_count": None}
-        )
+        c = candidate_from_listenbrainz({"recording_name": "X", "total_listen_count": None})
         assert c.listen_count is None
 
     def test_musicbrainz_prefers_the_RECORDINGS_date_over_the_release_groups(self):

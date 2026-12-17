@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -128,6 +129,37 @@ def test_report_truncated_artists_uses_shared_mb_pace(monkeypatch):
     findings = {"Artist": {"signals": set(), "mb_name": ""}}
     module._confirm_inner(findings, 0, lambda artist: ("mbid", artist))
     assert sleeps == [mb_pacing.MB_RATE_S]
+
+
+def test_only_mb_enrich_builds_musicbrainz_urls():
+    """Every stage reaches MusicBrainz through the public mb_get helper."""
+    offenders = []
+    for path in sorted((ROOT / "musaeus").rglob("*.py")):
+        if path == ROOT / "musaeus" / "stages" / "mb_enrich.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        docstrings: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = node.body[0] if node.body else None
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    docstrings.add(id(first.value))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "musicbrainz.org" in node.value
+                and id(node) not in docstrings
+            ):
+                offenders.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert offenders == [], (
+        "these modules build a direct MusicBrainz URL; call mb_enrich.mb_get instead:\n"
+        + "\n".join(offenders)
+    )
 
 
 def test_mb_helper_policy_is_restored(monkeypatch):

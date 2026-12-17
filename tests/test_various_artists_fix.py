@@ -153,6 +153,37 @@ class TestFindRealArtist:
         assert artist == ""
         assert strategy == "unknown"
 
+    def test_lookup_uses_public_mb_get(self, tmp_path, monkeypatch):
+        from musaeus.stages import various_artists_fix as v
+
+        source = tmp_path / "Various Artists - Some Song.m4a"
+        calls = []
+
+        def fake_mb_get(path, params):
+            calls.append((path, params))
+            return {"recordings": [{"artist-credit": [{"artist": {"name": "Eric Carmen"}}]}]}
+
+        monkeypatch.setattr(v, "mb_get", fake_mb_get)
+        monkeypatch.setattr(v.time, "sleep", lambda s: None)
+        artist, strategy = find_real_artist(source, "Some Song", "Album", use_mb=True)
+        assert (artist, strategy) == ("Eric Carmen", "musicbrainz")
+        assert calls == [
+            ("recording", {"query": 'recording:"Some Song" AND release:"Album"', "limit": "1"})
+        ]
+
+    def test_a_failed_mb_lookup_returns_unknown(self, tmp_path, monkeypatch):
+        from musaeus.stages import various_artists_fix as v
+
+        def down(path, params):
+            raise OSError("offline")
+
+        monkeypatch.setattr(v, "mb_get", down)
+        monkeypatch.setattr(v.time, "sleep", lambda s: None)
+        artist, strategy = find_real_artist(
+            tmp_path / "Various Artists - Some Song.m4a", "Some Song", "Album", use_mb=True
+        )
+        assert (artist, strategy) == ("", "unknown")
+
 
 # ── Stage run ──────────────────────────────────────────────────────────────────
 
