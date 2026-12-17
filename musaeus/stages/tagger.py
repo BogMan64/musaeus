@@ -415,9 +415,11 @@ def _write_tags_in_place(path: Path, changes: dict[str, str], ext: str | None = 
         logger.warning("write_tags failed %s: %s", path, exc)
         return False
 
-    # Unsupported format: log but don't error
-    logger.debug("tagger: no write support for ext %s: %s", ext, path)
-    return True
+    # Unsupported format: a skip is not a write. Returning True here counted
+    # the master as tagged, logged TAGGER_WRITE and sealed it verified while
+    # the file was unchanged (audit M9).
+    logger.warning("write_tags %s: cannot write tags to unsupported format %s", path, ext)
+    return False
 
 
 # ── Tagger Stage ──────────────────────────────────────────────────────────────
@@ -633,6 +635,8 @@ class TaggerStage(BaseStage):
             checked += 1
             for field in ("artist", "title"):
                 want = (r[field] or "").strip()
+                # A missing tag is as much a failure as a wrong one: the read-back
+                # exists to catch writes that did not land (audit M9).
                 # The artist TAG is deliberately the natural form -- run()
                 # writes natural_form() and puts the sort form in `soar`, for
                 # the MusicBrainz reason documented there. Comparing the tag
@@ -645,7 +649,7 @@ class TaggerStage(BaseStage):
                 if field == "artist":
                     want = tag_artist(want)
                 got = (meta.get(field) or "").strip()
-                if want and got and want.casefold() != got.casefold():
+                if want and (not got or want.casefold() != got.casefold()):
                     problems.append(f"{path.name}: {field} on disk is {got!r}, row says {want!r}")
         if not checked and not problems:
             return NO_VERIFICATION

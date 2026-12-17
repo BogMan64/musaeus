@@ -497,9 +497,10 @@ def fetch_album_art(
     means a source offering the same small image again is not accepted as an
     improvement. Defaults to the library-wide MIN_EDGE_PX.
 
-    Returns None when every source ANSWERED and none had art. Raises
-    ArtUnavailable only when nothing answered at all, so a caller can tell
-    "this album has no art" from "we could not ask".
+    Returns None only when every askable source ANSWERED and none had art.
+    Raises ArtUnavailable when any askable source could not be answered and
+    no source supplied art, so a refusal is never recorded as "this album
+    has no art" (audit L1).
 
     `asked`: how a source's credit is read -- the artist canon, and the
     composer for a classical row (see Asked). Without it, the stored artist
@@ -563,8 +564,11 @@ def fetch_album_art(
             best[1],
         )
         return best
-    if attempts and unavailable == attempts:
+    answered = attempts - unavailable
+    if attempts and answered == 0:
         raise ArtUnavailable("no art source answered")
+    if answered != attempts:
+        raise ArtUnavailable(f"{unavailable} of {attempts} art sources did not answer")
     return None
 
 
@@ -646,6 +650,9 @@ def fetch_artist_picture(artist: str) -> tuple[bytes, str] | None:
         if blob:
             logger.info("[art] %s supplied a picture of %r (%s)", name, lead, describe(blob))
             return blob, f"artist picture ({name})"
-    if unavailable == asked:
+    answered = asked - unavailable
+    if asked and answered == 0:
         raise ArtUnavailable(f"no source could be asked for a picture of {lead!r}")
+    if answered != asked:
+        raise ArtUnavailable(f"{unavailable} of {asked} picture sources did not answer")
     return None
