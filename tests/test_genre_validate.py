@@ -511,9 +511,7 @@ class TestASameArtistTrackCanFillABlank:
             db_path=tmp_path / "musaeus.db",
         )
         cfg.meta_dir.mkdir(parents=True, exist_ok=True)
-        (cfg.meta_dir / "MasterLaw.csv").write_text(
-            "artist,genre\n" + law_rows, encoding="utf-8"
-        )
+        (cfg.meta_dir / "MasterLaw.csv").write_text("artist,genre\n" + law_rows, encoding="utf-8")
         if allowed is not None:
             (cfg.meta_dir / "Genre_Allowed.txt").write_text(
                 "\n".join(allowed) + "\n", encoding="utf-8"
@@ -538,15 +536,18 @@ class TestASameArtistTrackCanFillABlank:
 
     @staticmethod
     def _genre(ctx, title):
-        return ctx.conn.execute(
-            "SELECT genre FROM archive WHERE title = ?", (title,)
-        ).fetchone()[0]
+        return ctx.conn.execute("SELECT genre FROM archive WHERE title = ?", (title,)).fetchone()[0]
 
     def test_run_fills_the_blank_and_records_the_source_as_evidence(self, tmp_path):
         ctx = self._vault(
             tmp_path,
             [
-                {"file": "source.m4a", "artist": "The Beatles", "title": "Come Together", "genre": "Rock"},
+                {
+                    "file": "source.m4a",
+                    "artist": "The Beatles",
+                    "title": "Come Together",
+                    "genre": "Rock",
+                },
                 {"file": "target.m4a", "artist": "The Beatles", "title": "Something", "genre": ""},
             ],
         )
@@ -572,7 +573,12 @@ class TestASameArtistTrackCanFillABlank:
         ctx = self._vault(
             tmp_path,
             [
-                {"file": "source.m4a", "artist": "The Beatles", "title": "Come Together", "genre": "Rock"},
+                {
+                    "file": "source.m4a",
+                    "artist": "The Beatles",
+                    "title": "Come Together",
+                    "genre": "Rock",
+                },
                 {"file": "target.m4a", "artist": "The Beatles", "title": "Something", "genre": ""},
             ],
         )
@@ -597,7 +603,12 @@ class TestASameArtistTrackCanFillABlank:
         ctx = self._vault(
             tmp_path,
             [
-                {"file": "source.m4a", "artist": "The Beatles", "title": "Come Together", "genre": "Rock"},
+                {
+                    "file": "source.m4a",
+                    "artist": "The Beatles",
+                    "title": "Come Together",
+                    "genre": "Rock",
+                },
                 {"file": "target.m4a", "artist": "The Beatles", "title": "Something", "genre": ""},
             ],
         )
@@ -622,7 +633,13 @@ class TestASameArtistTrackCanFillABlank:
         ctx = self._vault(
             tmp_path,
             [
-                {"file": "deleted.m4a", "artist": "The Beatles", "title": "A", "genre": "Pop", "status": "DELETED"},
+                {
+                    "file": "deleted.m4a",
+                    "artist": "The Beatles",
+                    "title": "A",
+                    "genre": "Pop",
+                    "status": "DELETED",
+                },
                 {"file": "other.m4a", "artist": "Other Band", "title": "B", "genre": "Jazz"},
                 {"file": "target.m4a", "artist": "The Beatles", "title": "C", "genre": ""},
             ],
@@ -763,7 +780,9 @@ class TestASameArtistTrackCanFillABlank:
         rows = []
         for i in range(12):
             artist = f"Artist {i}"
-            rows.append({"file": f"source{i}.m4a", "artist": artist, "title": f"S{i}", "genre": "Rock"})
+            rows.append(
+                {"file": f"source{i}.m4a", "artist": artist, "title": f"S{i}", "genre": "Rock"}
+            )
             rows.append({"file": f"target{i}.m4a", "artist": artist, "title": f"T{i}", "genre": ""})
         ctx = self._vault(tmp_path, rows)
 

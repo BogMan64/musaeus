@@ -50,12 +50,13 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from ..artist_form import folder_artist
 from ..canon.genre_law import GenreLaw
 from ..context import RunContext, StageResult, elision
 from ..db import ensure_columns
-from ..genre_evidence import build_source_index, evidence_for, format_evidence
+from ..genre_evidence import ArtistEvidence, build_source_index, evidence_for, format_evidence
 from ..rows import row_value
 from .base import BaseStage
 
@@ -93,7 +94,7 @@ class GenreValidateStage(BaseStage):
         decisions = cls._decide_all(rows, law, allowed, canon)
         actions: list[dict[str, str]] = []
         same_artist = 0
-        conflicts: list[tuple[object, object]] = []
+        conflicts: list[tuple[Any, ArtistEvidence]] = []
         for row, kind, new, via, evidence in decisions:
             if kind == "blank_unknown" and evidence is not None:
                 conflicts.append((row, evidence))
@@ -352,11 +353,11 @@ class GenreValidateStage(BaseStage):
                 )
 
     @staticmethod
-    def _law(ctx: RunContext) -> GenreLaw:
+    def _law(ctx: RunContext | SimpleNamespace) -> GenreLaw:
         return GenreLaw(ctx.config.meta_dir / "MasterLaw.csv")
 
     @staticmethod
-    def _canon(ctx: RunContext):
+    def _canon(ctx: RunContext | SimpleNamespace):
         """GenreCanon, or None when the vault has no canon files."""
         if getattr(ctx, "config", None) is None:
             return None
@@ -369,7 +370,7 @@ class GenreValidateStage(BaseStage):
         return GenreCanon(allowed, mapping)
 
     @staticmethod
-    def _allowed_vocabulary(ctx: RunContext) -> set[str]:
+    def _allowed_vocabulary(ctx: RunContext | SimpleNamespace) -> set[str]:
         """The vocabulary from Genre_Allowed.txt, or empty if absent.
 
         This is the only genre check in the project that is not
@@ -413,7 +414,9 @@ class GenreValidateStage(BaseStage):
         )
 
     @classmethod
-    def _decide_all(cls, rows, law: GenreLaw, allowed: set[str], canon):
+    def _decide_all(
+        cls, rows, law: GenreLaw, allowed: set[str], canon
+    ) -> list[tuple[Any, str, str | None, str | None, ArtistEvidence | None]]:
         """Decisions for every row, with projected same-lead-artist evidence.
 
         The first pass applies MasterLaw and GenreCanon alone. Each row's
@@ -423,7 +426,7 @@ class GenreValidateStage(BaseStage):
         no law opinion need the evidence lookup.
         """
         projected: list[dict] = []
-        base = []
+        base: list[tuple[Any, str, str | None, str | None]] = []
         for row in rows:
             kind, new, via = cls._decide(row, law, allowed, canon)
             raw = str(row_value(row, "genre") or "").strip()
@@ -440,7 +443,7 @@ class GenreValidateStage(BaseStage):
             )
             base.append((row, kind, new, via))
         index = build_source_index(projected, allowed)
-        decisions = []
+        decisions: list[tuple[Any, str, str | None, str | None, ArtistEvidence | None]] = []
         for row, kind, new, via in base:
             evidence = None
             if kind == "blank_unknown":

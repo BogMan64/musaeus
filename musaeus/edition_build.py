@@ -398,11 +398,11 @@ def make_plan(
     # (2026-12-10 review). A moved folder is a different case: its records
     # name missing files, which looks_moved stops (cli, missing_copies).
     recorded: dict[str, Copy] = {}
-    for h, c in copies(ledger, kind.name).items():
-        if Path(os.path.realpath(c.output_path)).is_relative_to(real_edition):
-            recorded[h] = c
+    for h, rec in copies(ledger, kind.name).items():
+        if Path(os.path.realpath(rec.output_path)).is_relative_to(real_edition):
+            recorded[h] = rec
         else:
-            plan.outside_edition.append(c.output_path)
+            plan.outside_edition.append(rec.output_path)
     # Resolve both sides: a symlink under the masters root can point outside
     # it. A plain is_relative_to passes the link, and the bake would read a
     # file that is not in the library (2026-12-10 security review).
@@ -561,7 +561,7 @@ def make_plan(
     settings_now = kind.settings() if kind.settings is not None else None
     for h, (m, target) in selected.items():
         c = recorded.get(h)
-        made_with = c.settings if c is not None else None
+        made_with: str | None = c.settings if c is not None else None
         if c is not None and made_with and made_with.endswith(CLICK_ALLOWED_MARK):
             if (
                 click_allowed is not None

@@ -103,9 +103,7 @@ def test_accept_stores_hash_issue_and_reason(tmp_path) -> None:
 
     assert accept_warning(conn, H1, "MISSING_ALBUM", "single, no album") == "added"
 
-    stored = conn.execute(
-        "SELECT audio_hash, issue, reason FROM accepted_warnings"
-    ).fetchone()
+    stored = conn.execute("SELECT audio_hash, issue, reason FROM accepted_warnings").fetchone()
     assert tuple(stored) == (H1, "MISSING_ALBUM", "single, no album")
     # The warning row itself is still there: acceptance does not hide it.
     assert conn.execute("SELECT COUNT(*) FROM validation_issues").fetchone()[0] == 1
@@ -377,9 +375,7 @@ def test_review_scripts_dry_run_then_live(tmp_path, capsys) -> None:
     assert apply_warning_sheet.main([str(sheet), "--db", str(db), "--live"]) == 0
     conn = open_db(db)
     try:
-        assert (
-            conn.execute("SELECT COUNT(*) FROM accepted_warnings").fetchone()[0] == 1
-        )
+        assert conn.execute("SELECT COUNT(*) FROM accepted_warnings").fetchone()[0] == 1
     finally:
         conn.close()
 
@@ -439,9 +435,7 @@ def test_apply_reads_a_spreadsheet_saved_sheet_with_a_bom(tmp_path) -> None:
     assert apply_warning_sheet.main([str(sheet), "--db", str(db), "--live"]) == 0
     conn = open_db(db)
     try:
-        row = conn.execute(
-            "SELECT audio_hash, issue, reason FROM accepted_warnings"
-        ).fetchone()
+        row = conn.execute("SELECT audio_hash, issue, reason FROM accepted_warnings").fetchone()
         assert tuple(row) == (H1, "MISSING_ALBUM", "single")
     finally:
         conn.close()

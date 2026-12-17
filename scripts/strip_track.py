@@ -515,8 +515,8 @@ def _m4a_track_pair(value: Any) -> tuple[int, int]:
         position = int(value[0])
         total = int(value[1]) if len(value) > 1 and value[1] else 0
         return position, total
-    position, _, total = str(value).partition("/")
-    return int(position), int(total) if total.isdigit() else 0
+    pos_text, _, total_text = str(value).partition("/")
+    return int(pos_text), int(total_text) if total_text.isdigit() else 0
 
 
 def _is_text_list(value: Any) -> bool:
@@ -718,13 +718,12 @@ def run(args: argparse.Namespace) -> int:
         print(f"Not a directory: {root}", file=sys.stderr)
         return 2
 
-    if args.apply and cfg is None:
+    if args.apply:
         # A dry run needs nothing but --root. A write needs the lock and the
         # journal, and both live in the vault's runs root.
-        _no_config(cfg_error, doing="--apply")
-        return 2
-
-    if args.apply:
+        if cfg is None:
+            _no_config(cfg_error, doing="--apply")
+            return 2
         with _masters_held(cfg.runs_root):
             return _apply(root, args, cfg)
 

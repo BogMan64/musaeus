@@ -232,9 +232,7 @@ def test_a_fixed_copy_records_the_masters_mtime_so_the_next_build_skips_it(
     assert plan.up_to_date == 1 and not plan.retag, "the copy must not be retagged again"
 
 
-def test_a_current_copy_has_its_record_brought_level_without_a_write(
-    disposable_vault, tmp_path
-):
+def test_a_current_copy_has_its_record_brought_level_without_a_write(disposable_vault, tmp_path):
     """No tag changes, but the record is behind: the build would still retag."""
     ctx, master, copy = _vault(disposable_vault, tmp_path, album=CATALOGUE_ALBUM)
     _set_album(master, CATALOGUE_ALBUM)

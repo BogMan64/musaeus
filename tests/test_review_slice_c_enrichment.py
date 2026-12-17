@@ -72,13 +72,12 @@ def test_enrich_uses_same_lead_artist_catalogued_evidence_without_lastfm(ctx):
     with patch.object(enrich, "_lastfm_top_tags", side_effect=no_lastfm):
         result = enrich.EnrichStage()._enrich(ctx, dry_run=False)
 
-    assert ctx.conn.execute(
-        "SELECT genre FROM archive WHERE file_path='/m/soldier.m4a'"
-    ).fetchone()[0] == "Celtic"
+    assert (
+        ctx.conn.execute("SELECT genre FROM archive WHERE file_path='/m/soldier.m4a'").fetchone()[0]
+        == "Celtic"
+    )
     assert result.files_changed == 1
-    event = ctx.conn.execute(
-        "SELECT note FROM events WHERE event_type='GENRE_ENRICHED'"
-    ).fetchone()
+    event = ctx.conn.execute("SELECT note FROM events WHERE event_type='GENRE_ENRICHED'").fetchone()
     assert event is not None and "Jig" in event["note"] and "The Chieftains" in event["note"]
 
 
@@ -118,9 +117,10 @@ def test_enrich_does_not_borrow_from_a_non_lead_credited_name(ctx):
     ):
         result = enrich.EnrichStage()._enrich(ctx, dry_run=False)
 
-    assert ctx.conn.execute(
-        "SELECT genre FROM archive WHERE file_path='/m/soldier.m4a'"
-    ).fetchone()[0] == ""
+    assert (
+        ctx.conn.execute("SELECT genre FROM archive WHERE file_path='/m/soldier.m4a'").fetchone()[0]
+        == ""
+    )
     assert result.files_changed == 0
 
 

@@ -182,7 +182,9 @@ class AlbumSyncStage(BaseStage):
             checked += 1
             want = str(r["new_value"] or "").strip()
             if (got or "") != want:
-                problems.append(f"{path.name}: album on disk is {got!r}, the catalogue says {want!r}")
+                problems.append(
+                    f"{path.name}: album on disk is {got!r}, the catalogue says {want!r}"
+                )
         if not checked and not problems:
             return NO_VERIFICATION
         return problems

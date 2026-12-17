@@ -79,9 +79,9 @@ def collect(conn) -> dict:
          LIMIT 10
         """
     ).fetchall()
-    live_paths = conn.execute(
-        f"SELECT COUNT(DISTINCT v.file_path) FROM {LIVE_ISSUES}"
-    ).fetchone()[0]
+    live_paths = conn.execute(f"SELECT COUNT(DISTINCT v.file_path) FROM {LIVE_ISSUES}").fetchone()[
+        0
+    ]
     active_paths = conn.execute(
         f"SELECT COUNT(DISTINCT v.file_path) FROM {ACTIVE_ISSUES}"
     ).fetchone()[0]

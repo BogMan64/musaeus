@@ -129,9 +129,10 @@ class TestComposerSignal:
         assert gs.composer_classical_signal([], ["Mass in B Minor, BWV 232"], COMPOSER_CANON) == (
             "composer catalogue number (Johann Sebastian Bach)"
         )
-        assert gs.composer_classical_signal(
-            [], ["Concerto for 2 Mandolins, RV 532"], COMPOSER_CANON
-        ) == "composer catalogue number (Antonio Vivaldi)"
+        assert (
+            gs.composer_classical_signal([], ["Concerto for 2 Mandolins, RV 532"], COMPOSER_CANON)
+            == "composer catalogue number (Antonio Vivaldi)"
+        )
         assert gs.composer_classical_signal([], ["Keyboard Sonata, K. 1"], COMPOSER_CANON) is None
 
     def test_a_catalogue_number_needs_no_canon_file(self):
@@ -140,12 +141,11 @@ class TestComposerSignal:
         )
 
     def test_an_exact_canonical_title_prefix_signals_classical(self):
-        assert gs.composer_classical_signal(
-            [], ["Johann Sebastian Bach: Toccata"], COMPOSER_CANON
-        ) == "exact canonical composer name (Johann Sebastian Bach)"
         assert (
-            gs.composer_classical_signal([], ["Mozart: Piano Sonata"], COMPOSER_CANON) is None
+            gs.composer_classical_signal([], ["Johann Sebastian Bach: Toccata"], COMPOSER_CANON)
+            == "exact canonical composer name (Johann Sebastian Bach)"
         )
+        assert gs.composer_classical_signal([], ["Mozart: Piano Sonata"], COMPOSER_CANON) is None
 
 
 def _write_canon(tmp_path: Path) -> None:
@@ -285,9 +285,7 @@ def test_composer_signal_proposes_classical_and_masterlaw_keeps_its_exception(tm
         return answers[artist]
 
     sheet = tmp_path / "s.csv"
-    rep = gs.generate(
-        conn, law, vocab, tmp_path / "c.json", sheet, lookup=lookup
-    )
+    rep = gs.generate(conn, law, vocab, tmp_path / "c.json", sheet, lookup=lookup)
     rows = {r["artist"]: r for r in _read(sheet)}
 
     assert rows["Johann Sebastian Bach"]["suggested_genre"] == "Classical"

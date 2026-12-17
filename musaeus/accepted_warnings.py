@@ -133,9 +133,7 @@ def accept_warning(
         raise ValueError(f"{issue} is an error; errors cannot be accepted")
     if severity != "warning":
         raise ValueError(f"{issue} is not a current warning for this audio")
-    return _store_accepted(
-        conn, audio_hash, issue, reason, file_path=file_path, run_id=run_id
-    )
+    return _store_accepted(conn, audio_hash, issue, reason, file_path=file_path, run_id=run_id)
 
 
 def review_rows(conn: sqlite3.Connection) -> tuple[list[dict[str, str]], int]:
@@ -277,9 +275,7 @@ def apply_sheet(
             continue
         if live:
             file_path = str(row.get("file_path") or "").strip() or None
-            _store_accepted(
-                conn, audio_hash, issue, reason, file_path=file_path, run_id=run_id
-            )
+            _store_accepted(conn, audio_hash, issue, reason, file_path=file_path, run_id=run_id)
         tally["accepted"] += 1
     if live:
         conn.commit()

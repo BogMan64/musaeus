@@ -525,15 +525,13 @@ def carries_master_tags(master: Path, copy: Path) -> bool:
     from .master_measurements import KEY as MEASURED_KEY
 
     try:
-        src = MP4(master).tags or {}
-        dst = MP4(copy).tags or {}
+        src: Any = MP4(master).tags or {}
+        dst: Any = MP4(copy).tags or {}
     except Exception:  # noqa: BLE001 -- unreadable: not a copy we may call current
         return False
     # Exactly what copy_tags would leave: the master's tags less the ones a
     # copy must never carry, plus the copy's own marker and encoder notes.
-    expected = {
-        k for k in src if not _GAIN_TAG_RE.match(k) and k not in (MEASURED_KEY, MARKER_KEY)
-    }
+    expected = {k for k in src if not _GAIN_TAG_RE.match(k) and k not in (MEASURED_KEY, MARKER_KEY)}
     own = {k for k in dst if k == MARKER_KEY or (_GAIN_TAG_RE.match(k) and "itunsmpb" in k.lower())}
     if set(dst) - own != expected:
         return False
