@@ -74,7 +74,7 @@ SHRINK_FLOOR = 0.9
 #: files there are historical snapshot dumps, and subdirectories are old
 #: snapshot folders (pre_reorg_20261212/). Scope these rules to _db_backups so
 #: a same-named file in MetaData is never skipped.
-_VAULT_STATE_LIVE_DBS = ("hash_index.db", "editions.db", "mb_cache.db")
+_VAULT_STATE_LIVE_DBS = ("hash_index.db", LEDGER_FILENAME, "mb_cache.db")
 _VAULT_STATE_INCLUDES = tuple(f"--include=/_db_backups/{name}*" for name in _VAULT_STATE_LIVE_DBS)
 _VAULT_STATE_EXCLUDES = (
     "--exclude=/_db_backups/*.db*",
