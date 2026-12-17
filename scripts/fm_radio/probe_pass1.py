@@ -147,8 +147,7 @@ def main(limit: int = 12) -> None:
         totals["ok"] += 1
 
         lines.append(
-            f"| {name} | {n} | {len(groups)} | **{multi}** | "
-            f"{with_len}/{n} | {with_plays}/{n} | |"
+            f"| {name} | {n} | {len(groups)} | **{multi}** | {with_len}/{n} | {with_plays}/{n} | |"
         )
 
     lines += [

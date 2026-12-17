@@ -148,7 +148,7 @@ class TestMatching:
         assert [g.album for g in gaps] == ["Stereo"]
 
     def test_a_bracket_with_real_words_is_kept(self):
-        """"(Just When I Thought I Was Over You)" is part of the title, not an
+        """ "(Just When I Thought I Was Over You)" is part of the title, not an
         edition. Only brackets made entirely of edition words are removed."""
         gaps, matched = find_gaps(
             "X", {"Here I Am (Just When I Thought I Was Over You)"}, [rg("Here I Am")]
@@ -157,7 +157,7 @@ class TestMatching:
         assert not matched
 
     def test_a_dash_tail_that_is_not_an_edition_survives(self):
-        """"Zuma - Live Rust" must not lose its tail to the dash rule."""
+        """ "Zuma - Live Rust" must not lose its tail to the dash rule."""
         gaps, _ = find_gaps("X", {"Zuma - Live Rust"}, [rg("Zuma")])
         assert [g.album for g in gaps] == ["Zuma"]
 
@@ -166,7 +166,9 @@ class TestMatching:
         assert not gaps
 
     def test_a_real_gap_is_reported(self):
-        gaps, matched = find_gaps("Springsteen", {"Born to Run"}, [rg("Born to Run"), rg("Nebraska", date="1982")])
+        gaps, matched = find_gaps(
+            "Springsteen", {"Born to Run"}, [rg("Born to Run"), rg("Nebraska", date="1982")]
+        )
         assert [g.album for g in gaps] == ["Nebraska"]
         assert gaps[0].year == 1982
         assert len(matched) == 1
@@ -262,7 +264,10 @@ def _fixture_db(tmp_path: Path) -> Path:
     )
     rows = [
         # album-oriented: 3 albums, 6 tracks
-        *[("Big Artist", f"Album {i}", "CATALOGUED", "mbid-big", "Big Artist", "Rock") for i in (1, 1, 2, 2, 3, 3)],
+        *[
+            ("Big Artist", f"Album {i}", "CATALOGUED", "mbid-big", "Big Artist", "Rock")
+            for i in (1, 1, 2, 2, 3, 3)
+        ],
         # one-track artist: the 277-artist majority
         ("Tiny Artist", "Some Album", "CATALOGUED", "", "", "Rock"),
         # plenty of tracks but all on a playlist -- no real album
@@ -324,7 +329,10 @@ class TestEligibility:
             # "The Beatles", and the cache key below moved with it: archive.artist
             # migrated to natural form on 2026-09-16. Leaving the sort form here
             # would have kept testing a shape the library no longer stores.
-            [("The Beatles", f"Album {i}", "CATALOGUED", "", "", "Rock") for i in (1, 1, 2, 2, 3, 3)],
+            [
+                ("The Beatles", f"Album {i}", "CATALOGUED", "", "", "Rock")
+                for i in (1, 1, 2, 2, 3, 3)
+            ],
         )
         conn.commit()
         conn.close()

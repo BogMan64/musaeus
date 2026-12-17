@@ -70,9 +70,7 @@ def _file_row_exists(conn: sqlite3.Connection, path: str) -> bool:
 
 
 def _lookup_codec_bitrate(conn: sqlite3.Connection, path: str) -> tuple[str, str]:
-    row = conn.execute(
-        "SELECT codec, bitrate FROM archive WHERE file_path = ?", (path,)
-    ).fetchone()
+    row = conn.execute("SELECT codec, bitrate FROM archive WHERE file_path = ?", (path,)).fetchone()
     if not row:
         return "unknown", "unknown"
     return (row["codec"] or "unknown"), (str(row["bitrate"]) if row["bitrate"] else "unknown")
@@ -95,13 +93,15 @@ def _kept_stale_path_for(conn: sqlite3.Connection, destination: str) -> str | No
     if idx == -1:
         return None
     kept = note[idx + len(marker) :].strip()
-    if kept.startswith("(") :  # "(already in ALAC-Library, prior batch)" / "(no keeper on record)"
+    if kept.startswith("("):  # "(already in ALAC-Library, prior batch)" / "(no keeper on record)"
         return None
     return kept
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Backfill codec/bitrate enrichment onto an old manifest CSV")
+    parser = argparse.ArgumentParser(
+        description="Backfill codec/bitrate enrichment onto an old manifest CSV"
+    )
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--out", type=Path, help="Output path (default: <manifest>_enriched.csv)")
@@ -124,8 +124,15 @@ def main() -> int:
 
     unresolved_kept = 0
     fieldnames = [
-        "source", "destination", "group_id", "duplicate_type",
-        "moved_codec", "moved_bitrate", "kept_path", "kept_codec", "kept_bitrate",
+        "source",
+        "destination",
+        "group_id",
+        "duplicate_type",
+        "moved_codec",
+        "moved_bitrate",
+        "kept_path",
+        "kept_codec",
+        "kept_bitrate",
     ]
     with open(out_path, "w", newline="", encoding="utf-8") as out_fh:
         writer = csv.DictWriter(out_fh, fieldnames=fieldnames)
@@ -147,17 +154,19 @@ def main() -> int:
             else:
                 unresolved_kept += 1
 
-            writer.writerow({
-                "source": row["source"],
-                "destination": row["destination"],
-                "group_id": row["group_id"],
-                "duplicate_type": row["duplicate_type"],
-                "moved_codec": moved_codec,
-                "moved_bitrate": moved_bitrate,
-                "kept_path": kept_path,
-                "kept_codec": kept_codec,
-                "kept_bitrate": kept_bitrate,
-            })
+            writer.writerow(
+                {
+                    "source": row["source"],
+                    "destination": row["destination"],
+                    "group_id": row["group_id"],
+                    "duplicate_type": row["duplicate_type"],
+                    "moved_codec": moved_codec,
+                    "moved_bitrate": moved_bitrate,
+                    "kept_path": kept_path,
+                    "kept_codec": kept_codec,
+                    "kept_bitrate": kept_bitrate,
+                }
+            )
 
     conn.close()
     print(f"Wrote {len(rows)} row(s) to {out_path}")

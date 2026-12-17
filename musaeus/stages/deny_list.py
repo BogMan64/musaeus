@@ -48,6 +48,7 @@ from pathlib import Path
 
 from ..context import RunContext, StageResult
 from ..db import ADVISORY_REASONS, ensure_deny_list, lookup_denied_hash, open_hash_index
+from ..hasher import audio_hash_safe
 from .base import BaseStage
 from .organize import unique_path
 
@@ -76,6 +77,42 @@ logger = logging.getLogger(__name__)
 # to a binding one (CodeRabbit, #368).
 def _is_advisory(reason: str | None) -> bool:
     return (reason or "").strip() in ADVISORY_REASONS
+
+
+def _adopt_unclaimed_copy(ctx: RunContext, src: Path, quarantine_dir: Path) -> bool:
+    """Finish the quarantining a kill cut in half (audit L3).
+
+    The row is written before the move, so a death between the two rolls the
+    write back and leaves the file under its quarantine name with no row
+    naming it. If the recorded source is gone and an unclaimed file in the
+    quarantine directory carries the recording's identity, point the row at
+    that file and mark it held, so HoldExpiry can still see it.
+    """
+    if src.exists() or not quarantine_dir.is_dir():
+        return False
+    row = ctx.conn.execute(
+        "SELECT id, audio_hash FROM archive WHERE file_path = ?", (str(src),)
+    ).fetchone()
+    if row is None or not row["audio_hash"]:
+        return False
+    for candidate in sorted(quarantine_dir.iterdir()):
+        if not candidate.is_file():
+            continue
+        if ctx.conn.execute(
+            "SELECT 1 FROM archive WHERE file_path = ? AND id != ?",
+            (str(candidate), row["id"]),
+        ).fetchone():
+            continue
+        digest, _error = audio_hash_safe(candidate)
+        if digest is None or digest != row["audio_hash"]:
+            continue
+        ctx.conn.execute(
+            "UPDATE archive SET status='QUARANTINED', file_path=?, finalized_at=NULL WHERE id = ?",
+            (str(candidate), row["id"]),
+        )
+        ctx.conn.commit()
+        return True
+    return False
 
 
 _COMMIT_EVERY = 25
@@ -211,6 +248,9 @@ class DenyListStage(BaseStage):
 
         blocked = 0
         advisory = 0
+        # Names the archive already owns, so a quarantine target can never be
+        # chosen over an existing row's path (audit L3).
+        claimed = {r[0] for r in ctx.conn.execute("SELECT file_path FROM archive")}
         try:
             for row in rows:
                 result.files_processed += 1
@@ -257,7 +297,23 @@ class DenyListStage(BaseStage):
                     result.notes.append(f"  [DRY] would quarantine {label}")
                     continue
 
-                target = unique_path(quarantine_dir / src.name)
+                if _adopt_unclaimed_copy(ctx, src, quarantine_dir):
+                    result.notes.append(f"  repaired: {src.name} adopted from quarantine")
+                    continue
+
+                if not src.exists():
+                    # Never write a QUARANTINED row for a source that is gone:
+                    # that row names a file nothing ever created (audit L3).
+                    result.files_errored += 1
+                    result.errors.append(
+                        f"{src.name}: recorded file is gone; nothing to quarantine"
+                    )
+                    continue
+
+                target = unique_path(
+                    quarantine_dir / src.name,
+                    exists=lambda p: p.exists() or str(p) in claimed,
+                )
 
                 # Row first, then the move, then commit. A move cannot be
                 # rolled back and a DB write can, so this ordering leaves
@@ -277,15 +333,21 @@ class DenyListStage(BaseStage):
                 # previously-finalized file added one more, permanently,
                 # and a permanently failing audit is what hides the next
                 # real one.
-                ctx.conn.execute(
-                    "UPDATE archive SET status='QUARANTINED', file_path=?, "
-                    "finalized_at=NULL WHERE file_path=?",
-                    (str(target), str(src)),
-                )
+                try:
+                    ctx.conn.execute(
+                        "UPDATE archive SET status='QUARANTINED', file_path=?, "
+                        "finalized_at=NULL WHERE file_path=?",
+                        (str(target), str(src)),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    # One row's collision, not a stage that fails on every batch.
+                    ctx.conn.rollback()
+                    result.files_errored += 1
+                    result.errors.append(f"{src.name}: {exc}")
+                    continue
                 try:
                     quarantine_dir.mkdir(parents=True, exist_ok=True)
-                    if src.exists():
-                        shutil.move(str(src), str(target))
+                    shutil.move(str(src), str(target))
                 except OSError as exc:
                     ctx.conn.rollback()
                     result.files_errored += 1

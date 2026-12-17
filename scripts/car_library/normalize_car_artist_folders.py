@@ -33,6 +33,7 @@ reported rather than silently replaced.
     python3 scripts/car_library/normalize_car_artist_folders.py            # dry run
     python3 scripts/car_library/normalize_car_artist_folders.py --execute
 """
+
 from __future__ import annotations
 
 import argparse
@@ -79,6 +80,7 @@ def folders_needing_a_move(root: Path, masters: Path | None = None) -> list[tupl
     # object every time, so it was never the same object and the guard never
     # fired.)
     from collections import Counter
+
     here = Counter(d.name.casefold() for d in root.iterdir() if d.is_dir())
     moves = []
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
@@ -130,8 +132,9 @@ def merge_dir(src: Path, dst: Path, execute: bool) -> tuple[int, list[str]]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--execute", action="store_true", help="actually move (default: dry run)")
     ap.add_argument("--root", type=Path, default=None, help="CAR_Library root")
     args = ap.parse_args()
@@ -155,8 +158,10 @@ def main() -> int:
         if dst.exists():
             moved, conflicts = merge_dir(src, dst, args.execute)
             all_conflicts += [f"{dst.name}/{c}" for c in conflicts]
-            print(f"  MERGE  {src.name!r} -> {dst.name!r}  ({moved} file(s)"
-                  f"{f', {len(conflicts)} CONFLICT' if conflicts else ''})")
+            print(
+                f"  MERGE  {src.name!r} -> {dst.name!r}  ({moved} file(s)"
+                f"{f', {len(conflicts)} CONFLICT' if conflicts else ''})"
+            )
             if args.execute and not conflicts:
                 for d in sorted((p for p in src.rglob("*") if p.is_dir()), reverse=True):
                     if not any(d.iterdir()):
@@ -179,13 +184,16 @@ def main() -> int:
             cur = conn.execute(
                 "UPDATE archive SET car_export_path = replace(car_export_path, ?, ?) "
                 "WHERE car_export_path LIKE ?",
-                (f"/{src.name}/", f"/{dst.name}/", f"%/{src.name}/%"))
+                (f"/{src.name}/", f"/{dst.name}/", f"%/{src.name}/%"),
+            )
             n_rows += cur.rowcount
         conn.commit()
         conn.close()
 
-    print(f"\n{'DONE' if args.execute else 'DRY RUN'}: "
-          f"{n_renamed} renamed, {n_merged} merged, {n_rows} car_export_path row(s) updated")
+    print(
+        f"\n{'DONE' if args.execute else 'DRY RUN'}: "
+        f"{n_renamed} renamed, {n_merged} merged, {n_rows} car_export_path row(s) updated"
+    )
     if all_conflicts:
         print(f"\n{len(all_conflicts)} CONFLICT(S) left in place -- different files, same name:")
         for c in all_conflicts[:20]:
