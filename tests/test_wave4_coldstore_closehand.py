@@ -71,11 +71,13 @@ def test_the_cli_refuses_to_overwrite_and_accepts_force(tmp_path, monkeypatch):
     (tmp_path / "a.bin").write_bytes(b"one")
     monkeypatch.setattr(sys, "argv", ["verify_backup.py", "create", str(tmp_path)])
     assert vb.main() == 0
+    first = (tmp_path / vb.MANIFEST).read_text(encoding="utf-8")
     (tmp_path / "a.bin").write_bytes(b"changed")
     monkeypatch.setattr(sys, "argv", ["verify_backup.py", "create", str(tmp_path)])
     assert vb.main() == 2
     monkeypatch.setattr(sys, "argv", ["verify_backup.py", "create", str(tmp_path), "--force"])
     assert vb.main() == 0
+    assert (tmp_path / vb.MANIFEST).read_text(encoding="utf-8") != first
     assert "changed" not in (tmp_path / vb.MANIFEST).read_text(encoding="utf-8") + ""
 
 
