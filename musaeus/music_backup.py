@@ -13,6 +13,13 @@ month costs only what changed. Linked copies share disk blocks: they protect
 against a damaged or deleted master on FORGE2TB, not against NUC8TB itself
 failing -- that is what the USB2 copy in the drawer is for.
 
+`vault_state/_db_backups/` carries the live ledger and cache files
+(`hash_index.db`, `editions.db`, `mb_cache.db`) and other small files, but not
+the historical `musaeus_pre_*.db`, `hash_index_pre_*.db`, `editions_pre_*.db`
+and similar one-off snapshots: those are point-in-time copies, and carrying all
+of them grew every monthly copy by tens of gigabytes. The ledgers are also
+copied consistently at the top of `vault_state/` through `sqlite3.backup()`.
+
 A new copy is made under <name>.partial and checked before anything old is
 removed: rsync, comparing checksums, must find no difference from the masters,
 the counts must match, and the database copies must pass integrity_check. Only
@@ -61,6 +68,18 @@ SUPERSEDED = ".superseded"
 #: that were moved or emptied would otherwise "verify" against themselves
 #: (review of #200, finding 1 -- on 2026-10-13 every master WAS moved away).
 SHRINK_FLOOR = 0.9
+#: The live ledgers and cache from _db_backups that belong in a monthly copy.
+#: hash_index.db and editions.db are also copied consistently at the top of
+#: vault_state/ by _databases(); mb_cache.db is a rebuildable cache. Other .db
+#: files there are historical snapshot dumps, and subdirectories are old
+#: snapshot folders (pre_reorg_20261212/). Scope these rules to _db_backups so
+#: a same-named file in MetaData is never skipped.
+_VAULT_STATE_LIVE_DBS = ("hash_index.db", "editions.db", "mb_cache.db")
+_VAULT_STATE_INCLUDES = tuple(f"--include=/_db_backups/{name}*" for name in _VAULT_STATE_LIVE_DBS)
+_VAULT_STATE_EXCLUDES = (
+    "--exclude=/_db_backups/*.db*",
+    "--exclude=/_db_backups/*/",
+)
 
 
 @dataclass
@@ -162,7 +181,13 @@ def make_copy(vault: Path, root: Path, today: str) -> tuple[Path, list[str]]:
             t.close()
             s.close()
     r = _rsync(
-        "--delete", str(vault / "MetaData"), str(vault / "_db_backups"), f"{dest / 'vault_state'}/"
+        "--delete",
+        "--delete-excluded",
+        *_VAULT_STATE_INCLUDES,
+        *_VAULT_STATE_EXCLUDES,
+        str(vault / "MetaData"),
+        str(vault / "_db_backups"),
+        f"{dest / 'vault_state'}/",
     )
     if r.returncode:
         problems.append(f"copying MetaData/_db_backups failed (rsync {r.returncode})")

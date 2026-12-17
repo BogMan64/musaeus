@@ -312,6 +312,14 @@ genre preview's full-action switch has a test.
   `tribute_songs.py --root` are now required. Tests and documents use
   example paths; `tests/test_no_personal_paths.py` keeps it so.
 
+- The monthly music backup leaves historical SQLite snapshot dumps and
+  snapshot folders out of `vault_state/_db_backups/`. The live ledgers are
+  already copied consistently at the top of `vault_state/` through
+  `sqlite3.backup()`; copying every old `musaeus_pre_*.db`,
+  `hash_index_pre_*.db`, `editions_pre_*.db` and similar dump into each monthly
+  copy made the backup grow by tens of gigabytes. Only the live ledger/cache
+  files and small non-database files stay in the monthly copy's `_db_backups/`.
+
 ### Fixed
 
 - NearDupe no longer stages two recordings whose known lengths differ by more

@@ -46,6 +46,63 @@ def test_a_first_copy_is_complete_and_checked(vault, tmp_path):
     assert (r.dest / "vault_state" / "musaeus.db").is_file()
 
 
+def test_historical_db_snapshots_are_left_out_of_the_monthly_copy(vault, tmp_path):
+    root = tmp_path / "NUC"
+    root.mkdir()
+    backups = vault / "_db_backups"
+    for name in ("hash_index.db",):
+        sqlite3.connect(backups / name).execute("create table t(x)").connection.commit()
+    snapshots = [
+        "musaeus_pre_old_20261101.db",
+        "musaeus_pre_old_20261101.db-wal",
+        "musaeus-2026-11-01T0000-pre-album-batch1.db",
+        "musaeus_before_dupe_delete_20261109.db",
+        "hash_index_pre_old_20261101.db",
+        "editions_pre_old_20261101.db",
+    ]
+    for name in snapshots:
+        (backups / name).write_bytes(b"old snapshot")
+    snap_dir = backups / "pre_reorg_20261212"
+    snap_dir.mkdir()
+    (snap_dir / "musaeus.db").write_bytes(b"old snapshot")
+    (backups / "mb_cache.db").write_bytes(b"live cache")
+    (backups / "TuneMyMusic_pre_old.csv").write_text("title\n", encoding="utf-8")
+    meta_db = vault / "MetaData" / "release_pre_notes.db"
+    meta_db.write_bytes(b"metadata, not a database")
+
+    r = mb.run(vault, root, today="20261201")
+
+    assert r.problems == []
+    state = r.dest / "vault_state" / "_db_backups"
+    for name in [*snapshots, "pre_reorg_20261212"]:
+        assert not (state / name).exists(), name
+    for name in snapshots:
+        assert (backups / name).exists(), "the source snapshot was touched"
+    assert (snap_dir / "musaeus.db").is_file(), "the source snapshot was touched"
+    assert (state / "mb_cache.db").is_file()
+    assert (state / "editions.db").is_file()
+    assert (state / "hash_index.db").is_file()
+    assert (state / "TuneMyMusic_pre_old.csv").is_file()
+    assert (r.dest / "vault_state" / "editions.db").is_file()
+    assert (r.dest / "vault_state" / "hash_index.db").is_file()
+    assert (r.dest / "vault_state" / "MetaData" / "release_pre_notes.db").is_file()
+
+
+def test_a_reused_partial_drops_old_historical_snapshots(vault, tmp_path):
+    root = tmp_path / "NUC"
+    root.mkdir()
+    partial = root / f"{mb.PREFIX}20261201{mb.PARTIAL}"
+    stale = partial / "vault_state" / "_db_backups" / "musaeus_pre_old.db"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old snapshot")
+
+    r = mb.run(vault, root, today="20261201")
+
+    assert r.problems == []
+    assert r.dest == root / f"{mb.PREFIX}20261201"
+    assert not (r.dest / "vault_state" / "_db_backups" / "musaeus_pre_old.db").exists()
+
+
 def test_an_unchanged_song_is_linked_not_copied_again(vault, tmp_path):
     root = tmp_path / "NUC"
     root.mkdir()
