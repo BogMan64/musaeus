@@ -203,6 +203,11 @@ genre preview's full-action switch has a test.
   the unlink rolls the row update back while the already-committed denial
   stands, so no `DELETED` tombstone is left for a file still on disk.
 
+- Tables that name a master by path come from one `db.PATH_COLUMNS` list;
+  `organize`, the folder-consolidation script and the tribute-removal script
+  read it. `musaeus_health_cleanup.py` reads the same `db.LIVE_ISSUES` query
+  the status screen uses.
+
 - `rapidfuzz` is a required dependency: `pip install -e .` installs it, and
   the `fuzzy`, `bpm` and `llm` extras are gone. Preflight reports a missing
   `rapidfuzz` as a blocking FAIL. Essentia is not on PyPI; without it the
@@ -309,6 +314,19 @@ genre preview's full-action switch has a test.
 
 ### Fixed
 
+- NearDupe no longer stages two recordings whose known lengths differ by more
+  than 2 s, even when the titles name one song. Trial t1000b staged eight
+  takes, mixes and live performances 7 s to 4:40 apart at confidence 1.0, and
+  the 30-day hold planned to delete one file of each pair.
+  `duration.could_be_one_take` is the one rule; NearDupe and MBWork both use
+  it. A missing length still lets the title rules decide.
+- `tribute-quarantine` no longer treats a score cue joined by `/` as a medley:
+  "Main Title / (I) Get Lost" was set aside as junk on 2026-12-13. Cue names
+  such as Main Title, End Credits and Opening Theme are not a second song.
+- `repath_validation_issues` now uses `UPDATE OR REPLACE` to carry issues to a
+  moved path. The deleter guard sees SQL split across `+` or kept in a
+  module-level constant, and ignores docstrings that merely mention
+  `DELETE FROM archive`.
 - `preflight` reported a missing `rapidfuzz` as a warning, though `neardupe`
   fails without it. It is now a blocking FAIL, like `mutagen`.
 

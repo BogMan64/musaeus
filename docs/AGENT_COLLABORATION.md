@@ -167,7 +167,7 @@ of; a pointer cannot drift.
 - **It is not part of the pipeline.** Nothing in `musaeus/` may call it, and
   the pipeline makes no AI calls. A subprocess running an interactive coding
   agent would be a bad dependency. (A client for one model existed and was
-  removed on 2026-12-11 because nothing used it; commit `e634cc9` keeps it.)
+  removed on 2026-12-17 because nothing used it; commit `e634cc9` keeps it.)
 - **It cannot make a bad review good, only visible.** A reviewer that
   crashes, prints nothing or hangs (`REVIEW_TIMEOUT`, 600 s) is written into
   the findings file as such; a worktree it fails to remove prints a warning
