@@ -590,13 +590,14 @@ class SentinelStage(BaseStage):
                     "SELECT canon_action FROM archive WHERE file_path = ?", (path_str,)
                 ).fetchone()
                 reencoded = bool(rec and rec["canon_action"] in ("CONVERTED", "TRANSCODED"))
-                if reencoded and row.get("audio_hash"):
+                stored_hash = row.get("audio_hash")
+                if reencoded and stored_hash:
                     # The file is this pipeline's own conversion of the arrival
                     # the row already names. Keep the arrival hash and put the
                     # row back where it was (audit M27).
                     fields.pop("audio_hash", None)
                     fields["status"] = _status_before_ghost(
-                        ctx.conn, path_str, row.get("audio_hash"), row.get("audio_hash")
+                        ctx.conn, path_str, stored_hash, stored_hash
                     )
                 else:
                     fields["status"] = _status_before_ghost(
