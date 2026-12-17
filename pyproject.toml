@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musaeus"
-version = "0.2.1"
+version = "0.2.2"
 description = "Music library pipeline framework — clean-room reference implementation"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,7 @@ authors = [{ name = "MUSAEUS contributors" }]
 
 dependencies = [
     "mutagen>=1.46",
+    "rapidfuzz>=3",
 ]
 
 [project.optional-dependencies]
@@ -24,13 +25,6 @@ dev = [
     "semgrep",
     "openpyxl",  # scripts/suggest_albums_itunes.py and its test read Grey's xlsx workbooks
 ]
-fuzzy = [
-    "rapidfuzz>=3",
-]
-bpm = [
-    "essentia",
-]
-llm = ["openai>=1.40"]  # for musaeus/freebuff_api.py only; the pipeline needs no SDK
 
 [project.scripts]
 musaeus = "musaeus.cli:main"

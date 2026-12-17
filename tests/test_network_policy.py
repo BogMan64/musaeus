@@ -124,7 +124,7 @@ class TestLoopbackIsNotEgress:
     @pytest.mark.parametrize(
         "target",
         [
-            "https://freebuff.com/api/v1/paid",
+            "https://example.test/v1/paid",
             "http://192.168.1.50:11434/v1",
             "http://10.0.0.5:11434/v1",
             "http://169.254.169.254/latest/meta-data",  # link-local, not loopback

@@ -4,9 +4,9 @@ tag write. Standalone stage, not part of DEFAULT_PIPELINE.
 
 Essentia/mutagen are mocked for the bulk of these tests (a real Essentia
 analysis pass takes several seconds per file and this project's CI image
-doesn't install the optional `bpm` extra) -- except TestRealEssentiaEndToEnd,
-which exercises the real library against a real generated audio file and is
-skipped automatically wherever essentia isn't installed.
+doesn't install Essentia) -- except TestRealEssentiaEndToEnd, which exercises
+the real library against a real generated audio file and is skipped
+automatically wherever essentia isn't installed.
 """
 
 from __future__ import annotations
@@ -73,19 +73,21 @@ _FEATURES = {"bpm": 120.0, "musical_key": "C major", "energy": 0.5, "danceabilit
 
 
 class TestValidate:
-    def test_raises_when_essentia_missing(self, ctx):
-        with (
-            patch.dict("sys.modules", {"essentia": None, "essentia.standard": None}),
-            pytest.raises(StageError, match="essentia"),
-        ):
+    def test_missing_essentia_skips_the_row_not_the_stage(self, ctx):
+        with patch.dict("sys.modules", {"essentia": None, "essentia.standard": None}):
             BPMStage().validate(ctx)
+            path = ctx.inbox / "untagged.m4a"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fake")
+            _insert_catalogued(ctx, str(path))
+            with patch("musaeus.stages.bpm.read_existing_tags", return_value=None):
+                result = BPMStage().run(ctx)
+        assert result.success is True
+        assert result.files_skipped == 1
+        assert result.files_errored == 0
+        assert any("essentia" in note.lower() for note in result.notes)
 
     def test_raises_when_mutagen_missing(self, ctx):
-        # Needs essentia genuinely importable (this test is specifically
-        # about mutagen being the missing one) -- skip where the optional
-        # `bpm` extra isn't installed (e.g. CI), rather than failing.
-        pytest.importorskip("essentia")
-
         with (
             patch.dict("sys.modules", {"mutagen": None}),
             pytest.raises(StageError, match="mutagen"),

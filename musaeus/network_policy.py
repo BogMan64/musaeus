@@ -32,7 +32,7 @@ Two things follow:
 
 "Local-only" names what the policy is FOR: this machine. A loopback target
 -- a model server, a local proxy -- is therefore not egress, and a caller
-that knows it means loopback (the LLM client does) may say so by passing
+that knows its own target is on this machine may say so by passing
 `allow_loopback=True`. That is opt-in and deliberately not the default:
 several callers fetch URLs that arrive in third-party JSON -- art_sources
 takes artwork URLs straight out of iTunes, Deezer and Wikipedia replies --
