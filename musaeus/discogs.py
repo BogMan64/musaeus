@@ -56,8 +56,9 @@ key/secret pair Grey supplied afterward was verified live the same day
 against the real endpoint before any code was written against it.
 
 Rate limit: 60 req/min authenticated (Discogs's own published number);
-rate-limited to a conservative 1.1 s between requests here, matching
-mb_enrich's own MB rate limit rather than trying to hug the ceiling.
+rate-limited to a conservative 1.1 s between requests here -- a little
+above Discogs's own 1 per second. Not the MusicBrainz pace: 1.1 s is what
+this service asks for.
 """
 
 from __future__ import annotations
@@ -68,18 +69,18 @@ import urllib.error
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .net import user_agent
 from .network_policy import check as _network_check
 
 logger = logging.getLogger(__name__)
 
 _DISCOGS_BASE = "https://api.discogs.com"
-_USER_AGENT = "MUSAEUS/1.0 +https://github.com/BogMan64/musaeus"
 _TIMEOUT_S = 15
 _RETRY_WAIT_S = 5
 
 #: Conservative floor between requests. Discogs's own published limit is
-#: 60/min authenticated (1 per second); matching mb_enrich's MB rate limit
-#: rather than trying to run right up against the ceiling.
+#: 60/min authenticated (1 per second); 1.1 s stays a little above it rather
+#: than running right up against the ceiling.
 RATE_LIMIT_S = 1.1
 
 
@@ -109,7 +110,7 @@ def _discogs_get(
     """
     full_params = {**params, "key": consumer_key, "secret": consumer_secret}
     url = f"{_DISCOGS_BASE}/{path}?{urlencode(full_params)}"
-    req = Request(url, headers={"User-Agent": _USER_AGENT})
+    req = Request(url, headers={"User-Agent": user_agent()})
     for attempt in range(2):
         try:
             _network_check(_DISCOGS_BASE)
