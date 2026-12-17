@@ -74,13 +74,17 @@ class Report:
     unverified: list[Path] = field(default_factory=list)
 
 
-def _databases(vault: Path) -> tuple[tuple[str, Path], ...]:
+def _databases(vault: Path, db_path: Path | None = None) -> tuple[tuple[str, Path], ...]:
     """The SQLite files a copy must carry consistently, by name in vault_state/.
 
     hash_index.db is the deny list: copied raw it could be caught mid-write and
-    was never checked (review of #87, finding 13)."""
+    was never checked (review of #87, finding 13).
+
+    The catalogue normally sits at vault/musaeus.db, but MUSAEUS_DB_PATH can
+    put it elsewhere; rebuilding the path here ignored that and certified a
+    copy with no catalogue in it (audit M6)."""
     return (
-        ("musaeus.db", vault / "musaeus.db"),
+        ("musaeus.db", Path(db_path) if db_path is not None else vault / "musaeus.db"),
         (LEDGER_FILENAME, vault / "_db_backups" / LEDGER_FILENAME),
         ("hash_index.db", vault / "_db_backups" / "hash_index.db"),
     )
@@ -131,7 +135,9 @@ def _replace(work: Path, final: Path) -> None:
         shutil.rmtree(aside)
 
 
-def make_copy(vault: Path, root: Path, today: str) -> tuple[Path, list[str]]:
+def make_copy(
+    vault: Path, root: Path, today: str, db_path: Path | None = None
+) -> tuple[Path, list[str]]:
     """Copy the masters and the vault's state into <root>/<PREFIX><today>.partial.
 
     The day's verified copy, if there is one, is left alone and linked against
@@ -154,7 +160,7 @@ def make_copy(vault: Path, root: Path, today: str) -> tuple[Path, list[str]]:
         problems.append(
             f"copying the masters failed (rsync {r.returncode}): {r.stderr.strip()[:200]}"
         )
-    for name, src in _databases(vault):
+    for name, src in _databases(vault, db_path):
         if src.is_file():
             s = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
             t = sqlite3.connect(dest / "vault_state" / name)
@@ -169,7 +175,7 @@ def make_copy(vault: Path, root: Path, today: str) -> tuple[Path, list[str]]:
     return dest, problems
 
 
-def _baseline_problems(vault: Path, dest: Path) -> list[str]:
+def _baseline_problems(vault: Path, dest: Path, db_path: Path | None = None) -> list[str]:
     """Masters that no longer hold the bytes they were baselined with.
 
     `verify_copy`'s only reference is the archive as it is now, so it proves
@@ -194,7 +200,7 @@ def _baseline_problems(vault: Path, dest: Path) -> list[str]:
     a check that silently matched no key at all is the failure this repository
     has hit twice ("verified almost nothing" beside a green tick).
     """
-    db = dict(_databases(vault))["musaeus.db"]
+    db = dict(_databases(vault, db_path))["musaeus.db"]
     if not db.is_file():
         return []
     try:
@@ -272,7 +278,7 @@ def _baseline_problems(vault: Path, dest: Path) -> list[str]:
     return problems
 
 
-def verify_copy(vault: Path, dest: Path) -> tuple[int, list[str]]:
+def verify_copy(vault: Path, dest: Path, db_path: Path | None = None) -> tuple[int, list[str]]:
     """(files in the copy, problems). No problems means the copy is complete."""
     problems: list[str] = []
     src = vault / "Libraries" / "ALAC-Archival"
@@ -290,7 +296,7 @@ def verify_copy(vault: Path, dest: Path) -> tuple[int, list[str]]:
     n_dst = sum(1 for p in (dest / "ALAC-Archival").rglob("*") if p.is_file())
     if n_src != n_dst:
         problems.append(f"{n_dst} files in the copy, {n_src} in the masters")
-    for name, src_db in _databases(vault):
+    for name, src_db in _databases(vault, db_path):
         if not src_db.is_file():
             continue
         try:
@@ -300,7 +306,7 @@ def verify_copy(vault: Path, dest: Path) -> tuple[int, list[str]]:
             ok = str(exc)
         if ok != "ok":
             problems.append(f"{name} copy failed its integrity check: {ok}")
-    problems.extend(_baseline_problems(vault, dest))
+    problems.extend(_baseline_problems(vault, dest, db_path))
     return n_dst, problems
 
 
@@ -314,6 +320,7 @@ def run(
     keep: int = KEEP,
     today: str | None = None,
     allow_shrink: bool = False,
+    db_path: Path | None = None,
 ) -> Report:
     """Make, check, and only then rotate. Never removes anything after a problem.
 
@@ -328,12 +335,19 @@ def run(
             try_lock(fd, exclusive=True)
         except BlockingIOError:
             return Report(root, ["another backup run is using this drive"])
-        return _run(vault, root, keep, today, allow_shrink)
+        return _run(vault, root, keep, today, allow_shrink, db_path)
     finally:
         os.close(fd)
 
 
-def _run(vault: Path, root: Path, keep: int, today: str | None, allow_shrink: bool) -> Report:
+def _run(
+    vault: Path,
+    root: Path,
+    keep: int,
+    today: str | None,
+    allow_shrink: bool,
+    db_path: Path | None = None,
+) -> Report:
     today = today or date.today().strftime("%Y%m%d")
     _recover(root)  # before counting: a copy set aside is still the last copy
     # The LARGEST copy kept, not the newest: compared only with the newest,
@@ -342,8 +356,14 @@ def _run(vault: Path, root: Path, keep: int, today: str | None, allow_shrink: bo
     # was meant needs --allow-shrink until the big copy has rotated out.
     newest = max(dated_copies(root), key=_files, default=None)
     had = _files(newest) if newest else 0
-    work, problems = make_copy(vault, root, today)
-    files, more = verify_copy(vault, work)
+    # Only pass db_path when configured: tests and callers substitute
+    # verify_copy with a two-argument function.
+    if db_path is None:
+        work, problems = make_copy(vault, root, today)
+        files, more = verify_copy(vault, work)
+    else:
+        work, problems = make_copy(vault, root, today, db_path=db_path)
+        files, more = verify_copy(vault, work, db_path=db_path)
     if files == 0:
         more.append("the masters folder holds no files: not a backup")
     elif had and files < had * SHRINK_FLOOR and not allow_shrink:

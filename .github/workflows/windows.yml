@@ -26,7 +26,7 @@ jobs:
         run: choco install ffmpeg -y --no-progress
       # Not ".[dev]": semgrep, ruff and mypy run on Linux in ci.yml.
       - name: Install dependencies
-        run: pip install -e ".[fuzzy]" pytest openpyxl
+        run: pip install -e . pytest openpyxl
       - name: Import every module
         id: imports
         continue-on-error: true
