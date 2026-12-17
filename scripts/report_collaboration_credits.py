@@ -76,6 +76,7 @@ def main() -> int:
             w.writerow([r["artist"], assess(r["artist"]), r["genre"], r["tracks"], r["example"]])
 
     from collections import Counter
+
     tally = Counter(assess(r["artist"]) for r in rows)
     print(f"{OUT}\n")
     for k, n in tally.most_common():

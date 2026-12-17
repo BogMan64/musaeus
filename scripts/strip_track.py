@@ -81,6 +81,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import uuid
 from collections import Counter
@@ -468,7 +469,13 @@ def journal(fh: Any, path: Path, value: Any, root: Path | None = None) -> None:
     journal_values(fh, path, {"track": value}, root)
 
 
-def journal_values(fh: Any, path: Path, values: dict[str, Any], root: Path | None = None) -> None:
+def journal_values(
+    fh: Any,
+    path: Path,
+    values: dict[str, Any],
+    root: Path | None = None,
+    audio_hash: str | None = None,
+) -> None:
     """Durable before the file is touched, so --undo can put it back.
 
     "values" is the whole tag for every field removed -- an MP4 track or disc
@@ -485,6 +492,10 @@ def journal_values(fh: Any, path: Path, values: dict[str, Any], root: Path | Non
         "fields": sorted(values),
         "values": values,
     }
+    if audio_hash:
+        # The recording the record describes, so --undo refuses a path that
+        # now holds a different song (audit L9).
+        record["audio_hash"] = audio_hash
     if "track" in values:
         record["track"] = _display(values["track"])
         record["value"] = values["track"]
@@ -564,6 +575,18 @@ def undo(journal_path: Path) -> Counter:
             # whole undo (CodeRabbit on #340).
             counts["missing"] += 1
             continue
+        recorded = rec.get("audio_hash")
+        if isinstance(recorded, str) and recorded:
+            from musaeus.hasher import HasherError, audio_hash
+
+            try:
+                current = audio_hash(path, strict=True)
+            except HasherError:
+                counts["cannot verify the recording -- refused"] += 1
+                continue
+            if current != recorded:
+                counts["file replaced since the strip -- refused"] += 1
+                continue
         # "values" is every tag the run removed. A journal written before
         # 2026-11-29 has "value" (the whole track tag) or "track" (a scalar),
         # and still restores.
@@ -850,25 +873,72 @@ def _apply(root: Path, args: argparse.Namespace, cfg: Any) -> int:
     # number and no comment counted as a comment removal in every field's line
     # (CodeRabbit on #342).
     removed: Counter = Counter()
-    with fh:
-        for path, values in numbered:
-            if changed >= args.max_strip:
-                break
-            try:
-                # Durable before the file is touched: every value that is about
-                # to go, not only the track number.
-                journal_values(fh, path, values, root)
-                if strip_one(path, apply=True, fields=fields):
-                    changed += 1
-                    for found_field in values:
-                        removed[found_field] += 1
-                    print(f"  removed {changed:>4}  {path.relative_to(root)}")
-                else:
-                    not_removed += 1
-            except Exception as exc:
-                print(f"\nSTOPPED on {path}: {exc}", file=sys.stderr)
-                print(f"  Journal: {journal_path}  (--undo puts them back)", file=sys.stderr)
-                return 1
+    run_id = f"strip_track_{stamp}_{uuid.uuid4().hex[:6]}"
+    conn: sqlite3.Connection | None = None
+    if Path(cfg.db_path).is_file():
+        conn = sqlite3.connect(str(cfg.db_path), timeout=30)
+        conn.row_factory = sqlite3.Row
+
+    def _identity(path: Path) -> str | None:
+        if conn is not None:
+            row = conn.execute(
+                "SELECT audio_hash FROM archive WHERE file_path = ?", (str(path),)
+            ).fetchone()
+            if row and row["audio_hash"]:
+                return str(row["audio_hash"])
+        from musaeus.hasher import HasherError, audio_hash
+
+        try:
+            return audio_hash(path, strict=True)
+        except HasherError:
+            return None
+
+    try:
+        with fh:
+            for path, values in numbered:
+                if changed >= args.max_strip:
+                    break
+                try:
+                    # Durable before the file is touched: every value that is about
+                    # to go, not only the track number.
+                    journal_values(fh, path, values, root, audio_hash=_identity(path))
+                    if strip_one(path, apply=True, fields=fields):
+                        changed += 1
+                        for found_field in values:
+                            removed[found_field] += 1
+                        if conn is not None:
+                            # Leave the record every other master writer leaves:
+                            # archive.track no longer names a number the file lost,
+                            # and doctor counts the write as MUSAEUS's own (M21).
+                            old_track = _display(values["track"]) if "track" in values else None
+                            if "track" in values:
+                                conn.execute(
+                                    "UPDATE archive SET track = NULL WHERE file_path = ?",
+                                    (str(path),),
+                                )
+                            conn.execute(
+                                "INSERT INTO events (run_id, event_type, file_path, old_value, "
+                                "new_value, stage, note) "
+                                "VALUES (?, 'STRIP_TRACK', ?, ?, ?, 'strip_track', ?)",
+                                (
+                                    run_id,
+                                    str(path),
+                                    old_track,
+                                    None,
+                                    "removed " + ", ".join(sorted(values)),
+                                ),
+                            )
+                            conn.commit()
+                        print(f"  removed {changed:>4}  {path.relative_to(root)}")
+                    else:
+                        not_removed += 1
+                except Exception as exc:
+                    print(f"\nSTOPPED on {path}: {exc}", file=sys.stderr)
+                    print(f"  Journal: {journal_path}  (--undo puts them back)", file=sys.stderr)
+                    return 1
+    finally:
+        if conn is not None:
+            conn.close()
 
     print(f"\nTrack numbers removed: {removed['track']:,}")
     for extra in ("disc", "comment"):

@@ -100,18 +100,32 @@ def provenance() -> str:
 _OB, _CB = OPEN, CLOSE
 
 ATTRIBUTION = [
-    ("originally performed", re.compile(
-        rf"[{_OB}]\s*(?:originally\s+performed\s+by|orig(?:inally)?\.?\s+by)\s*:?\s*([^{_CB}]+?)\s*[{_CB}]", re.I)),
+    (
+        "originally performed",
+        re.compile(
+            rf"[{_OB}]\s*(?:originally\s+performed\s+by|orig(?:inally)?\.?\s+by)\s*:?\s*([^{_CB}]+?)\s*[{_CB}]",
+            re.I,
+        ),
+    ),
     # 18 files use this phrasing. Missing it left most of the unattributed rows
     # with no artist despite the answer sitting in the filename.
-    ("made popular by", re.compile(
-        rf"[{_OB}]?\s*(?:as\s+)?made\s+popular\s+by\s*:?\s*([^{_CB}]+?)\s*(?:[{_CB}]|$)", re.I)),
-    ("in the style of", re.compile(
-        rf"[{_OB}]\s*in\s+the\s+style\s+of\s*:?\s*([^{_CB}]+?)\s*[{_CB}]", re.I)),
-    ("made famous by", re.compile(
-        rf"[{_OB}]?\s*(?:as\s+)?made\s+famous\s+by\s*:?\s*([^{_CB}]+?)\s*(?:[{_CB}]|$)", re.I)),
-    ("tribute clause", re.compile(
-        r"[-–—]\s*([A-Z][^-–—()\[\]]{2,60}?)\s+Tribute\s*$", re.I)),
+    (
+        "made popular by",
+        re.compile(
+            rf"[{_OB}]?\s*(?:as\s+)?made\s+popular\s+by\s*:?\s*([^{_CB}]+?)\s*(?:[{_CB}]|$)", re.I
+        ),
+    ),
+    (
+        "in the style of",
+        re.compile(rf"[{_OB}]\s*in\s+the\s+style\s+of\s*:?\s*([^{_CB}]+?)\s*[{_CB}]", re.I),
+    ),
+    (
+        "made famous by",
+        re.compile(
+            rf"[{_OB}]?\s*(?:as\s+)?made\s+famous\s+by\s*:?\s*([^{_CB}]+?)\s*(?:[{_CB}]|$)", re.I
+        ),
+    ),
+    ("tribute clause", re.compile(r"[-–—]\s*([A-Z][^-–—()\[\]]{2,60}?)\s+Tribute\s*$", re.I)),
 ]
 
 #: Markers that prove this is a substitute recording rather than the real thing.
@@ -120,14 +134,18 @@ ATTRIBUTION = [
 SUBSTITUTE_MARKERS = re.compile(
     r"\b(?:karaoke|instrumental|backing\s+track|backing\s+vocals?|vocal\s+version|"
     r"sing[\s-]?along|midi|in\s+the\s+style\s+of|originally\s+performed|made\s+famous\s+by|"
-    r"tribute|cover\s+version|as\s+performed\s+by|piano\s+cover)\b", re.I)
+    r"tribute|cover\s+version|as\s+performed\s+by|piano\s+cover)\b",
+    re.I,
+)
 
 #: Junk that is part of the packaging, not the song. Stripped from titles.
 TITLE_NOISE = re.compile(
     rf"[{_OB}]\s*(?:[^{_CB}]*?(?:karaoke|instrumental|backing|vocal|originally\s+performed|"
     r"in\s+the\s+style|made\s+famous|made\s+popular|full\s+vocal|no\s+vocal|with\s+vocal|"
     r"lead\s+vocal|demonstration|sing[\s-]?along|midi|sound-?a-?like|version|mix|edit)\b"
-    rf"[^{_CB}]*)\s*[{_CB}]", re.I)
+    rf"[^{_CB}]*)\s*[{_CB}]",
+    re.I,
+)
 
 TRAILING_TRIBUTE = re.compile(r"\s*[-–—]\s*[^-–—]{2,60}?\s+Tribute\s*$", re.I)
 
@@ -136,9 +154,9 @@ TRAILING_TRIBUTE = re.compile(r"\s*[-–—]\s*[^-–—]{2,60}?\s+Tribute\s*$",
 #:   "Tribute Stars - Knockin' On Heaven's Door - Original"
 #:   "Chances Are - Sound-A-Like As Made Famous By ..."
 BARE_NOISE = [
-    re.compile(r"^\s*karaoke\s+tracks\s*[-–—]\s*", re.I),      # leading clause
-    re.compile(r"\s*[-–—]\s*original\s*$", re.I),               # trailing "- Original"
-    re.compile(r"\s*[-–—]?\s*sound-?a-?like\b.*$", re.I),       # everything after it
+    re.compile(r"^\s*karaoke\s+tracks\s*[-–—]\s*", re.I),  # leading clause
+    re.compile(r"\s*[-–—]\s*original\s*$", re.I),  # trailing "- Original"
+    re.compile(r"\s*[-–—]?\s*sound-?a-?like\b.*$", re.I),  # everything after it
     re.compile(r"\s*[-–—]\s*(?:as\s+)?made\s+(?:famous|popular)\s+by\b.*$", re.I),
     re.compile(r"\s*[-–—]\s*(?:originally\s+performed|in\s+the\s+style)\b.*$", re.I),
 ]
@@ -185,7 +203,7 @@ def parse_name(basename: str) -> tuple[str, str, str, str]:
     song = TITLE_NOISE.sub(" ", song)
     for rx in BARE_NOISE:
         song = rx.sub(" ", song)
-    song = re.sub(rf"[{_OB}]\s*[{_CB}]", " ", song)       # emptied brackets
+    song = re.sub(rf"[{_OB}]\s*[{_CB}]", " ", song)  # emptied brackets
     song = _WS.sub(" ", song).strip(" -–—")
     # Drop an unbalanced bracket rather than stripping brackets wholesale. A blanket
     # .strip("()[]") turned "Slow Ride (2016 Remaster)" into "Slow Ride (2016
@@ -221,8 +239,10 @@ def artist_names(db: Path) -> set[str]:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
         return {
-            fold(a) for (a,) in conn.execute(
-                "SELECT DISTINCT COALESCE(artist,'') FROM archive WHERE COALESCE(artist,'') <> ''")
+            fold(a)
+            for (a,) in conn.execute(
+                "SELECT DISTINCT COALESCE(artist,'') FROM archive WHERE COALESCE(artist,'') <> ''"
+            )
             if fold(a)
         }
     finally:
@@ -261,17 +281,26 @@ JUNK_ARTIST = re.compile(
     r"monster|piano\s+(?:covers?|tribute)|collective|ensemble|players|"
     r"greatest\s+hits|workout|meditation|lullaby|hypnosis|sleep|vibrations|"
     r"mastermixers|superstars|chart\s+collective|immense\s+media|paris\s+music|"
-    r"omnibus|musical\s+creations|dream\s+toys|genie\s+girls|guided)\b", re.I)
+    r"omnibus|musical\s+creations|dream\s+toys|genie\s+girls|guided)\b",
+    re.I,
+)
 
 
-def build(rows: list[tuple[str, str]], idx: dict[str, set[str]],
-          known_artists: set[str] | None = None) -> list[Row]:
+def build(
+    rows: list[tuple[str, str]], idx: dict[str, set[str]], known_artists: set[str] | None = None
+) -> list[Row]:
     known_artists = known_artists or set()
     out: list[Row] = []
     for basename, reason in rows:
         q_artist, song, charting, src = parse_name(basename)
-        r = Row(song=song, charted_by=charting, attribution_source=src,
-                quarantined_as=q_artist, reason=reason, filename=basename)
+        r = Row(
+            song=song,
+            charted_by=charting,
+            attribution_source=src,
+            quarantined_as=q_artist,
+            reason=reason,
+            filename=basename,
+        )
 
         # Some names carry THREE parts -- "Piano Covers - Nirvana - Come as you
         # are" -- so splitting off the packager still leaves the real artist stuck
@@ -303,9 +332,12 @@ def build(rows: list[tuple[str, str]], idx: dict[str, set[str]],
         # reason. A review flag that fires on nine false alarms and two real ones
         # gets ignored, which is the failure it exists to prevent.
         from_curated_list = r.reason.lower().startswith("known_junk_artist")
-        if (q_artist and not from_curated_list
-                and not JUNK_ARTIST.search(q_artist)
-                and not SUBSTITUTE_MARKERS.search(basename)):
+        if (
+            q_artist
+            and not from_curated_list
+            and not JUNK_ARTIST.search(q_artist)
+            and not SUBSTITUTE_MARKERS.search(basename)
+        ):
             r.suspicious = "CHECK -- looks like a real artist, no karaoke/instrumental marker"
 
         # The SOURCE DATA is sometimes reversed, not just messy:
@@ -319,16 +351,26 @@ def build(rows: list[tuple[str, str]], idx: dict[str, set[str]],
             song_is_artist = fold(r.song) in known_artists
             attr_is_artist = fold(r.charted_by) in known_artists
             if song_is_artist and not attr_is_artist:
-                r.suspicious = (f"SWAPPED in the source filename -- '{r.song}' is the artist, "
-                                f"'{r.charted_by}' is the song")
+                r.suspicious = (
+                    f"SWAPPED in the source filename -- '{r.song}' is the artist, "
+                    f"'{r.charted_by}' is the song"
+                )
                 r.song, r.charted_by = r.charted_by, r.song
         out.append(r)
     return out
 
 
-COLUMNS = ["song", "charted_by", "how_we_know", "already_in_library",
-           "library_has_it_as", "quarantined_as", "needs_a_look",
-           "quarantine_reason", "original_filename"]
+COLUMNS = [
+    "song",
+    "charted_by",
+    "how_we_know",
+    "already_in_library",
+    "library_has_it_as",
+    "quarantined_as",
+    "needs_a_look",
+    "quarantine_reason",
+    "original_filename",
+]
 
 
 def write_csv(rows: list[Row], path: Path) -> None:
@@ -339,25 +381,30 @@ def write_csv(rows: list[Row], path: Path) -> None:
         w = csv.DictWriter(fh, fieldnames=COLUMNS)
         w.writeheader()
         for r in rows:
-            w.writerow({
-                "song": r.song,
-                "charted_by": r.charted_by,
-                "how_we_know": r.attribution_source,
-                "already_in_library": "yes" if r.already_owned else "no",
-                "library_has_it_as": " | ".join(r.library_artists),
-                "quarantined_as": r.quarantined_as,
-                "needs_a_look": r.suspicious,
-                "quarantine_reason": r.reason,
-                "original_filename": r.filename,
-            })
+            w.writerow(
+                {
+                    "song": r.song,
+                    "charted_by": r.charted_by,
+                    "how_we_know": r.attribution_source,
+                    "already_in_library": "yes" if r.already_owned else "no",
+                    "library_has_it_as": " | ".join(r.library_artists),
+                    "quarantined_as": r.quarantined_as,
+                    "needs_a_look": r.suspicious,
+                    "quarantine_reason": r.reason,
+                    "original_filename": r.filename,
+                }
+            )
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--root", type=Path, required=True, help="the folder the tribute songs were moved to")
+    p.add_argument(
+        "--root", type=Path, required=True, help="the folder the tribute songs were moved to"
+    )
     p.add_argument("--db", type=Path, help="default: the catalogue in your MUSAEUS settings")
-    p.add_argument("--out", type=Path,
-                   default=Path.home() / "Desktop" / "TRIBUTE_songs_and_real_artists.csv")
+    p.add_argument(
+        "--out", type=Path, default=Path.home() / "Desktop" / "TRIBUTE_songs_and_real_artists.csv"
+    )
     args = p.parse_args(argv)
     if args.db is None:
         from musaeus.config import get_config

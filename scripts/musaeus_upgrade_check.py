@@ -40,7 +40,6 @@ from musaeus.db import open_db
 # ── Normalisation ─────────────────────────────────────────────────────────────
 
 
-
 def _norm(s: str) -> str:
     """Normalise a string for fuzzy comparison: lower, strip articles/punct.
 

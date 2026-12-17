@@ -35,6 +35,7 @@ not.
     python3 scripts/car_library/relink_car_exports.py            # dry run
     python3 scripts/car_library/relink_car_exports.py --execute
 """
+
 from __future__ import annotations
 
 import argparse
@@ -75,15 +76,19 @@ def probe_duration(p: Path) -> float | None:
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(p)],
-            capture_output=True, text=True, timeout=20)
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
         return float(json.loads(r.stdout)["format"]["duration"])
     except Exception:
         return None
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
 
@@ -93,13 +98,17 @@ def main() -> int:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 60000")
 
-    taken = {r[0] for r in conn.execute(
-        "SELECT car_export_path FROM archive WHERE COALESCE(car_export_path,'') <> ''")}
+    taken = {
+        r[0]
+        for r in conn.execute(
+            "SELECT car_export_path FROM archive WHERE COALESCE(car_export_path,'') <> ''"
+        )
+    }
 
     index: dict[str, list[Path]] = {}
     for p in car.rglob("*.m4a"):
         if str(p) in taken:
-            continue                      # already another row's file
+            continue  # already another row's file
         index.setdefault(fold(p.stem.split(" - ", 1)[-1]), []).append(p)
 
     gaps = conn.execute(
@@ -115,18 +124,25 @@ def main() -> int:
             continue
         want = row["duration"]
         if want:
-            cands = [p for p in cands
-                     if (d := probe_duration(p)) is not None
-                     and abs(d - want) <= max(TOLERANCE_SEC, want * 0.02)]
+            cands = [
+                p
+                for p in cands
+                if (d := probe_duration(p)) is not None
+                and abs(d - want) <= max(TOLERANCE_SEC, want * 0.02)
+            ]
         if len(cands) != 1:
             ambiguous += 1
             if len(cands) > 1:
-                print(f"  AMBIGUOUS id={row['id']} {row['artist']} - {row['title'][:40]}"
-                      f"  ({len(cands)} candidates)")
+                print(
+                    f"  AMBIGUOUS id={row['id']} {row['artist']} - {row['title'][:40]}"
+                    f"  ({len(cands)} candidates)"
+                )
             continue
         p = cands[0]
-        print(f"  LINK id={row['id']:<6} {row['artist'][:22]:<24}{row['title'][:32]:<34}"
-              f"-> {p.parent.parent.name}/{p.name[:36]}")
+        print(
+            f"  LINK id={row['id']:<6} {row['artist'][:22]:<24}{row['title'][:32]:<34}"
+            f"-> {p.parent.parent.name}/{p.name[:36]}"
+        )
         if args.execute:
             conn.execute("UPDATE archive SET car_export_path=? WHERE id=?", (str(p), row["id"]))
         taken.add(str(p))
@@ -135,8 +151,10 @@ def main() -> int:
     if args.execute:
         conn.commit()
     conn.close()
-    print(f"\n{'DONE' if args.execute else 'DRY RUN'}: {linked} linked, "
-          f"{ambiguous} left alone as ambiguous, {nomatch} with no candidate")
+    print(
+        f"\n{'DONE' if args.execute else 'DRY RUN'}: {linked} linked, "
+        f"{ambiguous} left alone as ambiguous, {nomatch} with no candidate"
+    )
     return 0
 
 

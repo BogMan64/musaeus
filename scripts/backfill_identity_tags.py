@@ -108,9 +108,7 @@ def load_cache(cache_path: Path) -> dict[str, tuple[str, int]]:
     try:
         return {
             key: (mbid or "", int(found))
-            for key, mbid, found in con.execute(
-                "SELECT artist_key, mbid, found FROM mb_artist"
-            )
+            for key, mbid, found in con.execute("SELECT artist_key, mbid, found FROM mb_artist")
         }
     finally:
         con.close()
@@ -146,8 +144,7 @@ def scan(root: Path, cache: dict[str, tuple[str, int]], limit: int | None):
             tally["from cache"] += 1
             if limit is None or len(planned) < limit:
                 planned.append(
-                    {"path": str(path), "artist": artist, "mb_artist_id": hit[0],
-                     "source": "cache"}
+                    {"path": str(path), "artist": artist, "mb_artist_id": hit[0], "source": "cache"}
                 )
         elif hit and not hit[1]:
             # An ANSWER, not a gap. MusicBrainz has no such artist.
@@ -187,8 +184,13 @@ def resolve_online(unresolved: dict[str, list[Path]]) -> tuple[list[dict[str, st
             tally["found online"] += len(paths)
             for p in paths:
                 planned.append(
-                    {"path": str(p), "artist": artist, "mb_artist_id": mbid,
-                     "mb_name": canonical, "source": "network"}
+                    {
+                        "path": str(p),
+                        "artist": artist,
+                        "mb_artist_id": mbid,
+                        "mb_name": canonical,
+                        "source": "network",
+                    }
                 )
     return planned, tally
 
@@ -208,9 +210,7 @@ def apply(planned: list[dict[str, str]], journal_path: Path) -> Counter:
     with open(journal_path, "w", encoding="utf-8") as fh:
         for rec in planned:
             _journal(fh, rec)  # durable before the file is touched
-            ok, detail = write_identity(
-                Path(rec["path"]), {"mb_artist_id": rec["mb_artist_id"]}
-            )
+            ok, detail = write_identity(Path(rec["path"]), {"mb_artist_id": rec["mb_artist_id"]})
             if ok:
                 result["written and verified"] += 1
             else:

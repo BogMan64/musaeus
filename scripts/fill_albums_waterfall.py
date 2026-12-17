@@ -24,6 +24,7 @@ the same filters as the Discogs pass:
 
 Never overwrites an album that already exists.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -50,12 +51,16 @@ PROGRESS = "album_fill_waterfall.csv"
 VERSION_QUALIFIER = re.compile(
     r"\b(live|unplugged|in concert|remix|re-?recorded|acoustic|demo|"
     r"radio edit|single version|extended|instrumental|karaoke|reprise|"
-    r"mono|alternate)\b", re.I)
+    r"mono|alternate)\b",
+    re.I,
+)
 
 BAD_ALBUM = re.compile(
     r"\b(greatest hits|best of|the collection|essential|anthology|"
     r"compilation|live (at|in|from)|hits|vol\.? ?\d|now that|"
-    r"ultimate|definitive|platinum collection|super hits)\b", re.I)
+    r"ultimate|definitive|platinum collection|super hits)\b",
+    re.I,
+)
 
 
 def norm(s: str | None) -> str:
@@ -82,7 +87,7 @@ def deezer(artist: str, title: str) -> tuple[str | None, str]:
             continue
         alb = (t.get("album") or {}).get("title") or ""
         if not alb or BAD_ALBUM.search(alb) or norm(alb) == want_t:
-            continue                      # skip compilations and single-named-for-track
+            continue  # skip compilations and single-named-for-track
         names.append(alb)
     if not names:
         return None, "deezer: no studio album for an exact artist+title match"
@@ -115,14 +120,22 @@ def main() -> int:
     db = sqlite3.connect(cfg.db_path, timeout=600)
     db.row_factory = sqlite3.Row
     prog = cfg.meta_dir / PROGRESS
-    done = {r["file_path"] for r in csv.DictReader(prog.open(encoding="utf-8"))} if prog.exists() else set()
+    done = (
+        {r["file_path"] for r in csv.DictReader(prog.open(encoding="utf-8"))}
+        if prog.exists()
+        else set()
+    )
 
-    rows = [r for r in db.execute(
-        "SELECT id, file_path, artist, title FROM archive "
-        " WHERE status='CATALOGUED' AND (album IS NULL OR TRIM(album)='') "
-        "   AND artist IS NOT NULL AND TRIM(artist) <> '' "
-        "   AND title IS NOT NULL AND TRIM(title) <> '' ORDER BY artist, title")
-        if r["file_path"] not in done]
+    rows = [
+        r
+        for r in db.execute(
+            "SELECT id, file_path, artist, title FROM archive "
+            " WHERE status='CATALOGUED' AND (album IS NULL OR TRIM(album)='') "
+            "   AND artist IS NOT NULL AND TRIM(artist) <> '' "
+            "   AND title IS NOT NULL AND TRIM(title) <> '' ORDER BY artist, title"
+        )
+        if r["file_path"] not in done
+    ]
     if args.limit:
         rows = rows[: args.limit]
     print(f"{len(rows):,} to try ({len(done):,} already attempted)", flush=True)
@@ -150,15 +163,28 @@ def main() -> int:
                     break
                 time.sleep(0.25)
         if album and args.apply:
-            db.execute("UPDATE archive SET album=? WHERE id=? AND (album IS NULL OR TRIM(album)='')",
-                       (album, r["id"]))
-        filled += bool(album); empty += (not album)
-        w.writerow({"file_path": r["file_path"], "artist": r["artist"], "title": r["title"],
-                    "album": album or "", "source": source or "", "reason": " | ".join(reasons)[:200]})
+            db.execute(
+                "UPDATE archive SET album=? WHERE id=? AND (album IS NULL OR TRIM(album)='')",
+                (album, r["id"]),
+            )
+        filled += bool(album)
+        empty += not album
+        w.writerow(
+            {
+                "file_path": r["file_path"],
+                "artist": r["artist"],
+                "title": r["title"],
+                "album": album or "",
+                "source": source or "",
+                "reason": " | ".join(reasons)[:200],
+            }
+        )
         if i % 25 == 0:
-            fh.flush(); db.commit()
+            fh.flush()
+            db.commit()
             print(f"  {i:,}/{len(rows):,}  filled {filled:,}  empty {empty:,}", flush=True)
-    fh.close(); db.commit()
+    fh.close()
+    db.commit()
     print(f"DONE  filled {filled:,}  left empty {empty:,}  (apply={args.apply})")
     db.close()
     return 0

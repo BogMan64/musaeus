@@ -1621,6 +1621,7 @@ _WRITE_EVENTS = frozenset(
         "FORGE_TAG",
         "RG_TAGGED",
         "TAGGER_WRITE",
+        "STRIP_TRACK",
         "BPM_ANALYZED",
         "IDENTITY_TAGGED",
         "ART_EMBEDDED",
