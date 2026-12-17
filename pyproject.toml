@@ -13,6 +13,7 @@ authors = [{ name = "MUSAEUS contributors" }]
 
 dependencies = [
     "mutagen>=1.46",
+    "rapidfuzz>=3",
 ]
 
 [project.optional-dependencies]
@@ -23,12 +24,6 @@ dev = [
     "mypy>=1.5",
     "semgrep",
     "openpyxl",  # scripts/suggest_albums_itunes.py and its test read Grey's xlsx workbooks
-]
-fuzzy = [
-    "rapidfuzz>=3",
-]
-bpm = [
-    "essentia",
 ]
 
 [project.scripts]

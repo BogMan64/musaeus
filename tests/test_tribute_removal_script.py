@@ -114,6 +114,8 @@ def _row(mod, path: Path, *, rowid: int = 101, status: str = "CATALOGUED", recor
 
 def _run(mod, monkeypatch, *argv) -> int:
     monkeypatch.setattr(sys, "argv", ["musaeus_remove_tribute_tracks.py", *argv])
+    # The lock is held until process exit, which is the test process here.
+    monkeypatch.setattr("musaeus.masters_lock.hold_for_process", lambda **kw: None)
     return mod.main()
 
 

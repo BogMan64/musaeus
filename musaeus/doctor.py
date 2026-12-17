@@ -164,8 +164,45 @@ class Report:
 
 
 def diagnose(cfg: MusicConfig) -> Report:
-    """Run every integrity check. Read-only."""
+    """Run every integrity check. Read-only.
+
+    One unreadable input must not erase the whole report (audit M5). The
+    catalogue checks run in one guarded block, and each check after them is
+    guarded on its own, so a bad catalogue, ledger or canon file becomes a
+    WARN naming the input and the other checks still print.
+    """
     rep = Report()
+    try:
+        _catalogue_checks(cfg, rep)
+    except (sqlite3.Error, OSError) as exc:
+        rep.add(
+            "warn",
+            "catalogue",
+            f"could not read {cfg.db_path}: {exc} -- checks that need the catalogue were skipped",
+        )
+    for check, fn in (
+        ("authorities agree", lambda: _authority_disagreements(cfg, rep)),
+        ("editions from masters", lambda: _editions_come_from_masters(cfg, rep)),
+        ("edition copies keep tags", lambda: _edition_copies_lost_master_tags(cfg, rep)),
+        ("names safe on FAT", lambda: _names_safe_on_fat(cfg, rep)),
+        ("changed outside MUSAEUS", lambda: _changed_outside_musaeus(cfg, rep)),
+        ("one act, two spellings", lambda: _one_act_two_spellings(cfg, rep)),
+        ("sort titles that disagree", lambda: _sort_titles_that_disagree(cfg, rep)),
+        ("one picture many artists", lambda: _one_picture_many_artists(cfg, rep)),
+        ("artist tag form", lambda: _artist_tag_is_natural_form(cfg, rep)),
+        ("archive lock", lambda: _archive_lock_state(cfg, rep)),
+        ("car edition coverage", lambda: _catalogued_tracks_reach_the_car(cfg, rep)),
+        ("external tools", lambda: _external_tools_present(cfg, rep)),
+        ("long paths", lambda: _windows_long_paths(rep)),
+    ):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 -- doctor reports, never tracebacks
+            rep.add("warn", check, f"check could not run: {type(exc).__name__}: {exc}")
+    return rep
+
+
+def _catalogue_checks(cfg: MusicConfig, rep: Report) -> None:
     conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
 
@@ -231,9 +268,19 @@ def diagnose(cfg: MusicConfig) -> Report:
     # with no row (a failed revert, a row-only change) was never reported.
     # ALAC_Library also holds the Lossless edition: copies with no row by
     # design, known to the edition ledger instead (2026-09-27).
-    from .edition_ledger import recorded_copies
+    from .edition_ledger import ledger_path, recorded_copies
 
-    edition = recorded_copies(cfg, "lossless") or {}
+    try:
+        edition = recorded_copies(cfg, "lossless") or {}
+    except (sqlite3.Error, OSError) as exc:
+        edition = {}
+        where = getattr(cfg, "db_history_dir", None)
+        name = str(ledger_path(cfg)) if where is not None else "the edition ledger"
+        rep.add(
+            "warn",
+            "edition ledger",
+            f"could not read {name}: {exc} -- edition-copy checks skipped",
+        )
     orphans = [
         p
         for tier in (cfg.alac_library, getattr(cfg, "alac_archive", None))
@@ -420,55 +467,7 @@ def diagnose(cfg: MusicConfig) -> Report:
         rep.add("ok", "truncated fragments", "none")
 
     # 3. Hash ledger agreement, both directions.
-    if cfg.hash_index_path.exists():
-        idx = sqlite3.connect(f"file:{cfg.hash_index_path}?mode=ro", uri=True)
-        ledger = {h for (h,) in idx.execute("SELECT audio_hash FROM finalized_hashes")}
-        dead = sum(
-            1
-            for (p,) in idx.execute("SELECT file_path FROM finalized_hashes")
-            if not Path(p).exists()
-        )
-        idx.close()
-        finalized = [r for r in rows if r["finalized_at"] and r["audio_hash"]]
-        unindexed = [r for r in finalized if r["audio_hash"] not in ledger]
-        rep.add(
-            "fail" if unindexed else "ok",
-            "finalized rows in hash ledger",
-            f"{len(finalized) - len(unindexed)}/{len(finalized)}"
-            + (f"  {len(unindexed)} MISSING" if unindexed else ""),
-            len(unindexed),
-        )
-        # Reported, not warned about. finalized_hashes.file_path is
-        # documented in db.py as the path "at time of finalize" -- an
-        # immutable historical snapshot -- and audit.py states that a row
-        # moved afterwards is *expected* not to match it. So a non-zero
-        # count here is the normal state of a library where anything has
-        # ever been renamed, moved or deliberately removed, and warning on
-        # it permanently just teaches the reader to ignore the report.
-        #
-        # The section 4.17 cascade came from CrossDupeStage *acting* on an
-        # unverified hit, and that is fixed where it belongs: cross_dupe.py
-        # confirms the twin exists on disk before believing it, and reports
-        # its own stale count. Nothing downstream is harmed by these
-        # entries.
-        #
-        # Grey's ruling, 2026-08-24: keep entries for deliberately removed
-        # content -- they are a true record of what was once held. Note
-        # this does NOT stop that content being re-ingested; the ledger
-        # cannot do that by design. A deny-list consulted by IngestStage
-        # would be the mechanism for that, and does not exist.
-        #
-        # The number still earns its place as a drift indicator: a sudden
-        # jump means files moved en masse, which is what 4.17 looked like
-        # from the outside.
-        rep.add(
-            "ok",
-            "ledger entries naming a gone file",
-            f"{dead}  (finalize-time snapshots; expected)" if dead else "0",
-            0,
-        )
-    else:
-        rep.add("warn", "hash ledger", f"not found at {cfg.hash_index_path}")
+    _hash_ledger_checks(cfg, rows, rep)
 
     # 4. Genre coverage and the one-genre-per-artist rule.
     no_genre = conn.execute(
@@ -690,8 +689,21 @@ def diagnose(cfg: MusicConfig) -> Report:
                         denied_reason[h] = reason or ""
             finally:
                 led.close()
-        except sqlite3.Error:
-            pass
+        except sqlite3.OperationalError as exc:
+            # A ledger with no deny table simply has nothing to add; only a
+            # ledger that cannot be read is a warning.
+            if "no such table" not in str(exc):
+                rep.add(
+                    "warn",
+                    "deny list",
+                    f"could not read {cfg.hash_index_path}: {exc} -- denials not counted",
+                )
+        except sqlite3.Error as exc:
+            rep.add(
+                "warn",
+                "deny list",
+                f"could not read {cfg.hash_index_path}: {exc} -- denials not counted",
+            )
     removed_hashes = removed_knockoff_hashes | set(denied_reason)
     knockoff_paths = {r["file_path"] for r in rows if _removed_as_knockoff(r)}
     #      The knockoff_paths test is belt-and-braces, NOT the load-bearing
@@ -783,22 +795,70 @@ def diagnose(cfg: MusicConfig) -> Report:
     #          stopped half-way to its canonical name
     #
     #      A single authority can be correct and the system still wrong.
-    _authority_disagreements(cfg, rep)
-    _editions_come_from_masters(cfg, rep)
-    _edition_copies_lost_master_tags(cfg, rep)
-    _names_safe_on_fat(cfg, rep)
-    _changed_outside_musaeus(cfg, rep)
-    _one_act_two_spellings(cfg, rep)
-    _sort_titles_that_disagree(cfg, rep)
-    _one_picture_many_artists(cfg, rep)
-    _artist_tag_is_natural_form(cfg, rep)
-    _archive_lock_state(cfg, rep)
-    _catalogued_tracks_reach_the_car(cfg, rep)
-    _external_tools_present(cfg, rep)
-    _windows_long_paths(rep)
-
     conn.close()
-    return rep
+
+
+def _hash_ledger_checks(cfg: MusicConfig, rows: list, rep: Report) -> None:
+    """Compare the catalogue with the hash ledger (read-only, WARN on a bad ledger)."""
+    if not cfg.hash_index_path.exists():
+        rep.add("warn", "hash ledger", f"not found at {cfg.hash_index_path}")
+        return
+    try:
+        idx = sqlite3.connect(f"file:{cfg.hash_index_path}?mode=ro", uri=True)
+        try:
+            ledger = {h for (h,) in idx.execute("SELECT audio_hash FROM finalized_hashes")}
+            dead = sum(
+                1
+                for (p,) in idx.execute("SELECT file_path FROM finalized_hashes")
+                if not Path(p).exists()
+            )
+        finally:
+            idx.close()
+    except sqlite3.Error as exc:
+        rep.add(
+            "warn",
+            "hash ledger",
+            f"could not read {cfg.hash_index_path}: {exc} -- finalized-row and ledger checks skipped",
+        )
+        return
+    finalized = [r for r in rows if r["finalized_at"] and r["audio_hash"]]
+    unindexed = [r for r in finalized if r["audio_hash"] not in ledger]
+    rep.add(
+        "fail" if unindexed else "ok",
+        "finalized rows in hash ledger",
+        f"{len(finalized) - len(unindexed)}/{len(finalized)}"
+        + (f"  {len(unindexed)} MISSING" if unindexed else ""),
+        len(unindexed),
+    )
+    # Reported, not warned about. finalized_hashes.file_path is
+    # documented in db.py as the path "at time of finalize" -- an
+    # immutable historical snapshot -- and audit.py states that a row
+    # moved afterwards is *expected* not to match it. So a non-zero
+    # count here is the normal state of a library where anything has
+    # ever been renamed, moved or deliberately removed, and warning on
+    # it permanently just teaches the reader to ignore the report.
+    #
+    # The section 4.17 cascade came from CrossDupeStage *acting* on an
+    # unverified hit, and that is fixed where it belongs: cross_dupe.py
+    # confirms the twin exists on disk before believing it, and reports
+    # its own stale count. Nothing downstream is harmed by these
+    # entries.
+    #
+    # Grey's ruling, 2026-08-24: keep entries for deliberately removed
+    # content -- they are a true record of what was once held. Note
+    # this does NOT stop that content being re-ingested; the ledger
+    # cannot do that by design. A deny-list consulted by IngestStage
+    # would be the mechanism for that, and does not exist.
+    #
+    # The number still earns its place as a drift indicator: a sudden
+    # jump means files moved en masse, which is what 4.17 looked like
+    # from the outside.
+    rep.add(
+        "ok",
+        "ledger entries naming a gone file",
+        f"{dead}  (finalize-time snapshots; expected)" if dead else "0",
+        0,
+    )
 
 
 def _archive_lock_state(cfg: MusicConfig, rep: Report) -> None:

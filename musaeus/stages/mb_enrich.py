@@ -49,6 +49,7 @@ from ..db import (
     mb_cache_put_artist,
     open_mb_cache,
 )
+from ..net import user_agent
 from ..network_policy import check as _network_check
 from .base import NO_VERIFICATION, BaseStage, VerifyResult
 from .enrich import _clean_artist_for_lookup
@@ -56,7 +57,6 @@ from .enrich import _clean_artist_for_lookup
 logger = logging.getLogger(__name__)
 
 _MB_BASE = "https://musicbrainz.org/ws/2"
-_USER_AGENT = "Musaeus/1.0 (music-library-manager; contact@musaeus.local)"
 #: Distinguishes "never looked up" from "looked up, not found".
 #: None is a real cached answer here, so it cannot double as the
 #: absent marker -- doing so would re-query every negative result.
@@ -92,7 +92,7 @@ def _mb_get(path: str, params: dict[str, str]) -> dict:
     Retries once on 503 (rate-limit).  Raises on other errors.
     """
     url = f"{_MB_BASE}/{path}?{urlencode({**params, 'fmt': 'json'})}"
-    req = Request(url, headers={"User-Agent": _USER_AGENT})
+    req = Request(url, headers={"User-Agent": user_agent()})
 
     for attempt in range(2):
         try:
@@ -339,7 +339,7 @@ class MBEnrichStage(BaseStage):
                 _network_check("https://musicbrainz.org/")
                 req = Request(
                     "https://musicbrainz.org/",
-                    headers={"User-Agent": _USER_AGENT},
+                    headers={"User-Agent": user_agent()},
                     method="HEAD",
                 )
                 urlopen(req, timeout=5)
