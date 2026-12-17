@@ -14,6 +14,11 @@ What it does:
     song into one group (both sides carry a live marker in the raw,
     pre-strip title → skipped, since "live" is stripped before scoring
     and would otherwise make them look identical)
+  - Never stages two recordings at different lengths as one copy: when
+    both lengths are known they must be within _SAME_TAKE_SECONDS (2 s).
+    Trial t1000b, 2026-12-13: eight takes, mixes and live performances
+    7 s to 4:40 apart were grouped at confidence 1.0, and the hold planned
+    to delete one file of each pair.
   - Stages flagged pairs in the duplicates table with type='NEAR'
   - Skips pairs already in one EXACT group together
   - dry_run() reports matches without writing to DB
@@ -24,7 +29,8 @@ Design decisions (ported from ORPHEUS's SCRIPTS/lib/orpheus_fuzzy.py):
   - Title normalisation: strip version/edition brackets and bare
     STRIP_WORDS, then same as artist + strip leading "the "
   - group_id: "near_{sha8}" where sha8 is SHA-256[:8] of sorted file paths
-  - Confidence: the fuzz.ratio score (0.0–1.0)
+  - Confidence: the fuzz.ratio score (0.0–1.0), 1.0 when the titles name
+    one song and the two known lengths agree
   - O(n²) within artist groups — fast because groups are small (< 200 tracks)
   - Threshold is conservative at 88 to avoid false positives; the
     stripping (not the threshold) is what catches "Yesterday" vs
@@ -54,6 +60,7 @@ except ImportError:
 from ..brackets import BRACKETED, CLOSE, OPEN, base_title
 from ..canon import ArtistCanon
 from ..context import RunContext, StageResult
+from ..duration import SAME_TAKE_SECONDS, could_be_one_take
 from .base import BaseStage, StageError
 from .dupe_resolver import _is_live
 
@@ -138,8 +145,9 @@ def _has_live_marker(raw_title: str) -> bool:
 # one song are seconds apart. dupeGuru found 10 live pairs (Gary Moore, The
 # Police, Cream ...) this guard kept apart (Grey, 2026-10-05): the titles
 # differed only by "-" against "/" (the file name could not hold "/"), and one
-# pair was 1.3 s apart. The length tolerance is the keep rule's own, 2 s.
-_SAME_TAKE_SECONDS = 2.0
+# pair was 1.3 s apart. The constant lives in duration.py so mb-work reads the
+# same rule.
+_SAME_TAKE_SECONDS = SAME_TAKE_SECONDS
 
 
 def _same_take(a: dict, b: dict) -> bool:
@@ -153,6 +161,17 @@ def _same_take(a: dict, b: dict) -> bool:
     same_title = _normalise(a["title"]) == _normalise(b["title"])
     da, db = a.get("duration"), b.get("duration")
     return same_title and da is not None and db is not None and abs(da - db) <= _SAME_TAKE_SECONDS
+
+
+def _lengths_agree(a: dict, b: dict) -> bool:
+    """True when two known lengths could be one recording, not two.
+
+    A missing length is not a difference: the title rules still decide.
+    Trial t1000b, 2026-12-13: eight pairs whose titles named one song were
+    staged at confidence 1.0 with both lengths known, 7 s to 4:40 apart.
+    The hold then planned to delete one file of each pair.
+    """
+    return could_be_one_take(a.get("duration"), b.get("duration"))
 
 
 # Classical works carry TWO independent identifiers, and conflating them
@@ -556,11 +575,15 @@ def _from_work(title: str) -> str:
 
 
 def _same_song(title_a: str, title_b: str) -> bool:
-    """One song, whatever the brackets or guests say (Grey, 2026-11-09: live,
-    demo, remix, re-recording and guest versions are all duplicates; the keep
-    rule picks the copy). Never two parts, two classical movements or works,
-    or a medley or reprise against the song. A classical title is left to the
-    piece rules: its brackets can name the movement, "BWV 846 - I. (Prelude)"."""
+    """One song, whatever the brackets or guests say (Grey, 2026-11-09).
+
+    The same song is not necessarily one recording: a live take, remix or
+    re-recording at another length is a different recording (2026-12-13).
+    A caller that moves or deletes audio must also require the lengths to
+    agree. Never two parts, two classical movements or works, or a medley or
+    reprise against the song. A classical title is left to the piece rules:
+    its brackets can name the movement, "BWV 846 - I. (Prelude)".
+    """
     if any(_catalogues(t) or _movements(t) for t in (title_a, title_b)):
         return False
     key = _song_key(title_a)
@@ -762,9 +785,12 @@ class NearDupeStage(BaseStage):
 
         for artist_key, a, b, cross in _candidate_pairs():
             da, db = a["duration"] or 0, b["duration"] or 0
-            # One song by its title, at any length, with any guest or live
-            # marker (Grey, 2026-11-09). The guards below are for the rest.
+            # One song by its title, with any guest or live marker (Grey,
+            # 2026-11-09). Two known lengths more than 2 s apart are two
+            # recordings, not two copies (t1000b, 2026-12-13).
             same = _same_song(a["title"], b["title"])
+            if same and not _lengths_agree(a, b):
+                continue
             # No length is not one length (CodeRabbit review of #257).
             if cross and not same and (min(da, db) <= 0 or abs(da - db) > _COLLAB_SECONDS):
                 continue

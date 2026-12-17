@@ -3,6 +3,10 @@ title alone, while the resolver and the keep rule read title AND album. Two
 different live recordings whose albums say so -- "Unplugged", "24 Nights (Live)"
 -- were grouped, and one was moved to review. NearDupe now uses the resolver's
 own rule.
+
+2026-12-13: two live copies are one performance only when their known lengths
+are within 2 s. 285 s against 410 s was grouped at confidence 1.0, and the
+hold planned to delete one of them.
 """
 
 from __future__ import annotations
@@ -35,17 +39,17 @@ def _add(ctx, path, album, duration):
     ctx.conn.commit()
 
 
-def test_two_live_recordings_named_live_by_their_albums_are_one_song(ctx, tmp_path):
-    """Grey, 2026-11-02 and 11-09: two live copies are a duplicate; the keep
-    rule keeps the earlier recording."""
+def test_two_live_recordings_named_live_by_their_albums_are_not_copies(ctx, tmp_path):
+    """The albums name both as live, but 285 s against 410 s is two
+    performances. Grey, 2026-12-13: the hold must not delete one."""
     _add(ctx, str(tmp_path / "a.m4a"), "Unplugged", 285.0)
     _add(ctx, str(tmp_path / "b.m4a"), "24 Nights (Live)", 410.0)
 
-    assert NearDupeStage().execute(ctx).files_changed == 1
+    assert NearDupeStage().execute(ctx).files_changed == 0
 
 
-def test_studio_against_live_is_still_compared(ctx, tmp_path):
+def test_studio_against_live_at_another_length_is_not_a_copy(ctx, tmp_path):
     _add(ctx, str(tmp_path / "a.m4a"), "Layla and Other Assorted Love Songs", 423.0)
     _add(ctx, str(tmp_path / "b.m4a"), "Unplugged", 285.0)
 
-    assert NearDupeStage().execute(ctx).files_changed == 1
+    assert NearDupeStage().execute(ctx).files_changed == 0

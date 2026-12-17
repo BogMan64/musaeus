@@ -274,16 +274,17 @@ def test_live_a_baked_live_copy_is_paired_with_its_own_original(tmp_path):
     assert not baked.exists(), "the baked live copy was never paired with its original"
 
 
-# Grey, 2026-11-02 and 11-09: two live copies of one song are a duplicate;
-# the keep rule keeps the earlier recording.
+# Grey, 2026-12-13: two live recordings at different lengths are two
+# concerts, not one copy; the hold must not delete one. A baked copy and its
+# own original are the same length and still pair (the test above).
 
 
-def test_live_two_concerts_of_one_song_are_paired(tmp_path):
+def test_live_two_concerts_of_one_song_at_different_lengths_are_not_paired(tmp_path):
     ctx = _ctx(tmp_path)
-    _live_pair(ctx, orig_duration=398.0)  # a different night
+    _live_pair(ctx, orig_duration=398.0)  # 14 s apart: another night
     NearDupeStage().run(ctx)
     near = ctx.conn.execute("SELECT COUNT(*) FROM duplicates WHERE duplicate_type='NEAR'")
-    assert near.fetchone()[0] == 2
+    assert near.fetchone()[0] == 0
 
 
 def test_live_two_live_titles_that_differ_only_in_brackets_are_paired(tmp_path):
