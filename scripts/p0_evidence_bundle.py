@@ -206,7 +206,9 @@ def main() -> int:
         "gates": results,
         "not_covered": NOT_COVERED,
     }
-    (out / "evidence.json").write_text(json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8")
+    (out / "evidence.json").write_text(
+        json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8"
+    )
 
     lines = [
         "# MUSAEUS P0 acceptance evidence (partial)",

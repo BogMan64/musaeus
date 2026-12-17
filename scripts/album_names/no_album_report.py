@@ -32,6 +32,7 @@ exactly the rows it existed for. Three sources are tried, cheapest first:
      Kept deliberately short -- this list earns its place only while every
      entry is unambiguous.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -54,7 +55,9 @@ from musaeus.config import MusicConfig  # noqa: E402
 CLASSICAL_HINT = re.compile(
     r"\b(op\.|opus|symphony|concerto|sonata|quartet|quintet|nocturne|prelude|fugue|"
     r"adagio|allegro|andante|BWV|K\.\s?\d+|no\.\s?\d+|major|minor|mass|requiem|"
-    r"cantata|oratorio|aria|overture|etude|waltz|rhapsody)\b", re.I)
+    r"cantata|oratorio|aria|overture|etude|waltz|rhapsody)\b",
+    re.I,
+)
 
 # A thematic catalogue belongs to exactly one composer. That is what makes
 # this a lookup and not a guess.
@@ -105,16 +108,20 @@ def composer_from_tag(fp: str) -> str:
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", fp],
-            capture_output=True, text=True, timeout=15)
-        tags = {k.lower(): v for k, v in
-                json.loads(r.stdout).get("format", {}).get("tags", {}).items()}
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        tags = {
+            k.lower(): v for k, v in json.loads(r.stdout).get("format", {}).get("tags", {}).items()
+        }
     except Exception:
         return ""
     return (tags.get("composer") or tags.get("wrt") or "").strip()
 
 
 def composer_from_text(canon: dict[str, str], *texts: str) -> str:
-    variants = sorted(canon, key=len, reverse=True)   # "J.S. Bach" before "Bach"
+    variants = sorted(canon, key=len, reverse=True)  # "J.S. Bach" before "Bach"
     for t in texts:
         if not t:
             continue
@@ -131,8 +138,9 @@ def composer_from_text(canon: dict[str, str], *texts: str) -> str:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--out-dir", type=Path, default=Path.home() / "Desktop")
     args = ap.parse_args()
 
@@ -142,19 +150,35 @@ def main() -> int:
     rows = conn.execute(
         "SELECT id, artist, title, genre, year, duration, file_path "
         "FROM archive WHERE status='CATALOGUED' AND COALESCE(album,'')='' "
-        "ORDER BY COALESCE(artist,''), COALESCE(title,'')").fetchall()
+        "ORDER BY COALESCE(artist,''), COALESCE(title,'')"
+    ).fetchall()
     conn.close()
 
     working = args.out_dir / "missing_albums.csv"
     research = args.out_dir / "missing_albums_for_research.csv"
     n_class = n_comp = 0
 
-    with working.open("w", newline="", encoding="utf-8") as wf, \
-         research.open("w", newline="", encoding="utf-8") as rf:
+    with (
+        working.open("w", newline="", encoding="utf-8") as wf,
+        research.open("w", newline="", encoding="utf-8") as rf,
+    ):
         w = csv.writer(wf)
         r = csv.writer(rf)
-        w.writerow(["your_album_here", "likely_classical", "composer", "composer_source",
-                    "artist", "title", "genre", "year", "duration_s", "archive_id", "file_path"])
+        w.writerow(
+            [
+                "your_album_here",
+                "likely_classical",
+                "composer",
+                "composer_source",
+                "artist",
+                "title",
+                "genre",
+                "year",
+                "duration_s",
+                "archive_id",
+                "file_path",
+            ]
+        )
         r.writerow(["album_please", "artist", "title", "year", "duration_mmss", "notes"])
 
         for aid, artist, title, genre, year, dur, fp in rows:
@@ -162,7 +186,11 @@ def main() -> int:
             is_class = (genre or "").strip().lower() == "classical"
             hint = bool(CLASSICAL_HINT.search(title))
             by_artist = composer_from_text(canon, artist)
-            flag = "YES" if (is_class or by_artist or (hint and not genre)) else ("maybe" if hint else "")
+            flag = (
+                "YES"
+                if (is_class or by_artist or (hint and not genre))
+                else ("maybe" if hint else "")
+            )
 
             comp = src = ""
             if flag:
@@ -175,10 +203,23 @@ def main() -> int:
                 if comp:
                     n_comp += 1
 
-            w.writerow(["", flag, comp, src, artist, title, genre or "", year or "",
-                        round(dur) if dur else "", aid, fp])
+            w.writerow(
+                [
+                    "",
+                    flag,
+                    comp,
+                    src,
+                    artist,
+                    title,
+                    genre or "",
+                    year or "",
+                    round(dur) if dur else "",
+                    aid,
+                    fp,
+                ]
+            )
 
-            mmss = f"{int(dur)//60}:{int(dur)%60:02d}" if dur else ""
+            mmss = f"{int(dur) // 60}:{int(dur) % 60:02d}" if dur else ""
             note = f"classical - composer {comp}" if comp else ("classical" if flag else "")
             r.writerow(["", artist, title, year or "", mmss, note])
 
