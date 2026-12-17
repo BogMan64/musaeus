@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
 from pathlib import Path
 
 from ..context import RunContext, StageResult, elision
@@ -352,7 +353,7 @@ class SentinelStage(BaseStage):
 
         sample = ctx.conn.execute(
             """
-            SELECT DISTINCT a.file_path, a.audio_hash, a.full_hash, a.canon_action
+            SELECT DISTINCT a.file_path, a.audio_hash, a.full_hash
               FROM archive a
               JOIN events e ON e.file_path = a.file_path
              WHERE e.stage = ? AND e.event_type = 'HASH_COMPUTED'
@@ -363,7 +364,14 @@ class SentinelStage(BaseStage):
         ).fetchall()
 
         for row in sample:
-            if row["canon_action"] in ("CONVERTED", "TRANSCODED"):
+            try:
+                rec = ctx.conn.execute(
+                    "SELECT canon_action FROM archive WHERE file_path = ?",
+                    (row["file_path"],),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                rec = None
+            if rec is not None and rec["canon_action"] in ("CONVERTED", "TRANSCODED"):
                 # The row keeps the arrival audio_hash while the file is this
                 # pipeline's own re-encode, so the two are expected to differ
                 # (audit M27).
