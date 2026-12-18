@@ -1341,16 +1341,30 @@ def execute(
                     # re-checked).
                     if m.audio_hash in click_allowed and kind.settings is not None:
                         settings = kind.settings() + CLICK_ALLOWED_MARK
-                    record(
-                        ledger,
-                        _copy(m, target, result.achieved_lufs, result.mode, kind, settings),
-                    )
-                    if (
-                        result.recipe
-                        and result.measured is not None
-                        and known[m.audio_hash].get(result.recipe) != result.measured
-                    ):
-                        keep_measurement(ledger, m.audio_hash, result.recipe, result.measured)
+                    try:
+                        record(
+                            ledger,
+                            _copy(m, target, result.achieved_lufs, result.mode, kind, settings),
+                        )
+                        if (
+                            result.recipe
+                            and result.measured is not None
+                            and known[m.audio_hash].get(result.recipe) != result.measured
+                        ):
+                            keep_measurement(ledger, m.audio_hash, result.recipe, result.measured)
+                    except sqlite3.Error:
+                        # The copy is in the edition but the ledger cannot say so
+                        # (audit L2). Forget any older row for this master, so the
+                        # next plan adopts the copy instead of calling it up to
+                        # date.
+                        try:
+                            forget(ledger, kind.name, m.audio_hash)
+                        except sqlite3.Error:
+                            # The ledger is unwritable for this too: take the copy
+                            # back out, so the next plan bakes it again, as the
+                            # CLI promises. One copy's rework, no stale trust.
+                            target.unlink(missing_ok=True)
+                        raise
                 except Exception as exc:  # noqa: BLE001 -- one track, not the build
                     if tmp is not None:
                         tmp.unlink(missing_ok=True)  # never left in the edition
