@@ -1108,8 +1108,11 @@ class _MoveLog:
     The files appear with the first move; a run that moves nothing writes none.
     """
 
-    def __init__(self, review_dir: Path) -> None:
+    def __init__(self, review_dir: Path, db_path: Path) -> None:
         self.review_dir = review_dir
+        # The catalogue path travels into every generated restore call, so a
+        # restored master gets its row back too (audit M11).
+        self.db_path = db_path
         # Microseconds: each carry-out in `musaeus dedupe` writes its own log, and
         # two in one second overwrote each other's restore script (review of
         # #140-#142, finding 6).
@@ -1154,7 +1157,10 @@ class _MoveLog:
             f"if [ -e {dst} ]; then mkdir -p {shlex.quote(os.path.dirname(source))}; "
             f"mv -n {dst} {src}; [ -e {dst} ] || rm -f {info}; fi\n",
         )
-        self._append(self.python_restore_path, python_restore_call(source, destination))
+        self._append(
+            self.python_restore_path,
+            python_restore_call(source, destination, str(self.db_path)),
+        )
 
     def after_move(self, row: dict) -> None:
         self._open()
@@ -1352,7 +1358,7 @@ class DupeResolverStage(BaseStage):
         workable across thousands of rows.
         Returns (manifest_path, restore_script_path).
         """
-        log = _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date)
+        log = _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date, ctx.config.db_path)
         for m in moves:
             log.before_move(m["source"], m["destination"])
             log.after_move(m)
@@ -1404,7 +1410,7 @@ class DupeResolverStage(BaseStage):
         keeper = next(by_path[p] for p in kept if Path(p).exists())
         batch_date = _batch_date(ctx)
         moved: list[dict] = []
-        self._log = _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date)
+        self._log = _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date, ctx.config.db_path)
         self._move_losers(
             ctx,
             result,
@@ -1780,7 +1786,11 @@ class DupeResolverStage(BaseStage):
 
         batch_date = _batch_date(ctx)
         moved: list[dict] = []
-        self._log = None if dry_run else _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date)
+        self._log = (
+            None
+            if dry_run
+            else _MoveLog(ctx.config.runs_root / "dupe-moves" / batch_date, ctx.config.db_path)
+        )
         # Source-path -> group_id, accumulated across every group processed
         # in this _resolve() call. See _move_losers' docstring: a single
         # physical file often gets staged into more than one group, and

@@ -313,34 +313,68 @@ class AuditStage(BaseStage):
         # must key on too.
         if finalized_rows:
             hashed_rows = [r for r in finalized_rows if r["audio_hash"]]
-            if hashed_rows:
-                if ctx.config.hash_index_path.exists():
-                    hash_conn = open_hash_index(ctx.config.hash_index_path)
-                    try:
-                        missing_from_index = []
-                        for row in hashed_rows:
-                            found = hash_conn.execute(
-                                "SELECT 1 FROM finalized_hashes WHERE audio_hash = ?",
-                                (row["audio_hash"],),
-                            ).fetchone()
-                            if not found:
-                                missing_from_index.append(row["file_path"])
-                    finally:
-                        hash_conn.close()
-
-                    for fp in missing_from_index:
-                        problems.append(
-                            f"finalized row's hash missing from persistent cross-batch index: {fp}"
-                        )
-                    if not missing_from_index:
-                        ok.append(
-                            f"all {len(hashed_rows)} finalized row(s) confirmed in the "
-                            f"persistent cross-batch hash index"
-                        )
-                else:
+            # A finalized row with no hash has no identity for the cross-batch
+            # index to look up: a dedup gap, not a silent skip (audit L14).
+            for row in finalized_rows:
+                if not row["audio_hash"]:
                     problems.append(
-                        f"{len(hashed_rows)} finalized row(s) exist but no persistent hash "
-                        f"index file was ever created -- cross-batch dedup will not see them"
+                        "finalized row has no audio_hash, so cross-batch dedup "
+                        f"cannot see it: {row['file_path']}"
+                    )
+            # The absent-index alarm must fire even when no row has a hash:
+            # that is the vault that most needs it, and the count is the
+            # finalized population, not the hashed subset (audit L14).
+            if not ctx.config.hash_index_path.exists():
+                problems.append(
+                    f"{len(finalized_rows)} finalized row(s) exist but no persistent "
+                    f"hash index file was ever created -- cross-batch dedup will not "
+                    f"see them"
+                )
+            elif hashed_rows:
+                hash_conn = open_hash_index(ctx.config.hash_index_path)
+                try:
+                    missing_from_index = []
+                    for row in hashed_rows:
+                        found = hash_conn.execute(
+                            "SELECT 1 FROM finalized_hashes WHERE audio_hash = ?",
+                            (row["audio_hash"],),
+                        ).fetchone()
+                        if not found:
+                            missing_from_index.append(row["file_path"])
+                    # The other direction: entries with no finalized row and
+                    # no file are deliberate history (doctor.py, 2026-08-24),
+                    # reported but never fatal (audit L13).
+                    held = {
+                        h
+                        for (h,) in ctx.conn.execute(
+                            "SELECT DISTINCT audio_hash FROM archive "
+                            "WHERE finalized_at IS NOT NULL AND audio_hash IS NOT NULL "
+                            "AND trim(audio_hash) != ''"
+                        )
+                    }
+                    unbacked = [
+                        r["file_path"]
+                        for r in hash_conn.execute(
+                            "SELECT file_path, audio_hash FROM finalized_hashes"
+                        )
+                        if r["audio_hash"] not in held and not Path(r["file_path"]).exists()
+                    ]
+                finally:
+                    hash_conn.close()
+
+                for fp in missing_from_index:
+                    problems.append(
+                        f"finalized row's hash missing from persistent cross-batch index: {fp}"
+                    )
+                if not missing_from_index:
+                    ok.append(
+                        f"all {len(hashed_rows)} finalized row(s) confirmed in the "
+                        f"persistent cross-batch hash index"
+                    )
+                if unbacked:
+                    ok.append(
+                        f"{len(unbacked)} hash-index entry(ies) name no finalized row "
+                        f"and no file on disk (deliberate history, not drift)"
                     )
 
         return ok, problems
@@ -381,7 +415,8 @@ class AuditStage(BaseStage):
             if checked:
                 result.notes.append(
                     f"AUDIT PASSED: the {checked} finalized row(s) this run checked "
-                    "agree with the disk and the hash index."
+                    "agree with the disk, and every finalized row's hash is in "
+                    "the hash index."
                 )
             else:
                 result.notes.append("AUDIT PASSED over an empty population: it checked nothing.")

@@ -87,8 +87,23 @@ def write(proposals: list[Proposal], path: Path) -> dict[str, int]:
             if best is None:
                 counts["no_candidates"] += 1
                 w.writerow(
-                    ["", p.artist, p.title, "", "NO CANDIDATES", "",
-                     p.undecided or "nothing to choose between", "", "", 0, "", "", "", "", ""]
+                    [
+                        "",
+                        p.artist,
+                        p.title,
+                        "",
+                        "NO CANDIDATES",
+                        "",
+                        p.undecided or "nothing to choose between",
+                        "",
+                        "",
+                        0,
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                    ]
                 )
                 continue
 

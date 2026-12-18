@@ -71,11 +71,17 @@ DB = CFG.db_path
 CANON = CFG.meta_dir / "Composer_Canon.tsv"
 
 
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="write; default is a dry run")
     args = ap.parse_args()
+
+    # Writing moves masters and their rows: never beside another job on the
+    # archive (audit M10). A dry run stays lock-free and always askable.
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(exclusive=True, what="scripts/attribute_classical_to_composer.py")
 
     canon = load_composer_canon(CANON)
     conn = sqlite3.connect(DB)
@@ -137,8 +143,15 @@ def main() -> int:
         conn.execute(
             "INSERT INTO events (run_id,event_type,file_path,old_value,new_value,stage,note) "
             "VALUES (?,?,?,?,?,?,?)",
-            ("classical-composer", "ARTIST_SET_TO_COMPOSER", str(dst), r["artist"], comp,
-             "manual", "classical filed under composer per owner ruling 2026-08-24"),
+            (
+                "classical-composer",
+                "ARTIST_SET_TO_COMPOSER",
+                str(dst),
+                r["artist"],
+                comp,
+                "manual",
+                "classical filed under composer per owner ruling 2026-08-24",
+            ),
         )
         conn.commit()
         moved += 1

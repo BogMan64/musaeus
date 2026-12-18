@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
 from pathlib import Path
 
 from ..context import RunContext, StageResult, elision
@@ -57,11 +58,10 @@ def _get_pending(conn) -> list[dict]:  # type: ignore[type-arg]
     correctly. Observed 2026-09-21 on a truncated arrival the new CorruptStage
     decode gate had just quarantined.
 
-    GHOST is deliberately NOT excluded. A GHOST is a row whose file went
-    missing, and re-scanning it is exactly how a returning file recovers --
-    see the status transition below, which promotes PENDING and GHOST alike.
-    Excluding it here broke that recovery (caught by
-    TestReHashingDoesNotDemote::test_a_ghost_whose_file_returns_recovers).
+    GHOST rows are excluded from the general query and returned by the
+    second one only when their file exists on disk: a returning file
+    recovers with or without a stored hash, and a missing ghost is not
+    re-selected, re-marked and failed on every run (audit L15).
 
     QUARANTINED and DELETED are different: those files were removed from
     circulation on purpose, and nothing should be re-derived from them.
@@ -72,20 +72,19 @@ def _get_pending(conn) -> list[dict]:  # type: ignore[type-arg]
             """
             SELECT file_path, audio_hash, status FROM archive
             WHERE (status = 'PENDING' OR audio_hash IS NULL)
-              AND status NOT IN ('QUARANTINED', 'DELETED')
+              AND status NOT IN ('QUARANTINED', 'DELETED', 'GHOST')
             """
         )
     ]
-    # A real GHOST keeps its hash -- GhostStage only changes the status -- so
-    # the query above never chose one, and the recovery promised here never
-    # happened (review of slice B, finding 6; the test that "proved" it used
-    # a NULL hash). Those whose file is back are added; those still missing
-    # are not, or every run would mark them again and fail.
+    # GHOST rows only come back through the query below, and only when their
+    # file is actually on disk: a GHOST with a NULL hash selected by the query
+    # above would be re-marked GHOST on every run and fail the stage for ever
+    # (audit L15). The file-exists check is the only thing that may resurrect
+    # a ghost, with or without a stored hash.
     rows += [
         dict(r)
         for r in conn.execute(
-            "SELECT file_path, audio_hash, status FROM archive "
-            "WHERE status = 'GHOST' AND audio_hash IS NOT NULL"
+            "SELECT file_path, audio_hash, status FROM archive WHERE status = 'GHOST'"
         )
         if r["file_path"] and Path(r["file_path"]).exists()
     ]
@@ -135,6 +134,7 @@ _ENVIRONMENTAL_ERRORS: tuple[str, ...] = (
     "transport endpoint is not connected",
     "device or resource busy",
     "structure needs cleaning",
+    "timed out",
 )
 
 
@@ -364,6 +364,18 @@ class SentinelStage(BaseStage):
         ).fetchall()
 
         for row in sample:
+            try:
+                rec = ctx.conn.execute(
+                    "SELECT canon_action FROM archive WHERE file_path = ?",
+                    (row["file_path"],),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                rec = None
+            if rec is not None and rec["canon_action"] in ("CONVERTED", "TRANSCODED"):
+                # The row keeps the arrival audio_hash while the file is this
+                # pipeline's own re-encode, so the two are expected to differ
+                # (audit M27).
+                continue
             path = Path(row["file_path"])
             if not path.exists():
                 problems.append(f"hashed file is not on disk: {path.name}")
@@ -373,6 +385,10 @@ class SentinelStage(BaseStage):
             # it may legitimately take the other branch this time. Reporting
             # that as a mismatch would be crying wolf about working code.
             if row["full_hash"] and row["audio_hash"] == row["full_hash"]:
+                problems.append(
+                    f"{path.name}: stored audio_hash is the whole-file hash "
+                    f"(timeout fallback), not the PCM of the audio"
+                )
                 continue
             again, err = audio_hash_safe(path)
             if err:
@@ -463,6 +479,11 @@ class SentinelStage(BaseStage):
             result.files_processed += 1
 
             if not path.exists():
+                if (row.get("status") or "") == "GHOST":
+                    # A ghost whose file vanished again between selection and
+                    # here is already recorded as gone; do not re-mark, re-log
+                    # GHOST_FOUND and fail the stage for ever (audit L15).
+                    continue
                 # Mark, do not DELETE.
                 #
                 # This used to DELETE the archive row, which contradicted two
@@ -577,9 +598,23 @@ class SentinelStage(BaseStage):
             if status == "PENDING":
                 fields["status"] = "HASHED"
             elif status == "GHOST":
-                fields["status"] = _status_before_ghost(
-                    ctx.conn, path_str, row.get("audio_hash"), ah
-                )
+                rec = ctx.conn.execute(
+                    "SELECT canon_action FROM archive WHERE file_path = ?", (path_str,)
+                ).fetchone()
+                reencoded = bool(rec and rec["canon_action"] in ("CONVERTED", "TRANSCODED"))
+                stored_hash = row.get("audio_hash")
+                if reencoded and stored_hash:
+                    # The file is this pipeline's own conversion of the arrival
+                    # the row already names. Keep the arrival hash and put the
+                    # row back where it was (audit M27).
+                    fields.pop("audio_hash", None)
+                    fields["status"] = _status_before_ghost(
+                        ctx.conn, path_str, stored_hash, stored_hash
+                    )
+                else:
+                    fields["status"] = _status_before_ghost(
+                        ctx.conn, path_str, row.get("audio_hash"), ah
+                    )
                 ctx.log_event(
                     "GHOST_RECOVERED",
                     file_path=path_str,

@@ -109,6 +109,7 @@ def test_the_decode_command_does_not_ask_for_the_artwork(monkeypatch) -> None:
 
     class _Proc:
         returncode = 0
+        stdout = ""
         stderr = ""
 
     def fake_run(cmd, **kw):

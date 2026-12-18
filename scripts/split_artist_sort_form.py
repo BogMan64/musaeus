@@ -268,8 +268,10 @@ def main() -> int:
     print(f"\nFirst {min(8, len(planned))} of {len(planned)}:")
     for rec in planned[:8]:
         a = rec["after"]
-        print(f"    artist {rec['before']['artist']!r} -> {a.get('artist', '(kept)')!r}"
-              f"   soar -> {a.get('sort_artist', '(kept)')!r}")
+        print(
+            f"    artist {rec['before']['artist']!r} -> {a.get('artist', '(kept)')!r}"
+            f"   soar -> {a.get('sort_artist', '(kept)')!r}"
+        )
 
     if not args.apply:
         print(f"\nDRY RUN — nothing written. --apply would split {len(planned)} file(s).")

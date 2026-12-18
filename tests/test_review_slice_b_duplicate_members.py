@@ -67,5 +67,7 @@ def test_a_new_copy_does_not_double_the_masters_row(mock_fh, mock_ah, ctx, tmp_p
     by_path: dict[str, list[str]] = {}
     for r in rows:
         by_path.setdefault(r["file_path"], []).append(r["status"])
-    assert by_path[str(master)] == ["pending"], f"the master's row was doubled: {by_path}"
+    # M28: an already-decided keeper keeps its single row while the new copy
+    # opens as pending -- it is neither doubled nor reopened.
+    assert by_path[str(master)] == ["keep"], f"the master's row was doubled: {by_path}"
     assert by_path[str(arrival)] == ["pending"]

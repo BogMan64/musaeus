@@ -53,8 +53,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from musaeus.config import get_config  # noqa: E402
+from musaeus.config import AUDIO_EXTENSIONS, get_config  # noqa: E402
 from musaeus.db import deny_hash, ensure_deny_list, log_event, open_hash_index  # noqa: E402
+from musaeus.hasher import audio_hash  # noqa: E402
 from musaeus.stages.hold_expiry import keeper_in_library  # noqa: E402
 
 # The folders come from the MUSAEUS settings (no personal paths in the repository).
@@ -64,7 +65,6 @@ HASH_INDEX = CFG.hash_index_path
 BACKUPS = CFG.db_history_dir
 TAG = "hand_delete_close_20261111"
 HELD = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
-NOTE = "file removed by hand by Grey on 2026-11-11; row closed on Grey's instruction"
 
 
 def _resolved_entry(path: str | Path) -> Path:
@@ -147,34 +147,74 @@ def still_gone(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return current
 
 
-def plan_for(conn: sqlite3.Connection, closing: list[sqlite3.Row]) -> list[tuple]:
-    """(row, deny, why_not_denied) for exactly the rows that will close now."""
-    closing_ids = {r["id"] for r in closing}
+def audio_on_disk() -> set[str]:
+    """Every audio hash still present in the trees this tool can see (audit M16)."""
+    roots = [
+        CFG.alac_archive,
+        CFG.alac_library,
+        CFG.runs_root / "recovery",
+        CFG.inbox,
+        CFG.staging,
+        CFG.quarantine,
+        CFG.legacy_dupes_review_dir,
+        CFG.tribute_review_dir,
+    ]
+    present: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for p in root.rglob("*"):
+            if p.suffix.lower() not in AUDIO_EXTENSIONS or not p.is_file():
+                continue
+            try:
+                present.add(audio_hash(p, strict=True))
+            except Exception:  # noqa: BLE001
+                continue
+    return present
+
+
+def plan_for(
+    conn: sqlite3.Connection, closing: list[sqlite3.Row], present: set[str]
+) -> list[tuple]:
+    """(row, close, deny, why) for the held rows that are gone.
+
+    A copy is a file on disk, never a row (audit M16). When the audio is still
+    present anywhere this tool can see, keep the row and withhold the deny so
+    the copy can be re-linked or the deletion confirmed.
+    """
     plan = []
     for r in closing:
         h = r["audio_hash"]
         why = ""
+        close = True
         if "/corrupted/" in str(_resolved_entry(r["file_path"])):
             why = "corrupted: replacement wanted"
         elif not h:
             why = "no audio hash"
-        elif any(
-            # A row this batch closes is not a survivor (CodeRabbit).
-            x[0] not in closing_ids
-            for x in conn.execute("SELECT id FROM archive WHERE audio_hash = ?", (h,))
-        ):
-            why = "another row carries this audio"
+        elif h in present:
+            why = "another copy of this audio is still on disk"
+            close = False
         elif r["status"] == "DUPE_REVIEW" and not keeper_in_library(conn, h):
             why = "keeper has left the library"
-        plan.append((r, not why, why))
+        plan.append((r, close, close and not why, why))
     return plan
 
 
 def report(plan: list[tuple]) -> None:
-    n_deny = sum(1 for _, d, _ in plan if d)
-    print(f"to close {len(plan)}; deny hash for {n_deny}; not denied {len(plan) - n_deny}")
-    for r, _d, why in plan:
-        if why == "keeper has left the library":
+    closing = [p for p in plan if p[1]]
+    n_deny = sum(1 for _, c, d, _ in plan if c and d)
+    left = len(plan) - len(closing)
+    print(
+        f"to close {len(closing)}; deny hash for {n_deny}; not denied {len(closing) - n_deny}; "
+        f"left in place {left}"
+    )
+    for r, close, _d, why in plan:
+        if not close:
+            print(
+                f"  left in place (copy on disk): id={r['id']} "
+                f"{r['artist']} - {r['title']}  [{r['file_path']}]"
+            )
+        elif why == "keeper has left the library":
             print(f"  not denied (keeper gone): id={r['id']} {r['artist']} - {r['title']}")
 
 
@@ -183,6 +223,13 @@ def main() -> int:
     ap.add_argument("--execute", action="store_true")
     args = ap.parse_args()
 
+    # This run deletes rows and writes the deny ledger. The lock is what makes
+    # two jobs on the archive impossible (audit L12); a dry run stays
+    # lock-free so it can always be asked.
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(exclusive=True, what="scripts/musaeus_close_hand_deleted_rows.py")
 
     # sqlite3.connect() makes an empty database where none is: a missing ledger
     # would be created blank and the denies written into it (Codex on #322).
@@ -191,7 +238,8 @@ def main() -> int:
             sys.exit(f"not found: {db} -- nothing written")
     conn = sqlite3.connect(str(DB), timeout=30)
     conn.row_factory = sqlite3.Row
-    report(plan_for(conn, still_gone(conn)))
+    present = audio_on_disk()
+    report(plan_for(conn, still_gone(conn), present))
     if not args.execute:
         print("[DRY] nothing written; rerun with --execute")
         return 0
@@ -205,11 +253,18 @@ def main() -> int:
         # file that came back meanwhile is neither closed nor counted as closed
         # when its siblings' deny is decided (CodeRabbit).
         conn.execute("BEGIN IMMEDIATE")
-        plan = plan_for(conn, still_gone(conn))
+        present = audio_on_disk()
+        plan = plan_for(conn, still_gone(conn), present)
         report(plan)
-        for r, deny, _ in plan:
+        for r, close, deny, _why in plan:
+            if not close:
+                continue
+            note = (
+                f"file missing at {r['file_path']} on "
+                f"{datetime.now(timezone.utc):%Y-%m-%d}; row closed on Grey's instruction"
+            )
             if deny:
-                deny_hash(ledger, r["audio_hash"], NOTE, r["file_path"])
+                deny_hash(ledger, r["audio_hash"], note, r["file_path"])
             log_event(
                 conn,
                 run_id=run_id,
@@ -217,7 +272,7 @@ def main() -> int:
                 file_path=r["file_path"],
                 old_value=r["status"],
                 stage="hand-close",
-                note=NOTE,
+                note=note,
             )
             conn.execute("DELETE FROM archive_tier_hashes WHERE path = ?", (r["file_path"],))
             conn.execute("DELETE FROM archive WHERE id = ?", (r["id"],))

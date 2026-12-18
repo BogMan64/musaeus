@@ -224,8 +224,10 @@ def ffmpeg_measure_loudnorm(
         "null",
         "-",
     ]
-    result = _run_with_deadline(cmd, timeout) if timeout else subprocess.run(
-        cmd, capture_output=True, text=True
+    result = (
+        _run_with_deadline(cmd, timeout)
+        if timeout
+        else subprocess.run(cmd, capture_output=True, text=True)
     )
     stderr = result.stderr or ""
     start, end = stderr.rfind("{"), stderr.rfind("}")
@@ -370,9 +372,18 @@ def source_sample_fmt(path: Path) -> str | None:
     and risking truncating a 24-bit master down to 16.
     """
     out = _run_with_deadline(
-        [FFPROBE, "-v", "error", "-select_streams", "a:0",
-         "-show_entries", "stream=bits_per_raw_sample,sample_fmt",
-         "-of", "default=nw=1:nk=1", str(path)],
+        [
+            FFPROBE,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=bits_per_raw_sample,sample_fmt",
+            "-of",
+            "default=nw=1:nk=1",
+            str(path),
+        ],
         _PROBE_TIMEOUT,
     )
     if out.returncode != 0:
@@ -385,7 +396,10 @@ def source_sample_fmt(path: Path) -> str | None:
 
 
 def build_bake_command(
-    source: Path, tmp_output: Path, loudnorm_filter: str, has_art: bool,
+    source: Path,
+    tmp_output: Path,
+    loudnorm_filter: str,
+    has_art: bool,
     sample_fmt: str | None = None,
 ) -> list[str]:
     """ALAC -> ALAC, codec unchanged -- this bakes loudness, not format. Same
@@ -517,9 +531,11 @@ def _decode_gate(conn, row_id: int, source: Path, execute: bool) -> str:
     if checked is None:
         return ""
     if checked["decode_checked_at"] and checked["decode_ok"] == 0:
-        return (f"SKIP  {source.name}: master fails to decode -- not baked "
-                f"(see decode_errors; re-judge with "
-                f"scripts/decode_audit.py --recheck-failures)")
+        return (
+            f"SKIP  {source.name}: master fails to decode -- not baked "
+            f"(see decode_errors; re-judge with "
+            f"scripts/decode_audit.py --recheck-failures)"
+        )
     if checked["decode_checked_at"]:
         return ""
 
@@ -541,8 +557,13 @@ def _decode_gate(conn, row_id: int, source: Path, execute: bool) -> str:
         conn.execute(
             "UPDATE archive SET decode_checked_at = ?, decode_ok = ?, "
             "decode_errors = ? WHERE id = ?",
-            (datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-             1 if good else 0, 0 if good else 1, row_id))
+            (
+                datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                1 if good else 0,
+                0 if good else 1,
+                row_id,
+            ),
+        )
         conn.commit()
     if not good:
         return f"SKIP  {source.name}: master fails to decode -- not baked: {detail[:120]}"
@@ -586,7 +607,10 @@ def _process_one(conn, row: dict, archive_dir: Path, library_dir: Path, execute:
         loudnorm_filter = build_second_pass_filter(measured, TARGET_I, TARGET_TP, TARGET_LRA)
 
         cmd = build_bake_command(
-            source, tmp_output, loudnorm_filter, has_art,
+            source,
+            tmp_output,
+            loudnorm_filter,
+            has_art,
             sample_fmt=source_sample_fmt(source),
         )
         bake = _run_with_deadline(cmd, deadline, check=True)

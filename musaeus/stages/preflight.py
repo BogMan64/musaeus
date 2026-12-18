@@ -499,8 +499,12 @@ class PreflightStage(BaseStage):
         try:
             val = input(f"  {prompt}{suffix}: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
+            # Ctrl-C and Ctrl-D are not an answer. Returning the default made
+            # "Install now? [Y/n]" run sudo apt-get and pip install on Ctrl-D
+            # and Ctrl-C (audit M8). Only an explicit blank Enter takes the
+            # default.
             print()
-            return default
+            return False
         if not val:
             return default
         return val in ("y", "yes")

@@ -630,18 +630,26 @@ def add_duplicate_member(
            SET status = 'pending', duplicate_type = ?, confidence = ?, run_id = ?,
                audio_hash = (SELECT audio_hash FROM archive WHERE file_path = ?)
          WHERE group_id = ? AND file_path = ?
+           AND status NOT IN ('keep', 'archive', 'review')
         """,
         (duplicate_type, confidence, run_id, file_path, group_id, file_path),
     ).rowcount
     if not reopened:
-        conn.execute(
-            """
-            INSERT INTO duplicates
-                (group_id, file_path, duplicate_type, confidence, run_id, audio_hash)
-            VALUES (?, ?, ?, ?, ?, (SELECT audio_hash FROM archive WHERE file_path = ?))
-            """,
-            (group_id, file_path, duplicate_type, confidence, run_id, file_path),
-        )
+        # A fresh group has no row yet, and an already-decided keeper keeps
+        # its single row without gaining a second one (audit M28).
+        exists = conn.execute(
+            "SELECT 1 FROM duplicates WHERE group_id = ? AND file_path = ?",
+            (group_id, file_path),
+        ).fetchone()
+        if exists is None:
+            conn.execute(
+                """
+                INSERT INTO duplicates
+                    (group_id, file_path, duplicate_type, confidence, run_id, audio_hash)
+                VALUES (?, ?, ?, ?, ?, (SELECT audio_hash FROM archive WHERE file_path = ?))
+                """,
+                (group_id, file_path, duplicate_type, confidence, run_id, file_path),
+            )
 
 
 def upsert_archive(conn: sqlite3.Connection, row: dict) -> None:

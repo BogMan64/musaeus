@@ -88,11 +88,21 @@ _M4A_ARTIST, _M4A_ALBUMARTIST = "\xa9ART", "aART"
 # Exactly the flattening sanitize_path_component performs, so a name that
 # survives this comparison is one the filesystem will keep verbatim.
 _TO_ASCII = {
-    0x2018: "'", 0x2019: "'", 0x201A: "'", 0x201B: "'",
-    0x201C: '"', 0x201D: '"',
-    0x2010: "-", 0x2011: "-", 0x2012: "-", 0x2013: "-", 0x2014: "-",
-    0x2015: "-", 0x2212: "-",
-    0x00A0: " ", 0x2044: "/",
+    0x2018: "'",
+    0x2019: "'",
+    0x201A: "'",
+    0x201B: "'",
+    0x201C: '"',
+    0x201D: '"',
+    0x2010: "-",
+    0x2011: "-",
+    0x2012: "-",
+    0x2013: "-",
+    0x2014: "-",
+    0x2015: "-",
+    0x2212: "-",
+    0x00A0: " ",
+    0x2044: "/",
 }
 _FORBIDDEN_RE = re.compile(f"[{re.escape(_FORBIDDEN_CHARS)}]")
 
@@ -118,12 +128,12 @@ def canonical_spelling(artist: str, mb_name: str | None) -> str | None:
     if not artist or not mb_name or mb_name == artist:
         return None
     if fold(mb_name) != fold(artist):
-        return None                       # a different artist, not a spelling
+        return None  # a different artist, not a spelling
     candidate = ascii_punctuation(mb_name)
     if candidate == artist:
-        return None                       # differs only in typography
+        return None  # differs only in typography
     if _FORBIDDEN_RE.search(candidate):
-        return None                       # a path built from this would differ
+        return None  # a path built from this would differ
     if not candidate.strip():
         return None
     return candidate
@@ -209,9 +219,7 @@ def load_mb_names(cache_path: Path) -> dict[str, str]:
     try:
         return {
             key: name
-            for key, name, found in con.execute(
-                "SELECT artist_key, mb_name, found FROM mb_artist"
-            )
+            for key, name, found in con.execute("SELECT artist_key, mb_name, found FROM mb_artist")
             if found and name
         }
     finally:
@@ -312,8 +320,7 @@ def undo(journal_path: Path) -> Counter:
         if fields["artist"] != rec["new_artist"]:
             result["REFUSED: changed by something else"] += 1
             print(
-                f"  REFUSED {path}: expected {rec['new_artist']!r}, "
-                f"found {fields['artist']!r}",
+                f"  REFUSED {path}: expected {rec['new_artist']!r}, found {fields['artist']!r}",
                 file=sys.stderr,
             )
             continue

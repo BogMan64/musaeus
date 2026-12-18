@@ -24,6 +24,7 @@ Spotify was tried first and is unavailable: the client-credentials token is
 issued, but every search returns 403 Forbidden -- the app is in development
 mode, which Spotify restricts. That needs a dashboard change, not code.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -46,7 +47,7 @@ from musaeus.config import MusicConfig
 
 SEARCH = "https://api.discogs.com/database/search"
 UA = "MUSAEUS/1.0 +local"
-RATE_S = 1.1                      # Discogs: 60 requests/minute authenticated
+RATE_S = 1.1  # Discogs: 60 requests/minute authenticated
 BAD = {"single", "ep", "compilation", "unofficial release", "promo", "sampler"}
 PROGRESS = "album_fill_discogs.csv"
 
@@ -60,9 +61,10 @@ def norm(s: str | None) -> str:
 
 def search(artist: str, title: str, key: str, secret: str) -> list[dict]:
     q = {"artist": artist, "track": title, "type": "release", "per_page": 25}
-    rq = Request(f"{SEARCH}?{urlencode(q)}",
-                 headers={"User-Agent": UA,
-                          "Authorization": f"Discogs key={key}, secret={secret}"})
+    rq = Request(
+        f"{SEARCH}?{urlencode(q)}",
+        headers={"User-Agent": UA, "Authorization": f"Discogs key={key}, secret={secret}"},
+    )
     try:
         with urlopen(rq, timeout=30) as r:
             return json.load(r).get("results", [])
@@ -78,7 +80,9 @@ def search(artist: str, title: str, key: str, secret: str) -> list[dict]:
 VERSION_QUALIFIER = re.compile(
     r"\b(live|unplugged|in concert|remix|re-?recorded|acoustic|demo|"
     r"radio edit|single version|extended|instrumental|karaoke|reprise|"
-    r"mono|stereo version|alternate)\b", re.I)
+    r"mono|stereo version|alternate)\b",
+    re.I,
+)
 
 
 def choose(results: list[dict], artist: str) -> tuple[str | None, str]:
@@ -129,14 +133,22 @@ def main() -> int:
     db = sqlite3.connect(cfg.db_path, timeout=600)
     db.row_factory = sqlite3.Row
     prog = cfg.meta_dir / PROGRESS
-    done = {r["file_path"] for r in csv.DictReader(prog.open(encoding="utf-8"))} if prog.exists() else set()
+    done = (
+        {r["file_path"] for r in csv.DictReader(prog.open(encoding="utf-8"))}
+        if prog.exists()
+        else set()
+    )
 
-    rows = [r for r in db.execute(
-        "SELECT id, file_path, artist, title FROM archive "
-        " WHERE status='CATALOGUED' AND (album IS NULL OR TRIM(album)='') "
-        "   AND artist IS NOT NULL AND TRIM(artist) <> '' "
-        "   AND title IS NOT NULL AND TRIM(title) <> '' ORDER BY artist, title")
-        if r["file_path"] not in done]
+    rows = [
+        r
+        for r in db.execute(
+            "SELECT id, file_path, artist, title FROM archive "
+            " WHERE status='CATALOGUED' AND (album IS NULL OR TRIM(album)='') "
+            "   AND artist IS NOT NULL AND TRIM(artist) <> '' "
+            "   AND title IS NOT NULL AND TRIM(title) <> '' ORDER BY artist, title"
+        )
+        if r["file_path"] not in done
+    ]
     if args.limit:
         rows = rows[: args.limit]
     print(f"{len(rows):,} to try ({len(done):,} already attempted)", flush=True)
@@ -157,16 +169,27 @@ def main() -> int:
             album, reason = choose(search(r["artist"], r["title"], key, secret), r["artist"])
             time.sleep(RATE_S)
         if album and args.apply:
-            db.execute("UPDATE archive SET album=? WHERE id=? AND (album IS NULL OR TRIM(album)='')",
-                       (album, r["id"]))
+            db.execute(
+                "UPDATE archive SET album=? WHERE id=? AND (album IS NULL OR TRIM(album)='')",
+                (album, r["id"]),
+            )
         filled += bool(album)
-        empty += (not album)
-        w.writerow({"file_path": r["file_path"], "artist": r["artist"],
-                    "title": r["title"], "album": album or "", "reason": reason})
+        empty += not album
+        w.writerow(
+            {
+                "file_path": r["file_path"],
+                "artist": r["artist"],
+                "title": r["title"],
+                "album": album or "",
+                "reason": reason,
+            }
+        )
         if i % 25 == 0:
-            fh.flush(); db.commit()
+            fh.flush()
+            db.commit()
             print(f"  {i:,}/{len(rows):,}  filled {filled:,}  empty {empty:,}", flush=True)
-    fh.close(); db.commit()
+    fh.close()
+    db.commit()
     print(f"DONE  filled {filled:,}  left empty {empty:,}  (apply={args.apply})")
     db.close()
     return 0

@@ -29,6 +29,9 @@ def _script(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("close_hand_deleted_rows", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # main() takes the masters lock for --execute and keeps it until process
+    # exit; in-process tests must not leave it held for later tests.
+    monkeypatch.setattr("musaeus.masters_lock.hold_for_process", lambda **kw: None)
     return module
 
 
@@ -126,8 +129,9 @@ def test_corrupted_exemption_uses_resolved_path(tmp_path, monkeypatch):
         "INSERT INTO archive (status, file_path, audio_hash) VALUES ('QUARANTINED', ?, 'hash-1')",
         (stored,),
     )
-    plan = script.plan_for(conn, script.still_gone(conn))
+    plan = script.plan_for(conn, script.still_gone(conn), set())
     assert len(plan) == 1
-    _, deny, why = plan[0]
+    _, close, deny, why = plan[0]
+    assert close is True
     assert not deny, "corrupted exemption must apply via resolved path"
     assert why == "corrupted: replacement wanted", why

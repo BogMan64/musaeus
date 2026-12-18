@@ -171,6 +171,13 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    # Writing moves masters and their rows: never beside another job on the
+    # archive (audit M10). A dry run stays lock-free and always askable.
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(exclusive=True, what="scripts/musaeus_remove_tribute_tracks.py")
+
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     run_id = make_run_id()
