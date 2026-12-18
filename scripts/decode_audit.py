@@ -123,6 +123,52 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = MusicConfig.from_env()
+    if args.dry_run:
+        db_path = Path(cfg.db_path)
+        if not db_path.is_file():
+            print(f"No catalogue at {db_path}; nothing to check.")
+            return 0
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(archive)")}
+        if not cols:
+            print(f"No catalogue table in {db_path}; nothing to check.")
+            conn.close()
+            return 0
+        if args.recheck_failures:
+            where = "decode_ok = 0" if "decode_ok" in cols else "0"
+        else:
+            where = "decode_checked_at IS NULL" if "decode_checked_at" in cols else "1=1"
+        rows = conn.execute(
+            "SELECT id, artist, title, file_path, duration, size_bytes, codec "
+            "FROM archive WHERE status='CATALOGUED' AND " + where + " ORDER BY id"
+        ).fetchall()
+        total_cat = conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'"
+        ).fetchone()[0]
+        conn.close()
+        if args.limit:
+            rows = rows[: args.limit]
+        label = "already marked damaged" if args.recheck_failures else "never decode-checked"
+        print(
+            f"catalogued: {total_cat}    {label}: {len(rows)} "
+            f"({100 * len(rows) / max(total_cat, 1):.1f}%)"
+        )
+        if not rows:
+            print("nothing to do.")
+        else:
+            print(
+                f"DRY RUN — {len(rows)} file(s) would be decoded. No files were decoded or written."
+            )
+        return 0
+
+    from musaeus.masters_lock import hold_for_process
+
+    hold_for_process(
+        exclusive=True,
+        what="scripts/decode_audit.py",
+        runs_root=cfg.runs_root,
+    )
     conn = sqlite3.connect(str(cfg.db_path), timeout=120)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=120000")
@@ -134,23 +180,15 @@ def main() -> int:
         "FROM archive WHERE status='CATALOGUED' AND " + where + " ORDER BY id"
     ).fetchall()
     total_cat = conn.execute("SELECT COUNT(*) FROM archive WHERE status='CATALOGUED'").fetchone()[0]
+    label = "already marked damaged" if args.recheck_failures else "never decode-checked"
     print(
-        "catalogued: %d    %s: %d (%.1f%%)"
-        % (
-            total_cat,
-            "already marked damaged" if args.recheck_failures else "never decode-checked",
-            len(rows),
-            100 * len(rows) / max(total_cat, 1),
-        )
+        f"catalogued: {total_cat}    {label}: {len(rows)} "
+        f"({100 * len(rows) / max(total_cat, 1):.1f}%)"
     )
     if args.limit:
         rows = rows[: args.limit]
-    if args.dry_run or not rows:
-        print(
-            "nothing to do."
-            if not rows
-            else "DRY RUN — %d file(s) would be decoded. Nothing was read or written." % len(rows)
-        )
+    if not rows:
+        print("nothing to do.")
         conn.close()
         return 0
 
@@ -175,7 +213,7 @@ def main() -> int:
             # The machine failed, not the file: left unchecked, never
             # recorded as damage (review of slice B, finding 1).
             not_decoded += 1
-            print("  ? not decoded  %s: %s" % (p.name, exc), flush=True)
+            print(f"  ? not decoded  {p.name}: {exc}", flush=True)
             continue
         ts = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(
@@ -208,18 +246,17 @@ def main() -> int:
                         "the earlier DECODE_FAILED verdict is vacated, not deleted",
                     ),
                 )
-                print(
-                    "  ✓ vacated  %-24s %s" % ((r["artist"] or "")[:24], (r["title"] or "")[:40]),
-                    flush=True,
-                )
+                artist = (r["artist"] or "")[:24]
+                title = (r["title"] or "")[:40]
+                print(f"  ✓ vacated  {artist:<24} {title}", flush=True)
         else:
             bad += 1
             failures.append(
                 {
                     "artist": r["artist"] or "",
                     "title": r["title"] or "",
-                    "duration_s": "%.0f" % (r["duration"] or 0),
-                    "size_MB": "%.1f" % ((r["size_bytes"] or 0) / 1048576),
+                    "duration_s": f"{r['duration'] or 0:.0f}",
+                    "size_MB": f"{(r['size_bytes'] or 0) / 1048576:.1f}",
                     "codec": r["codec"] or "",
                     "error": err,
                     "path": str(p),
@@ -236,48 +273,41 @@ def main() -> int:
                     "",
                     "",
                     "decode_audit",
-                    "full-decode audit found damage inside the stream: %s" % err,
+                    f"full-decode audit found damage inside the stream: {err}",
                 ),
             )
-            print(
-                "  ✗ %-24s %-40s %s"
-                % ((r["artist"] or "")[:24], (r["title"] or "")[:40], err[:60]),
-                flush=True,
-            )
+            artist = (r["artist"] or "")[:24]
+            title = (r["title"] or "")[:40]
+            print(f"  ✗ {artist:<24} {title:<40} {err[:60]}", flush=True)
         if i % COMMIT_EVERY == 0:
             conn.commit()
             rate = i / max(time.time() - started, 1)
             left = (len(rows) - i) / max(rate, 0.001) / 3600
             print(
-                "  … %d/%d  ok=%d bad=%d  %.1f files/s  ~%.1f h left"
-                % (i, len(rows), ok, bad, rate, left),
+                f"  … {i}/{len(rows)}  ok={ok} bad={bad}  {rate:.1f} files/s  ~{left:.1f} h left",
                 flush=True,
             )
 
     conn.commit()
     checked = ok + bad
-    print(
-        "\ndecoded %d file(s): %d clean, %d DAMAGED%s"
-        % (checked, ok, bad, ", %d missing on disk" % gone if gone else "")
-    )
+    missing = f", {gone} missing on disk" if gone else ""
+    print(f"\ndecoded {checked} file(s): {ok} clean, {bad} DAMAGED{missing}")
     if not_decoded:
         print(
-            "%d file(s) NOT decoded (ffmpeg or the disk failed, not the file): "
-            "left unchecked; re-run to check them." % not_decoded
+            f"{not_decoded} file(s) NOT decoded (ffmpeg or the disk failed, not the file): "
+            "left unchecked; re-run to check them."
         )
     if _stop:
         remaining = conn.execute(
             "SELECT COUNT(*) FROM archive WHERE status='CATALOGUED' AND decode_checked_at IS NULL"
         ).fetchone()[0]
-        print(
-            "stopped early — %d still unchecked. Re-run to continue where it left off." % remaining
-        )
+        print(f"stopped early — {remaining} still unchecked. Re-run to continue where it left off.")
 
     if failures:
         out = (
             Path.home()
             / "Desktop"
-            / ("MUSAEUS_decode_failures_%s.csv" % datetime.date.today().isoformat())
+            / f"MUSAEUS_decode_failures_{datetime.date.today().isoformat()}.csv"
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("w", newline="", encoding="utf-8") as fh:
@@ -285,7 +315,7 @@ def main() -> int:
             w.writeheader()
             for f in failures:
                 w.writerow({"DELETE? (y/n)": "", **f})
-        print("failures -> %s" % out)
+        print(f"failures -> {out}")
         print("NOTHING was moved or deleted. Every file is where it was.")
     conn.close()
     return 0

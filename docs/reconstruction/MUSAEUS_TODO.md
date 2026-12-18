@@ -77,9 +77,11 @@ it. Given limited time, take the TODO.
 
 ### Open, in the order agreed
 
-1. Grey's code review of everything merged since `3e45013` (brief: `~/Desktop/NOTE_FOR_CODE_REVIEW_2026-10-11.md`).
-2. Build "genre suggestions": MusicBrainz and Wikipedia genres mapped to the allowed list, written as a review sheet to the Desktop; Grey approves; one command loads MasterLaw. Never changes a genre by itself.
-3. Grey to decide: album names every word capitalised too (tags and folders), or folders only.
+**Updated 2026-12-18:** items 1–3 are complete; 4–6 remain operational/owner steps.
+
+1. ~~Grey's code review of everything merged since `3e45013`~~ — **done**: the rest of the program was reviewed end to end in five slices A–E (#143–#147), with follow-up fixes reviewed through #390. The brief (`docs/REVIEW_BRIEF.md`) now marks the old coverage and B-4 safety notes as historical/closed.
+2. ~~Build "genre suggestions"~~ — **implemented**: `musaeus genre-suggest generate` / `apply` (`musaeus/genre_suggest.py`, `tests/test_genre_suggest.py`); approved rows are still loaded only by an explicit owner command into MasterLaw.
+3. ~~Grey to decide: album names every word capitalised too (tags and folders), or folders only~~ — **decided and implemented**: title case / `stored_album` in one place, with `album_case.tsv` for per-album rulings (`tests/test_album_case.py`, `tests/test_every_word_capitalised.py`).
 4. `scripts/clear_law_genre_stamps.py --execute` (dry run: 1,704 law-set stamps), then a full `musaeus run` over ALAC-Archival with an empty INBOX: applies the canon, MasterLaw and filing changes in place. No re-encoding.
 5. `musaeus edition-build car` (retags/moves the changed copies), then the stick, last.
 6. Next batch: USB1_Curated_RAW.

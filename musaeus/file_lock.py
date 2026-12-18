@@ -65,6 +65,14 @@ if sys.platform == "win32":
     _KERNEL32.OpenProcess.restype = wintypes.HANDLE
     _KERNEL32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     _KERNEL32.GetExitCodeProcess.restype = wintypes.BOOL
+    _KERNEL32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    _KERNEL32.GetProcessTimes.restype = wintypes.BOOL
     _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
     _KERNEL32.CloseHandle.restype = wintypes.BOOL
 
@@ -132,6 +140,32 @@ if sys.platform == "win32":
         finally:
             _KERNEL32.CloseHandle(h)
 
+    def process_start_ticks(pid: int) -> int | None:
+        """The creation time Windows records for *pid* (FILETIME ticks), or None."""
+        if pid <= 0:
+            return None
+        h = _KERNEL32.OpenProcess(_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return None
+        try:
+            created, exited, kernel, user = (
+                wintypes.FILETIME(),
+                wintypes.FILETIME(),
+                wintypes.FILETIME(),
+                wintypes.FILETIME(),
+            )
+            if not _KERNEL32.GetProcessTimes(
+                h,
+                ctypes.byref(created),
+                ctypes.byref(exited),
+                ctypes.byref(kernel),
+                ctypes.byref(user),
+            ):
+                return None
+            return (created.dwHighDateTime << 32) | created.dwLowDateTime
+        finally:
+            _KERNEL32.CloseHandle(h)
+
 else:
     import fcntl
 
@@ -155,3 +189,7 @@ else:
             # PermissionError: it exists; we simply may not signal it.
             return True
         return True
+
+    def process_start_ticks(pid: int) -> int | None:
+        """Windows only: the FILETIME start time; None on POSIX."""
+        return None

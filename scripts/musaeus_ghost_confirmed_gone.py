@@ -90,6 +90,14 @@ def main() -> int:
         "--execute", action="store_true", help="Actually write DB changes (default: dry run)"
     )
     args = ap.parse_args()
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/musaeus_ghost_confirmed_gone.py --execute",
+            runs_root=get_config().runs_root,
+        )
 
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row

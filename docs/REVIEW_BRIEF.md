@@ -32,8 +32,14 @@ The three slices that can lose or damage a master come first:
 - **#88, the editions:** the edition builds and ledger, loudness, and the
   USB and iPhone transfer.
 
-**Not in any open review yet: about 32,800 lines**, by the owner's choice
-until the first three have been read. That is most of `musaeus/`: `cli.py`,
+**Update 2026-12-18:** the remainder of the program was reviewed end to end
+in five slices A–E (#143–#147), and follow-up fixes were reviewed through
+#390. The paragraph below records the October position when this brief was
+first written; it is no longer an open review gap. Current open work is
+tracked in `docs/reconstruction/MUSAEUS_TODO.md` and GitHub issues.
+
+~~**Not in any open review yet: about 32,800 lines**, by the owner's choice
+until the first three have been read.~~ That is most of `musaeus/`: `cli.py`,
 `db.py`, `state/` and its migrations, `canon/`, `network_policy.py`,
 `art_sources.py`, `stages/albumart.py`, `stages/forge.py`, `doctor.py`, the
 intake stages and the enrichment stages. Targets 2 and 3 below point at that
@@ -105,10 +111,14 @@ reader checking for agreement is the only detector.**
    checked by the thing that acts?
 6. **The safety layer** (`musaeus/safety/`), after #82. It guards the files
    finalize and canonicalize move -- when it can be opened. If the recovery
-   checkpoint cannot be created the boundary is "UNAVAILABLE" and both
-   stages carry on without it: canonicalize then deletes INBOX originals
-   with no quarantine copy (`canonicalize.py:1013`) and finalize copies with
-   no journal (`finalize.py:652`). Known and open (see the TODO table).
+   checkpoint cannot be created the boundary is "UNAVAILABLE". **Update
+   2026-12-18:** the original-loss path is closed in #108: canonicalize keeps
+   INBOX originals in place when the boundary is unavailable
+   (`canonicalize.py:1007`, `tests/test_canonicalize_boundary.py`). Finalize
+   still fall back to copy, verify, fsync and rename, then update the row
+   before removing the source (`finalize.py:150`); its journal is absent in
+   that case, but it does not delete the only copy. Do not re-report B-4 as
+   an open deletion gap.
 7. **Secrets.** No keys in the repository, the logs or the reports.
 8. **Tests that pass for the wrong reason.** A test that would still pass
    with the fix reverted; a fixture that cannot reach the code path its name
@@ -178,8 +188,8 @@ any of these, it must say which one it is avoiding.
 - An unstated format property is inherited from the input (sample rate,
   channels, bit depth). This has shipped four bugs.
 - Existence is not completeness. Write to `.part`, verify, then rename.
-- `pgrep -f` matches the shell that is asking. Use
-  `scripts/musaeus_running.sh`.
+- `pgrep -f` matches the shell that is asking. Use `musaeus lock status`
+  (and for the legacy pipeline-only check, `scripts/musaeus_running.sh`).
 - A docstring is an `ast.Constant`: an AST guard that greps string
   constants flags prose that merely discusses the thing.
 - Repair loudness through the bake's own two steps (`ffmpeg_measure_loudnorm`,

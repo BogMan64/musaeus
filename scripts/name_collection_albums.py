@@ -102,6 +102,14 @@ def main() -> int:
     ap.add_argument("--execute", action="store_true", help="name them (default: list only)")
     args = ap.parse_args()
     cfg = MusicConfig.from_env()
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/name_collection_albums.py --execute",
+            runs_root=cfg.runs_root,
+        )
     conn = sqlite3.connect(cfg.db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 60000")

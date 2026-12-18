@@ -160,7 +160,8 @@ Rule files in `<vault>/MetaData/` are optional; without them the tags decide.
 The main ones: `artist_canon.tsv` (one spelling per artist), `MasterLaw.csv`
 (artist → genre), `Genre_Allowed.txt`, `Genre_Canonical_Map.txt`,
 `artist_filing.tsv` / `person_folders.tsv` / `folder_names.tsv` (which folder
-a song is filed in), `Composer_Canon.tsv`, `hold_keep.txt` (held files that
+a song is filed in), `edition_tag_overrides.tsv` (edition-only artist and
+album-artist tags), `Composer_Canon.tsv`, `hold_keep.txt` (held files that
 must stay) and `tribute_keep.tsv` (songs the tribute check must keep). The rules
 behind them are in `docs/reconstruction/MUSAEUS_PROJECT_SCOPE.md`.
 
@@ -232,6 +233,55 @@ musaeus iphone-sync                     # copy the iPhone edition to the phone (
 A build only makes what is missing or changed. It refuses to start while
 other Musaeus work is running. `scripts/usb_transfer/transfer_to_usb.py`
 copies the car edition to a USB stick.
+
+Edition copies never carry the master's comment tag (`©cmt`) when they are
+retagged or baked. Track (`trkn`) and disc (`disk`) tags are kept unchanged.
+An optional human-reviewed `MetaData/edition_tag_overrides.tsv` can set
+edition-only `©ART` and `aART` overrides, keyed by 64-hex decoded-audio hash:
+
+```
+audio_hash<TAB>artist<TAB>album_artist[<TAB>note]
+```
+
+Malformed rows, blank values and duplicate hashes are refused; an absent file
+means keep the master's artist tags. Masters are not changed. A changed row
+retags only that recording's edition copies, even when the master's path and
+mtime did not change.
+
+### Track and disc numbers in players
+
+MUSAEUS does not remove `trkn` or `disk`: they keep multi-disc albums in order
+and belong to the masters. Player interfaces are outside MUSAEUS's control;
+these are the player-side display settings as of 2026-12:
+
+- **Strawberry Music Player (desktop; checked with 1.2.16 on Linux):**
+  right-click the playlist column header and uncheck **Track** and **Disc**
+  to hide those columns; **Disc** is already unchecked by default. The
+  column choice is saved when Strawberry quits normally; a killed process
+  can lose it. In the collection view, open the options button beside the
+  collection search field and choose **Group by › Group by Album
+  artist/Album** or **Group by › Group by Artist/Album**. The default
+  **Group by Album artist/Album - Disc** adds per-disc headings such as
+  `Album - (Disc 1)`. Album tracks still sort by disc and track number,
+  and clicking the **Album** column header sorts a playlist the same way,
+  so leave the tags in place.
+- **iTunes / Apple Music on Mac or Windows:** in **Songs** view open **View ›
+  Show View Options** (Music on Mac: Command-J) and uncheck **Track Number**
+  and **Disc Number**. For a playlist, switch it to **View › As Songs** first;
+  each playlist keeps its own column choice. The default playlist view and the
+  Album/Artist views show track numbering as part of the fixed layout and
+  cannot hide it without editing tags.
+- **iPhone / iPad Music app:** album and playlist views show track numbers as
+  part of the fixed layout; there is no column setting to hide them.
+
+**Limitation:** numbering that is intrinsic to an album/playlist view cannot
+be hidden by settings. Deleting the tags would change multi-disc ordering,
+so MUSAEUS does not do that by default and will not edit masters for a
+player. An opt-in feature that strips numbering from *derived edition copies
+only* has been discussed, but is not implemented or approved; any such change
+would preserve master tags and the editions' default tags. The synthetic test
+`tests/test_edition_tag_overrides.py` checks that edition copies keep the
+master's `trkn` and `disk` unchanged, so multi-disc order remains intact.
 
 ---
 

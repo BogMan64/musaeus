@@ -106,8 +106,16 @@ idle_seconds_display() {
 }
 
 # ── Concurrency guard against OTHER musaeus processes ───────────────────────────
+# Ask the same gate as the masters lock: it sees musaeus processes, direct
+# maintenance scripts holding the lock, and detached jobs. pgrep -af missed
+# scripts whose argv is not a musaeus subcommand and matched wrappers' own cmdline.
 other_musaeus_running() {
-    pgrep -af "(bin/musaeus\b|python3 -m musaeus\b)"
+    local out
+    if out=$(python3 -m musaeus lock status 2>&1); then
+        return 1
+    fi
+    printf '%s\n' "$out" | sed '1{/^busy:$/d;}'
+    return 0
 }
 
 # ── Run child process management (tracked PID only) ─────────────────────────────
@@ -161,8 +169,7 @@ resume_run() {
     fi
 
     local others
-    others=$(other_musaeus_running)
-    if [ -n "$others" ]; then
+    if others=$(other_musaeus_running); then
         log "⏭️  Not starting run — another musaeus process is already running:"
         while IFS= read -r line; do
             log "      $line"

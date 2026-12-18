@@ -2,6 +2,8 @@
 
 **Rewritten 2026-10-11.** Measured against the live vault the same day. This is the short list.
 
+**Status update 2026-12-18:** P1.1 code review and P1.2 genre suggestions are done (see the checklist below); P1.3 was decided and implemented. Current code follow-ups are tracked in GitHub issues #328 (player display docs, now in `README.md`), #329 (standalone-script lock guard and detached-job tests), and #330 (edition-only `MetaData/edition_tag_overrides.tsv`, comment omission and retag fingerprints); #329 and #330 are implemented in the `fix/open-items` worktree with synthetic tests, pending review/merge. The remaining P1.4–P1.6 and P2 items are owner/operations steps.
+
 - The detail is in `MUSAEUS_TODO.md`, section "State on 2026-10-11".
 - The working notes are in `~/Desktop/MUSAEUS_HANDOVER_2026-10-03/HANDOVER.md`.
 - The Desktop copy keeps the name `MUSAEUS_PRIORITIES_2026-09-23.md` so its links keep working.
@@ -29,13 +31,13 @@ of those days are lifted once the last chain (#169, #170, #174, #175, #176) is i
 
 ## P1 — in this order (agreed with Grey, 2026-10-11)
 
-1. **Grey's code review** of everything merged since `3e45013`, looking at how the fixes
-   work together. Brief: `~/Desktop/NOTE_FOR_CODE_REVIEW_2026-10-11.md`.
-2. **Build "genre suggestions"**: MusicBrainz and Wikipedia genres, mapped to the allowed
-   list, written to the Desktop as a review sheet; Grey approves; one command loads the
-   approved rows into MasterLaw. It never changes a genre by itself.
-3. **Grey to decide**: album names every word capitalised too (tags and folders), or
-   folders only.
+1. ~~**Grey's code review** of everything merged since `3e45013`~~ — done in five slices
+   A–E (#143–#147), with follow-ups reviewed through #390.
+2. ~~**Build "genre suggestions"**~~ — implemented as `musaeus genre-suggest generate` /
+   `apply` (`musaeus/genre_suggest.py`, `tests/test_genre_suggest.py`); approval remains an
+   explicit owner step and it never changes a genre by itself.
+3. ~~**Grey to decide**: album names every word capitalised too (tags and folders), or
+   folders only~~ — decided and implemented (`stored_album`; `album_case.tsv`).
 4. **Clear the law-set genre stamps** (`scripts/clear_law_genre_stamps.py --execute`), then
    **a full `musaeus run` over ALAC-Archival** with an empty INBOX. It applies today's canon,
    MasterLaw and filing changes in place; masters are not re-encoded.

@@ -108,6 +108,15 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="show the current deny-list and exit")
     args = ap.parse_args()
 
+    if args.apply and not args.list:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/seed_deny_list.py --apply",
+            runs_root=CFG.runs_root,
+        )
+
     if not LEDGER.exists():
         print(f"no ledger at {LEDGER}")
         return 1

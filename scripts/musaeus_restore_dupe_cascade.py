@@ -228,6 +228,14 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = get_config()
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/musaeus_restore_dupe_cascade.py --apply",
+            runs_root=cfg.runs_root,
+        )
     library = cfg.alac_library
 
     conn = sqlite3.connect(cfg.db_path)

@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import argparse
 import csv
-import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -109,6 +109,14 @@ def _root_file(manifest: Path) -> Path:
     return manifest.with_suffix(".root")
 
 
+def _built_for(manifest: Path, raw_root: Path) -> bool:
+    root_file = _root_file(manifest)
+    try:
+        return root_file.is_file() and root_file.read_text(encoding="utf-8") == str(raw_root)
+    except OSError:
+        return False
+
+
 def load(manifest: Path) -> list[dict]:
     with manifest.open(encoding="utf-8") as fh:
         return list(csv.DictReader(fh))
@@ -121,6 +129,11 @@ def save(manifest: Path, rows: list[dict]) -> None:
         w.writeheader()
         w.writerows(rows)
     tmp.replace(manifest)
+
+
+def _print_counts(rows: list[dict]) -> None:
+    counts = Counter(r["state"] for r in rows)
+    print(f"  total {len(rows):,}  " + "  ".join(f"{k} {v:,}" for k, v in sorted(counts.items())))
 
 
 def copy_verified(src: Path, dest: Path) -> None:
@@ -150,23 +163,39 @@ def main() -> int:
 
     cfg = MusicConfig.from_env()
     manifest = cfg.meta_dir / MANIFEST_NAME
+    if args.status:
+        if args.rebuild_manifest:
+            print("NOT RUN: --status is read-only and cannot rebuild the manifest")
+            return 2
+        if not manifest.is_file():
+            print(f"NOT RUN: {manifest} does not exist; run without --status to build it")
+            return 2
+        if not _built_for(manifest, args.raw_root):
+            print(
+                f"NOT RUN: {manifest} was built for another folder; "
+                "run without --status to rebuild it"
+            )
+            return 2
+        _print_counts(load(manifest))
+        return 0
 
+    from musaeus.masters_lock import hold_for_process
+
+    hold_for_process(
+        exclusive=True,
+        what="scripts/stage_raw_batch.py",
+        runs_root=cfg.runs_root,
+    )
     if args.rebuild_manifest or not manifest.exists():
         rows = build_manifest(cfg, manifest, args.raw_root)
         print(f"manifest built: {manifest}")
     else:
         rows = load(manifest)
-        built_from = _root_file(manifest)
-        if not built_from.is_file() or built_from.read_text(encoding="utf-8") != str(args.raw_root):
+        if not _built_for(manifest, args.raw_root):
             print(f"NOT RUN: {manifest} was built for another folder; add --rebuild-manifest")
             return 2
 
-    from collections import Counter
-
-    counts = Counter(r["state"] for r in rows)
-    print(f"  total {len(rows):,}  " + "  ".join(f"{k} {v:,}" for k, v in sorted(counts.items())))
-    if args.status:
-        return 0
+    _print_counts(rows)
 
     pending = [r for r in rows if r["state"] == "pending"]
     take = pending if args.count <= 0 else pending[: args.count]

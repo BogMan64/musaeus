@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -153,7 +154,9 @@ def _main(mod, monkeypatch, tmp_path, *argv):
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        mod.MusicConfig, "from_env", lambda: SimpleNamespace(db_path=tmp_path / "musaeus.db")
+        mod.MusicConfig,
+        "from_env",
+        lambda: SimpleNamespace(db_path=tmp_path / "musaeus.db", runs_root=tmp_path / "RUNS"),
     )
     monkeypatch.setattr("sys.argv", ["mark_baked_copies.py", *argv])
     return mod.main()
@@ -223,9 +226,7 @@ def test_only_library_and_review_copies_are_candidates(tmp_path):
     assert mod.candidates(conn) == []
 
 
-def test_the_dry_run_works_on_a_catalogue_without_the_bake_columns(tmp_path, monkeypatch):
-    # CodeRabbit, review of #262: open_db adds the columns before they are read.
-    # Rebuilt without the two columns: DROP COLUMN needs SQLite 3.35 (CodeRabbit).
+def _without_bake_columns(tmp_path: Path) -> Path:
     _db(tmp_path).close()
     db = sqlite3.connect(tmp_path / "musaeus.db")
     cols = [r[1] for r in db.execute("PRAGMA table_info(archive)")
@@ -234,10 +235,65 @@ def test_the_dry_run_works_on_a_catalogue_without_the_bake_columns(tmp_path, mon
     db.execute("DROP TABLE archive")
     db.execute("ALTER TABLE old_archive RENAME TO archive")
     db.commit()
+    db.close()
+    return tmp_path / "musaeus.db"
+
+
+def test_the_dry_run_works_on_a_catalogue_without_the_bake_columns(tmp_path, monkeypatch):
+    # CodeRabbit, review of #262: a raw dry-run opener must not need the columns.
+    # Rebuilt without the two columns: DROP COLUMN needs SQLite 3.35 (CodeRabbit).
+    db = sqlite3.connect(_without_bake_columns(tmp_path))
     assert "lufs_baked_at" not in {r[1] for r in db.execute("PRAGMA table_info(archive)")}
     db.close()
 
     assert _main(_script(), monkeypatch, tmp_path) == 0
+
+
+def _snapshot(root: Path) -> dict[Path, bytes]:
+    # A read-only connection to a WAL catalogue may create -shm/-wal beside
+    # it; those are SQLite's lock files, as in test_read_commands_do_not_create_vault.
+    sidecars = {"musaeus.db-wal", "musaeus.db-shm"}
+    return {
+        p.relative_to(root): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and p.name not in sidecars
+    }
+
+
+def test_a_dry_run_writes_nothing(tmp_path, monkeypatch, capsys):
+    db_path = _without_bake_columns(tmp_path)
+    db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    assert db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    db.close()
+    before = _snapshot(tmp_path)
+    db_bytes = db_path.read_bytes()
+
+    assert _main(_script(), monkeypatch, tmp_path) == 0
+
+    assert "DRY RUN: would mark 1" in capsys.readouterr().out
+    assert _snapshot(tmp_path) == before
+    assert db_path.read_bytes() == db_bytes
+    db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    assert "lufs_baked_at" not in {r[1] for r in db.execute("PRAGMA table_info(archive)")}
+    db.close()
+
+
+def test_a_dry_run_does_not_create_a_missing_catalogue(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    mod = _script()
+    absent = tmp_path / "absent" / "musaeus.db"
+    monkeypatch.setattr(
+        mod.MusicConfig,
+        "from_env",
+        lambda: SimpleNamespace(db_path=absent, runs_root=absent.parent / "RUNS"),
+    )
+    monkeypatch.setattr(sys, "argv", ["mark_baked_copies.py"])
+
+    assert mod.main() == 0
+
+    assert "No catalogue" in capsys.readouterr().out
+    assert not absent.parent.exists()
 
 
 def test_a_copy_with_no_album_does_not_lift_a_remix_over_the_original():

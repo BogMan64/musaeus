@@ -1572,6 +1572,11 @@ def _cmd_edition_build_inner(args) -> int:
         return 1
 
     kind = eb.KINDS[args.name]
+    try:
+        tag_overrides = eb.load_tag_overrides(cfg.meta_dir / eb.TAG_OVERRIDES_FILENAME)
+    except eb.EditionTagError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     # An option the edition has no use for is refused, not ignored: `car
     # --budget-gb 30` ran the whole 19-hour build (cloud review of #53).
     if args.budget_gb is not None and kind.name != "iphone":
@@ -1662,6 +1667,7 @@ def _cmd_edition_build_inner(args) -> int:
                 conn, ledger, masters_root, edition_root, kind,
                 budget, rebake_compressed=args.rebake_compressed, click_allowed=click_allowed,
                 genres=set(args.genre) if args.genre else None,
+                tag_overrides=tag_overrides,
             )  # fmt: skip
         else:
             plan = eb.make_plan(
@@ -1673,6 +1679,7 @@ def _cmd_edition_build_inner(args) -> int:
                 include_lossy={"alac": True, "leave-out": False}.get(args.lossy),
                 rebake_compressed=args.rebake_compressed,
                 click_allowed=click_allowed,
+                tag_overrides=tag_overrides,
             )
         pre = eb.preflight(
             plan, ledger, edition_root, kind, limit=args.limit, rebuild_missing=args.rebuild_missing
@@ -1808,11 +1815,22 @@ def _print_lossless_plan(cfg) -> int:
     from . import edition_build as eb
     from .edition_ledger import ledger_path, open_for_reading
 
+    try:
+        tag_overrides = eb.load_tag_overrides(cfg.meta_dir / eb.TAG_OVERRIDES_FILENAME)
+    except eb.EditionTagError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     ledger = open_for_reading(ledger_path(cfg))
     try:
-        plan = eb.make_plan(conn, ledger, Path(cfg.alac_archive), Path(cfg.alac_library))
+        plan = eb.make_plan(
+            conn,
+            ledger,
+            Path(cfg.alac_archive),
+            Path(cfg.alac_library),
+            tag_overrides=tag_overrides,
+        )
     finally:
         conn.close()
         ledger.close()
@@ -2008,25 +2026,47 @@ def _cmd_canon_review(
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    conn = open_db(cfg.db_path)
-    try:
-        _scripts_beside_the_package()
-        from scripts.musaeus_canon_review import _apply, _report
+    if mode not in ("report", "apply"):
+        print(f"ERROR: unknown canon-review mode '{mode}'", file=sys.stderr)
+        return 1
+    if mode == "apply" and not fixes_path:
+        print("ERROR: --fixes required for apply mode", file=sys.stderr)
+        return 1
 
-        if mode == "report":
-            cp = Path(csv_path) if csv_path else None
-            _report(conn, cfg, cp)
-        elif mode == "apply":
-            if not fixes_path:
-                print("ERROR: --fixes required for apply mode", file=sys.stderr)
-                return 1
-            _apply(conn, cfg, Path(fixes_path), dry_run=dry_run)
-        else:
-            print(f"ERROR: unknown canon-review mode '{mode}'", file=sys.stderr)
+    _scripts_beside_the_package()
+    from scripts.musaeus_canon_review import _apply, _report, open_catalogue
+
+    writing = mode == "apply" and not dry_run
+
+    def run() -> int:
+        try:
+            conn = open_catalogue(cfg, writing=writing)
+        except FileNotFoundError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
             return 1
-    finally:
-        conn.close()
-    return 0
+        try:
+            if mode == "report":
+                cp = Path(csv_path) if csv_path else None
+                _report(conn, cfg, cp)
+            else:
+                if fixes_path is None:  # checked above
+                    return 1
+                _apply(conn, cfg, Path(fixes_path), dry_run=dry_run)
+        finally:
+            conn.close()
+        return 0
+
+    if not writing:
+        return run()
+
+    from .masters_lock import EXIT_BUSY, MastersBusy, masters_lock
+
+    try:
+        with masters_lock(cfg.runs_root, exclusive=True, what="musaeus canon-review apply"):
+            return run()
+    except MastersBusy as exc:
+        print(f"  NOT RUN: {exc}", file=sys.stderr)
+        return EXIT_BUSY
 
 
 # ── Argument parser ───────────────────────────────────────────────────────────

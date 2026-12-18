@@ -15,6 +15,9 @@ before the originals came in (run bf9647) and measured at -18 LUFS (within
     python3 scripts/mark_baked_copies.py --write-ids reviewed.tsv   # dry run
     python3 scripts/mark_baked_copies.py --execute --ids reviewed.tsv
 
+The dry run opens the existing catalogue read-only and writes nothing unless
+--write-ids asks for the candidate list.
+
 Loudness and date are the 2026-09-26 finding, not proof for each file, so
 --execute marks only the rows a person reviewed from the dry run: one
 "id<TAB>file_path" line each, and only while the row still has that path
@@ -33,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from musaeus.config import MusicConfig  # noqa: E402
-from musaeus.db import open_db  # noqa: E402
+from musaeus.db import open_db, open_existing_db  # noqa: E402
 
 EVENT = "BAKED_COPY_MARKED"
 #: When the originals of the baked masters were catalogued (run bf9647).
@@ -43,10 +46,14 @@ TOLERANCE = 0.3
 
 
 def candidates(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(archive)")}
+    if not {"id", "file_path", "artist", "title", "status", "lufs", "date_added"} <= cols:
+        return []
+    unstamped = "(lufs_baked_at IS NULL OR lufs_baked_at = '')" if "lufs_baked_at" in cols else "1"
     return conn.execute(
         "SELECT id, file_path, artist, title, status, lufs, date_added FROM archive "
         "WHERE status IN ('CATALOGUED', 'DUPE_REVIEW') "
-        "AND (lufs_baked_at IS NULL OR lufs_baked_at = '') AND lufs IS NOT NULL "
+        f"AND {unstamped} AND lufs IS NOT NULL "
         "AND abs(lufs - ?) <= ? AND date_added < ? ORDER BY id",
         (BAKED_LUFS, TOLERANCE, ORIGINALS_CAME_IN),
     ).fetchall()
@@ -81,7 +88,8 @@ def mark(conn: sqlite3.Connection, rows: list[sqlite3.Row], execute: bool) -> No
             (run_id, EVENT, r["file_path"], str(r["id"]),
              f"catalogued before the originals came in, {r['lufs']:.2f} LUFS"),
         )  # fmt: skip
-    conn.commit()
+    if execute:
+        conn.commit()
 
 
 def main() -> int:
@@ -100,19 +108,39 @@ def main() -> int:
         ap.error("--execute needs --ids FILE: the rows reviewed from a dry run")
     if args.write_ids and (args.ids or args.execute):
         ap.error("--write-ids is for the dry run alone: review the file, then --execute --ids")
-    # open_db, not sqlite3.connect: an older catalogue gets the bake columns
-    # before candidates() reads them (CodeRabbit, review of #262).
-    conn = open_db(Path(MusicConfig.from_env().db_path))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 60000")
-    rows = candidates(conn)
-    if args.write_ids:
-        Path(args.write_ids).write_text(
-            "".join(f"{r['id']}\t{r['file_path']}\n" for r in rows), encoding="utf-8"
+    cfg = MusicConfig.from_env()
+    db_path = Path(cfg.db_path)
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/mark_baked_copies.py --execute",
+            runs_root=cfg.runs_root,
         )
-    if args.ids:
-        rows = reviewed(rows, Path(args.ids).read_text(encoding="utf-8"))
-    mark(conn, rows, args.execute)
+        # open_db, not sqlite3.connect: --execute may write into an older
+        # catalogue and needs the bake columns added first (CodeRabbit, review of #262).
+        conn = open_db(db_path)
+    else:
+        # A dry run reads the existing catalogue only: it creates nothing and
+        # applies no migrations while no lock is held.
+        if not db_path.is_file():
+            print(f"No catalogue at {db_path}; nothing to mark.")
+            return 0
+        conn = open_existing_db(db_path)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 60000")
+        rows = candidates(conn)
+        if args.write_ids:
+            Path(args.write_ids).write_text(
+                "".join(f"{r['id']}\t{r['file_path']}\n" for r in rows), encoding="utf-8"
+            )
+        if args.ids:
+            rows = reviewed(rows, Path(args.ids).read_text(encoding="utf-8"))
+        mark(conn, rows, args.execute)
+    finally:
+        conn.close()
     print(f"\n{'MARKED' if args.execute else 'DRY RUN: would mark'} {len(rows):,}")
     return 0
 

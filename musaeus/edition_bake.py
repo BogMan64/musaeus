@@ -476,11 +476,36 @@ _GAIN_TAG_RE = re.compile(
 MARKER_KEY = "----:com.apple.iTunes:MUSAEUS_EDITION"
 
 
-def copy_tags(master: Path, copy: Path, marker: str | None) -> None:
+def _tag_text(tags: Mapping[str, Any] | None, key: str) -> str | None:
+    """The first text value of *key*, or None when the tag is absent."""
+    values = (tags or {}).get(key)
+    if not values:
+        return None
+    value = values[0]
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def copy_tags(
+    master: Path,
+    copy: Path,
+    marker: str | None,
+    *,
+    artist: str | None = None,
+    album_artist: str | None = None,
+) -> None:
     """Give *copy* the master's tags, minus any loudness gain, plus *marker*.
 
     marker=None: no edition marker -- a master rewritten in place (the stereo
-    downmix of scripts/musaeus_purge_multichannel.py) is not an edition.
+    downmix of scripts/musaeus_purge_multichannel.py) is not an edition. That
+    path keeps its exact old behaviour: comments are copied and no override
+    is applied.
+
+    An edition copy (marker is not None) omits the master's comment (``©cmt``)
+    and applies approved ``©ART`` / ``aART`` overrides when given. The result is
+    read back and verified before the caller can accept it: marker, artist,
+    album artist and the absence of the comment tag.
 
     Measured 2026-09-27 on a real master: ffmpeg's -map_metadata 0 keeps
     the plain iTunes atoms but drops every freeform one -- the gain tags,
@@ -501,13 +526,38 @@ def copy_tags(master: Path, copy: Path, marker: str | None) -> None:
     dst.tags.update(own)
     from .master_measurements import KEY as MEASURED_KEY
 
-    for key, value in (src.tags or {}).items():
+    master_tags = dict(src.tags or {})
+    for key, value in master_tags.items():
+        if marker is not None and key == "\xa9cmt":
+            continue  # an edition copy never carries the master's comment
         # The master's measurements describe the master, not this copy.
         if not _GAIN_TAG_RE.match(key) and key != MEASURED_KEY:
             dst.tags[key] = value
     if marker is not None:
+        if artist is not None:
+            dst.tags["\xa9ART"] = [artist]
+        if album_artist is not None:
+            dst.tags["aART"] = [album_artist]
         dst.tags[MARKER_KEY] = [MP4FreeForm(marker.encode("utf-8"))]
     dst.save()
+    if marker is None:
+        return
+    try:
+        tags = dict(MP4(copy).tags or {})
+    except Exception as exc:  # noqa: BLE001 -- unreadable after a write is a failed write
+        raise BakeError(f"the tagged copy cannot be read back: {copy}: {exc}") from exc
+    marker_value = tags.get(MARKER_KEY)
+    got_marker = bytes(marker_value[0]).decode("utf-8", "replace") if marker_value else None
+    if got_marker != marker:
+        raise BakeError(f"the edition marker did not read back on {copy}")
+    want_artist = artist if artist is not None else _tag_text(master_tags, "\xa9ART")
+    if _tag_text(tags, "\xa9ART") != want_artist:
+        raise BakeError(f"the artist tag did not read back as approved on {copy}")
+    want_album_artist = album_artist if album_artist is not None else _tag_text(master_tags, "aART")
+    if _tag_text(tags, "aART") != want_album_artist:
+        raise BakeError(f"the album artist tag did not read back as approved on {copy}")
+    if "\xa9cmt" in tags:
+        raise BakeError(f"the edition copy still carries a comment tag: {copy}")
 
 
 def read_marker(path: Path) -> str | None:

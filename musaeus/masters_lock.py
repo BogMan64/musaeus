@@ -32,13 +32,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .file_lock import process_alive, process_start_ticks, try_lock, unlock
+
+#: Seconds from the Windows FILETIME epoch (1601-01-01) to the Unix epoch.
+_FILETIME_EPOCH_DIFF = 11_644_473_600
+
 if sys.platform == "win32":
     import _winapi
     import msvcrt
 
     from .file_lock import try_lock_handoff, unlock_handoff
 
-from .file_lock import process_alive, try_lock, unlock
 
 EXIT_BUSY = 75
 LOCK_NAME = "masters.lock"
@@ -170,23 +174,112 @@ def _lock_dir(runs_root: Path | str, *, create: bool = True) -> Path:
     return d
 
 
+def _process_start_token(pid: int) -> str | None:
+    """An id for when *pid* started, or None where it is unavailable.
+
+    A pid alone can be reused by an unrelated process after the holder dies.
+    The start time stays the same for the life of the process, so a holder
+    record with a different start time is stale even while its pid runs.
+    """
+    if pid <= 0:
+        return None
+    if sys.platform == "win32":
+        ticks = process_start_ticks(pid)
+        return None if ticks is None else str(ticks)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        return stat[stat.rindex(")") + 2 :].split()[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _process_started_at(pid: int) -> float | None:
+    """When *pid* started, as Unix seconds, or None if it cannot be read."""
+    if pid <= 0:
+        return None
+    if sys.platform == "win32":
+        ticks = process_start_ticks(pid)
+        if ticks is None:
+            return None
+        return ticks / 10_000_000 - _FILETIME_EPOCH_DIFF
+    try:
+        return Path(f"/proc/{pid}").stat().st_mtime
+    except OSError:
+        return None
+
+
+def _lock_is_held(lock_file: Path) -> bool | None:
+    """True if another process holds *lock_file* now; None if not probed.
+
+    Never probe while this process already holds a lock: a second open file
+    description could change or disturb our own flock. The probe is POSIX
+    only and reads the existing file without creating anything.
+    """
+    if sys.platform == "win32" or _open or not lock_file.is_file():
+        return None
+    try:
+        with open(lock_file, "rb") as fh:
+            try:
+                try_lock(fh, exclusive=True)
+            except BlockingIOError:
+                return True
+            unlock(fh)
+            return False
+    except OSError:
+        return None
+
+
+def _holder_record_live(record: dict, record_path: Path, pid: int) -> bool:
+    if not process_alive(pid):
+        return False
+    token = record.get("start_token")
+    if token is not None:
+        current = _process_start_token(pid)
+        return current is None or str(token) == current
+    # A record written before the pid's process started cannot be its holder
+    # (legacy records lack start_token; synthetic/corrupt ones too). If the
+    # process cannot be queried (for example, access denied), keep the record
+    # rather than hide a possible live holder.
+    started = _process_started_at(pid)
+    if started is None:
+        return True
+    try:
+        recorded = record_path.stat().st_mtime
+    except OSError:
+        return True
+    return recorded + 2 >= started
+
+
 def holders(runs_root: Path | str) -> list[dict]:
     """Who holds the lock now, as far as their records say (dead ones dropped).
 
     Asks without creating anything: a status check must be safe to run
-    against a path that does not exist (2026-11-25).
+    against a path that does not exist (2026-11-25). Malformed records and
+    stale records whose pid was reused are ignored.
     """
     out: list[dict] = []
     d = _lock_dir(runs_root, create=False)
     if not d.is_dir():
+        return out
+    lock_file = d / LOCK_NAME
+    if not lock_file.exists():
+        return out
+    held = _lock_is_held(lock_file)
+    if held is False:
         return out
     for f in sorted((d / _HOLDERS).glob("*.json")):
         try:
             h = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if process_alive(int(h.get("pid", 0))):
-            out.append(h)
+        if not isinstance(h, dict):
+            continue
+        try:
+            pid = int(h.get("pid", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0 and _holder_record_live(h, f, pid):
+            out.append({**h, "pid": pid})
     return out
 
 
@@ -222,15 +315,17 @@ def masters_lock(runs_root: Path | str, *, exclusive: bool, what: str) -> Iterat
         ) from None
     record = lock_dir / _HOLDERS / f"{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
     record.parent.mkdir(exist_ok=True)
+    record_data: dict[str, Any] = {
+        "pid": os.getpid(),
+        "what": what,
+        "mode": "exclusive" if exclusive else "shared",
+        "since": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    token = _process_start_token(os.getpid())
+    if token is not None:
+        record_data["start_token"] = token
     record.write_text(
-        json.dumps(
-            {
-                "pid": os.getpid(),
-                "what": what,
-                "mode": "exclusive" if exclusive else "shared",
-                "since": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-        ),  # fmt: skip
+        json.dumps(record_data),  # fmt: skip
         encoding="utf-8",
     )
     _open.append((fh, exclusive))

@@ -44,6 +44,7 @@ from pathlib import Path
 
 from .brackets import base_title
 from .config import MusicConfig
+from .edition_ledger import Copy
 from .install_hint import install_hint
 from .windows_paths import LONG_PATHS_OFF, long_paths_on
 
@@ -1016,15 +1017,14 @@ def _mp4_tags(path: Path) -> dict | None:
 
 
 #: Tags an edition's definition may legitimately remove from its copies.
-#: Empty today: no edition strips anything until the operator chooses which
-#: editions keep track numbers (planned). The hook is here so that choice is
-#: not reported as drift the day it arrives.
+#: Track and disc numbers stay; the comment is omitted on every edition copy
+#: tagged under the current tag policy (recorded per copy in the ledger).
 _STRIPPABLE = ("trkn", "disk", "\xa9cmt")
 
 
-def _strips(edition: str) -> set[str]:
-    """The tags this edition is defined to remove. None, today."""
-    return set()
+def _strips(copy: Copy) -> set[str]:
+    """The tags this copy's recorded policy is defined to remove."""
+    return {"\xa9cmt"} if copy.tag_policy else set()
 
 
 def _edition_copies_lost_master_tags(cfg: MusicConfig, rep: Report) -> None:
@@ -1074,7 +1074,7 @@ def _edition_copies_lost_master_tags(cfg: MusicConfig, rep: Report) -> None:
             unreadable += 1  # not evidence of damage, and not a comparison
             continue
         compared += 1
-        strips = _strips(copy.edition)
+        strips = _strips(copy)
         hit = [
             key
             for key in _STRIPPABLE

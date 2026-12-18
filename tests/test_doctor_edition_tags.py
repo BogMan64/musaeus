@@ -100,6 +100,27 @@ def test_a_copy_that_lost_a_master_tag_is_reported(cfg, monkeypatch):
     assert "Artist - Song.m4a lost its track" in finding.detail
 
 
+def test_a_comment_omitted_by_the_new_tag_policy_is_not_a_loss(cfg, monkeypatch):
+    master = cfg.vault_root / "A" / "B" / "s.m4a"
+    copy = cfg.alac_library / "A" / "B" / "s.m4a"
+    for p in (master, copy):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+
+    tags = {str(master): {"\xa9cmt": ["master comment"]}, str(copy): {}}
+    recorded = _copy("car", master, copy)
+    recorded = type(recorded)(
+        **{**recorded.__dict__, "tag_policy": '{"version":1,"comment":"omit"}'}
+    )
+    monkeypatch.setattr(doctor, "_every_edition_copy", lambda cfg: [recorded])
+    monkeypatch.setattr(doctor, "_mp4_tags", lambda p: tags[str(p)], raising=False)
+
+    finding = _finding(doctor.diagnose(cfg))
+
+    assert finding is not None
+    assert finding.level == "ok"
+
+
 def test_matching_tags_are_ok(cfg, monkeypatch):
     master = cfg.vault_root / "A" / "B" / "s.m4a"
     copy = cfg.alac_library / "A" / "B" / "s.m4a"

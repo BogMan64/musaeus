@@ -178,6 +178,14 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = MusicConfig.from_env()
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/itunes_genre_fill.py --apply",
+            runs_root=cfg.runs_root,
+        )
     allowed = allowed_genres(cfg)
     gmap = genre_map(cfg)
     todo = unknown_artists(cfg)

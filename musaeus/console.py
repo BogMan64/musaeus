@@ -1363,6 +1363,7 @@ class Console:
         the ledger keeps every song's measurement, so only the first run
         costs the full estimate. The screen now says which case this is.
         """
+        from .edition_build import EditionTagError
         from .editions import EDITIONS, select_edition
 
         _section("Build an Edition")
@@ -1426,6 +1427,9 @@ class Console:
                 plan, sel = self._car_plan(conn)
             else:
                 sel = select_edition(conn, spec, budget_bytes=budget)
+        except EditionTagError as exc:
+            _err(str(exc))
+            return
         finally:
             conn.close()
 
@@ -1536,6 +1540,7 @@ class Console:
             click_allowed = eb.load_click_allowed(
                 cfg.meta_dir / "click_allowed.tsv", eb.CAR_KIND.name
             )
+            tag_overrides = eb.load_tag_overrides(cfg.meta_dir / eb.TAG_OVERRIDES_FILENAME)
             return eb.plan_and_selection(
                 conn,
                 ledger,
@@ -1543,6 +1548,7 @@ class Console:
                 eb.CAR_KIND.root(cfg),
                 eb.CAR_KIND,
                 click_allowed=click_allowed,
+                tag_overrides=tag_overrides,
             )
         finally:
             ledger.close()
@@ -1751,11 +1757,27 @@ class Console:
         cfg = self._config
         assert cfg is not None
         masters, root = Path(cfg.alac_archive), eb.IPHONE_KIND.root(cfg)
+        tag_overrides = eb.load_tag_overrides(cfg.meta_dir / eb.TAG_OVERRIDES_FILENAME)
         ledger = open_for_reading(ledger_path(cfg))
         try:
             if budget is not None:
-                return eb.budgeted(conn, ledger, masters, root, eb.IPHONE_KIND, budget)
-            plan = eb.make_plan(conn, ledger, masters, root, kind=eb.IPHONE_KIND)
+                return eb.budgeted(
+                    conn,
+                    ledger,
+                    masters,
+                    root,
+                    eb.IPHONE_KIND,
+                    budget,
+                    tag_overrides=tag_overrides,
+                )
+            plan = eb.make_plan(
+                conn,
+                ledger,
+                masters,
+                root,
+                kind=eb.IPHONE_KIND,
+                tag_overrides=tag_overrides,
+            )
             return plan, select_edition(conn, EDITIONS["iphone"], makeable=plan.makeable)
         finally:
             ledger.close()
@@ -1777,6 +1799,11 @@ class Console:
         cfg = self._config
         if cfg is None:
             return
+        try:
+            tag_overrides = eb.load_tag_overrides(cfg.meta_dir / eb.TAG_OVERRIDES_FILENAME)
+        except eb.EditionTagError as exc:
+            _err(str(exc))
+            return
         # The menu's usual connection: the plan only reads, and a read-only
         # one cannot tidy SQLite's -wal/-shm away when it closes. The BUILD
         # itself opens the catalogue read-only (musaeus edition-build).
@@ -1785,7 +1812,13 @@ class Console:
             return
         ledger = open_for_reading(ledger_path(cfg))
         try:
-            plan = eb.make_plan(conn, ledger, Path(cfg.alac_archive), Path(cfg.alac_library))
+            plan = eb.make_plan(
+                conn,
+                ledger,
+                Path(cfg.alac_archive),
+                Path(cfg.alac_library),
+                tag_overrides=tag_overrides,
+            )
         finally:
             conn.close()
             ledger.close()

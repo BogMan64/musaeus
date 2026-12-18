@@ -130,7 +130,14 @@ idle_seconds_display() {
 # than risk a "database is locked" collision. It is NOT used for pause/
 # resume, which only ever acts on the pidfile-tracked child (see below).
 other_musaeus_running() {
-    pgrep -af "(bin/musaeus\b|python3 -m musaeus\b)"
+    # Same gate as the masters lock: sees musaeus processes, direct scripts
+    # holding the lock, and detached jobs -- not just a cmdline pattern.
+    local out
+    if out=$(python3 -m musaeus lock status 2>&1); then
+        return 1
+    fi
+    printf '%s\n' "$out" | sed '1{/^busy:$/d;}'
+    return 0
 }
 
 # ── Forge child process management (tracked PID only) ───────────────────────────
@@ -184,8 +191,7 @@ resume_forge() {
     # No tracked child -- only start a fresh one if nothing else musaeus-
     # related is already running (avoids a DB-lock collision).
     local others
-    others=$(other_musaeus_running)
-    if [ -n "$others" ]; then
+    if others=$(other_musaeus_running); then
         log "⏭️  Not starting forge — another musaeus process is already running:"
         while IFS= read -r line; do
             log "      $line"

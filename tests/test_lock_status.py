@@ -13,11 +13,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from musaeus import cli
+from musaeus import masters_lock as lock_module
 
 
 @pytest.fixture
@@ -42,9 +46,11 @@ def test_clear_when_nothing_runs(cfg_no_jobs, capsys):
 
 
 def test_names_a_script_that_holds_the_lock(cfg_no_jobs, capsys):
-    _write_holder(cfg_no_jobs, pid=os.getpid())
-    assert cli._cmd_lock() == 1
-    out = capsys.readouterr().out
+    from musaeus.masters_lock import masters_lock
+
+    with masters_lock(cfg_no_jobs.runs_root, exclusive=True, what="repair_artist_casing.py"):
+        assert cli._cmd_lock() == 1
+        out = capsys.readouterr().out
     assert "masters lock:" in out
     assert "repair_artist_casing.py" in out
     assert str(os.getpid()) in out
@@ -58,6 +64,7 @@ def test_names_a_running_musaeus_job(cfg_no_jobs, monkeypatch, capsys):
 
 def test_a_dead_holder_is_not_a_running_job(cfg_no_jobs, capsys):
     _write_holder(cfg_no_jobs, pid=999_999)
+    (Path(cfg_no_jobs.runs_root) / "locks" / "masters.lock").write_text("", encoding="utf-8")
     assert cli._cmd_lock() == 0
     assert "clear:" in capsys.readouterr().out
 
@@ -123,3 +130,54 @@ def test_a_future_writing_lock_subcommand_is_not_exempt_in_advance():
     assert is_read_only(["python3", "-m", "musaeus", "run"]) is False
     assert is_read_only(["python3", "-m", "musaeus"]) is False
     assert is_read_only(["python3", "-m", "pytest"]) is False
+
+
+# ── Windows holder-record guard (PID reuse) ─────────────────────────────────
+
+
+def test_process_start_token_is_stable_for_the_current_process():
+    if sys.platform not in ("linux", "win32"):
+        pytest.skip("a start token needs Linux /proc or Windows")
+    first = lock_module._process_start_token(os.getpid())
+    assert first is not None
+    assert lock_module._process_start_token(os.getpid()) == first
+
+
+def test_legacy_holder_record_uses_process_start_time_on_windows(tmp_path, monkeypatch):
+    runs = tmp_path / "RUNS"
+    locks = runs / "locks"
+    records = locks / "masters.holders"
+    records.mkdir(parents=True)
+    (locks / "masters.lock").write_text("", encoding="utf-8")
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        # Simulate Windows: the start time comes from GetProcessTimes, and a
+        # record written before that process started cannot be its holder.
+        started = time.time() - 30
+        ticks = int((started + 11_644_473_600) * 10_000_000)
+        with monkeypatch.context() as m:
+            m.setattr(sys, "platform", "win32")
+            m.setattr(lock_module, "process_start_ticks", lambda pid: ticks)
+
+            def write_record(name: str, mtime: float) -> None:
+                p = records / name
+                p.write_text(
+                    json.dumps(
+                        {
+                            "pid": unrelated.pid,
+                            "what": "scripts/old_job.py --apply",
+                            "mode": "exclusive",
+                            "since": "2026-01-01 00:00:00",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                os.utime(p, (mtime, mtime))
+
+            write_record("stale.json", started - 60)
+            assert lock_module.holders(runs) == []
+            write_record("live.json", started + 10)
+            assert [int(h["pid"]) for h in lock_module.holders(runs)] == [unrelated.pid]
+    finally:
+        unrelated.kill()
+        unrelated.wait(timeout=30)

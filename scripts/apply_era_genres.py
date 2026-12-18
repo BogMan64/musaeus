@@ -180,7 +180,16 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="write; default is a dry run")
     args = ap.parse_args()
 
-    conn = sqlite3.connect(get_config().db_path)
+    cfg = get_config()
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/apply_era_genres.py --apply",
+            runs_root=cfg.runs_root,
+        )
+    conn = sqlite3.connect(cfg.db_path)
     conn.row_factory = sqlite3.Row
     cols = {r[1] for r in conn.execute("PRAGMA table_info(archive)").fetchall()}
     if "original_year" not in cols:

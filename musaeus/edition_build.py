@@ -41,7 +41,9 @@ in the library; 2026-09-27 had left them out). --lossy leave-out leaves them out
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -183,6 +185,90 @@ def marker_for(master_hash: str, kind: Kind | None = None) -> str:
     return f"{k.name} {k.target_i} LUFS master={master_hash}"
 
 
+#: Approved edition-only artist / album-artist overrides. One TSV line per
+#: decoded-audio hash: audio_hash<TAB>artist<TAB>album_artist[<TAB>note].
+#: An absent file means no overrides; malformed lines are refused, never guessed.
+TAG_OVERRIDES_FILENAME = "edition_tag_overrides.tsv"
+_HEX64 = re.compile(r"[0-9A-Fa-f]{64}\Z")
+
+
+class EditionTagError(ValueError):
+    """The edition tag override table is unusable and the caller must not guess."""
+
+
+@dataclass(frozen=True)
+class TagOverride:
+    artist: str
+    album_artist: str
+
+
+def load_tag_overrides(path: Path) -> dict[str, TagOverride]:
+    """Read the approved edition tag table, or an empty map when it is absent.
+
+    Schema: ``audio_hash<TAB>artist<TAB>album_artist[<TAB>note]``. Blank lines
+    and lines starting with ``#`` are ignored. Every other line must have 3 or
+    4 tab-separated columns, a 64-hex decoded-audio hash, and non-empty artist
+    and album-artist values. Duplicate hashes (case-insensitive hex) are
+    refused rather than silently overwriting an earlier ruling.
+    """
+    path = Path(path)
+    if not path.exists():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise EditionTagError(f"{path.name} could not be read: {exc}") from exc
+    out: dict[str, TagOverride] = {}
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        parts = raw.split("\t")
+        if len(parts) not in (3, 4):
+            raise EditionTagError(
+                f"{path.name} line {lineno}: expected "
+                "'audio_hash<TAB>artist<TAB>album_artist[<TAB>note]', "
+                f"got {raw!r}"
+            )
+        h = parts[0].strip()
+        artist = parts[1].strip()
+        album_artist = parts[2].strip()
+        if not _HEX64.fullmatch(h):
+            raise EditionTagError(
+                f"{path.name} line {lineno}: audio_hash must be 64 hex characters, got {h!r}"
+            )
+        if not artist or not album_artist:
+            raise EditionTagError(
+                f"{path.name} line {lineno}: artist and album_artist must both be "
+                f"non-empty (got {artist!r}, {album_artist!r})"
+            )
+        for value_name, value in (("artist", artist), ("album_artist", album_artist)):
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                raise EditionTagError(
+                    f"{path.name} line {lineno}: {value_name} contains a control character"
+                )
+        key = h.lower()
+        if key in out:
+            raise EditionTagError(
+                f"{path.name} line {lineno}: duplicate audio_hash {h!r} (one ruling per recording)"
+            )
+        out[key] = TagOverride(artist=artist, album_artist=album_artist)
+    return out
+
+
+def tag_policy_for(override: TagOverride | None) -> str:
+    """The per-copy tag fingerprint: base comment policy plus this row."""
+    payload: dict[str, object] = {"version": 1, "comment": "omit"}
+    if override is not None:
+        payload["artist"] = override.artist
+        payload["album_artist"] = override.album_artist
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _tag_policy_current(recorded: str, override: TagOverride | None) -> bool:
+    """Old empty records stay current for the base policy (no mass retag)."""
+    return recorded == tag_policy_for(override) or (recorded == "" and override is None)
+
+
 @dataclass(frozen=True)
 class Master:
     path: Path
@@ -199,6 +285,7 @@ class Master:
     title: str = ""
     artist: str = ""
     album: str = ""
+    tag_override: TagOverride | None = None
 
     @property
     def work_seconds(self) -> float:
@@ -371,6 +458,7 @@ def make_plan(
     rebake_compressed: bool = False,
     allowed: set[str] | None = None,
     click_allowed: frozenset[str] | None = None,
+    tag_overrides: Mapping[str, TagOverride] | None = None,
 ) -> Plan:
     """Decide what the build does. Reads only; changes nothing.
 
@@ -382,8 +470,13 @@ def make_plan(
     *allowed*: the master paths a size-budgeted edition (iPhone) selected. A
     live master outside it is left out, and its copy removed -- dropped for
     space is a reason, where "not in this build" alone is not.
+
+    *tag_overrides*: approved edition-only artist/album-artist rows, keyed by
+    decoded-audio hash. A changed row changes that copy's policy fingerprint
+    and schedules a retag without relying on the master's mtime.
     """
     kind = kind or LOSSLESS_KIND
+    overrides = tag_overrides or {}
     if include_lossy is None:
         include_lossy = kind.include_lossy
     plan = Plan(kind_name=kind.name, target_lufs=float(kind.target_i))
@@ -432,6 +525,7 @@ def make_plan(
             title=r["title"] or "",
             artist=r["artist"] or "",
             album=r["album"] or "",
+            tag_override=overrides.get(h.lower()) if h else None,
         )
         if not h:
             plan.blocked.append((m, "no audio fingerprint"))
@@ -598,6 +692,7 @@ def make_plan(
             and c.output_path == str(target)
             and c.master_mtime_ns == m.mtime_ns
             and target.exists()
+            and _tag_policy_current(c.tag_policy, m.tag_override)
         ):
             plan.up_to_date += 1
             continue
@@ -692,6 +787,7 @@ def plan_and_selection(
     genres: set[str] | None = None,
     artists: set[str] | None = None,
     click_allowed: frozenset[str] | None = None,
+    tag_overrides: Mapping[str, TagOverride] | None = None,
 ) -> tuple[Plan, editions.Selection]:
     """The build's plan and the selection behind it, from one plan.
 
@@ -699,7 +795,13 @@ def plan_and_selection(
     about a copy that changed between them (2026-12-10 review).
     """
     whole = make_plan(
-        conn, ledger, masters_root, edition_root, kind=kind, click_allowed=click_allowed
+        conn,
+        ledger,
+        masters_root,
+        edition_root,
+        kind=kind,
+        click_allowed=click_allowed,
+        tag_overrides=tag_overrides,
     )
     if budget_bytes is not None:
         # What stays on the device whatever the budget: copies kept for
@@ -728,6 +830,7 @@ def budgeted(
     rebake_compressed: bool = False,
     click_allowed: frozenset[str] | None = None,
     genres: set[str] | None = None,
+    tag_overrides: Mapping[str, TagOverride] | None = None,
 ) -> tuple[Plan, editions.Selection]:
     """The plan for a budgeted edition, and the selection that fills it.
 
@@ -736,7 +839,15 @@ def budgeted(
     costs hours of baking to get the others back (Grey, 2026-11-10).
     """
     whole, sel = plan_and_selection(
-        conn, ledger, masters_root, edition_root, kind, budget_bytes, genres=genres
+        conn,
+        ledger,
+        masters_root,
+        edition_root,
+        kind,
+        budget_bytes,
+        genres=genres,
+        click_allowed=click_allowed,
+        tag_overrides=tag_overrides,
     )
     # The masters that cannot be placed are let through the budget: blocked
     # again below, their copies kept -- not dropped "for space".
@@ -756,7 +867,7 @@ def budgeted(
     plan = make_plan(
         conn, ledger, masters_root, edition_root,
         kind=kind, allowed=allowed, rebake_compressed=rebake_compressed,
-        click_allowed=click_allowed,
+        click_allowed=click_allowed, tag_overrides=tag_overrides,
     )  # fmt: skip
     return plan, sel
 
@@ -845,21 +956,70 @@ def _proc_table() -> Iterator[tuple[int, int, str, list[str]]]:
         yield int(d.name), ppid, name, [a for a in argv if a]
 
 
-def pipeline_pids() -> list[int]:
-    """Other MUSAEUS work running now that could move masters under a build."""
-    return busy_musaeus(_proc_table(), os.getpid())
+def _default_runs_root(runs_root: Path | str | None) -> Path | None:
+    if runs_root is not None:
+        return Path(runs_root)
+    try:
+        from .config import get_config
+
+        return Path(get_config().runs_root)
+    except (ValueError, OSError, RuntimeError):
+        return None
 
 
-def describe_work(pids: list[int]) -> str:
+def pipeline_pids(runs_root: Path | str | None = None) -> list[int]:
+    """Other MUSAEUS work running now that could move masters under a build.
+
+    The process table catches a musaeus invocation; the exclusive holder
+    records catch official maintenance scripts (whose argv is not a musaeus
+    subcommand), detached children and orphaned jobs. A stale record whose pid
+    is dead is filtered by holders(), and the kernel flock stays authoritative.
+    """
+    procs = list(_proc_table())
+    found = busy_musaeus(procs, os.getpid())
+    root = _default_runs_root(runs_root)
+    if root is not None:
+        from .masters_lock import holders
+
+        table = {pid: ppid for pid, ppid, _, _ in procs}
+        mine = set()
+        p = os.getpid()
+        while p in table and p not in mine:
+            mine.add(p)
+            p = table[p]
+        for holder in holders(root):
+            pid = holder["pid"]  # holders() returns a validated positive int
+            if holder.get("mode") == "exclusive" and pid not in mine and pid not in found:
+                found.append(pid)
+    return found
+
+
+def describe_work(pids: list[int], runs_root: Path | str | None = None) -> str:
     """What those PIDs are, in words: "the console (pid 12)", "musaeus run (pid 9)".
 
-    A bare `musaeus` IS the console (cli.main: command or "console").
+    A bare `musaeus` IS the console (cli.main: command or "console"). A direct
+    maintenance script is named from its holder record, never mislabelled as
+    the console just because its argv has no musaeus subcommand.
     """
-    argv_of = {pid: argv for pid, _, _, argv in _proc_table()}
+    procs = list(_proc_table())
+    argv_of = {pid: argv for pid, _, _, argv in procs}
+    holder_what: dict[int, list[str]] = {}
+    root = _default_runs_root(runs_root)
+    if root is not None:
+        from .masters_lock import holders
+
+        for holder in holders(root):
+            holder_what.setdefault(holder["pid"], []).append(str(holder.get("what", "?")))
     parts = []
     for pid in pids:
-        sub = _musaeus_subcommand(argv_of.get(pid, [])) or "console"
-        parts.append(f"{'the console' if sub == 'console' else 'musaeus ' + sub} (pid {pid})")
+        sub = _musaeus_subcommand(argv_of.get(pid, []))
+        if sub is not None:
+            label = "the console" if sub in ("", "console") else f"musaeus {sub}"
+            parts.append(f"{label} (pid {pid})")
+        elif pid in holder_what:
+            parts.extend(f"{what} (pid {pid})" for what in holder_what[pid])
+        else:
+            parts.append(f"pid {pid}")
     return ", ".join(parts)
 
 
@@ -922,6 +1082,7 @@ def _copy(
         achieved_lufs=achieved,
         mode=mode,
         settings=settings,
+        tag_policy=tag_policy_for(m.tag_override),
     )
 
 
@@ -929,6 +1090,25 @@ def _copy(
 #: sweep at the start of a build removes one a kill left; never mistaken for a
 #: stepped-aside copy, whose names end .<12 hex><TMP_SUFFIX>.
 RETAG_SUFFIX = ".tagging" + TMP_SUFFIX
+
+
+def _tag_copy(master: Master, copy: Path, marker: str) -> None:
+    """Copy the master's tags, passing approved overrides only when present.
+
+    Keeping the call positional with no override preserves stand-ins used by
+    tests and the marker=None path's exact contract.
+    """
+    override = master.tag_override
+    if override is None:
+        edition_bake.copy_tags(master.path, copy, marker)
+    else:
+        edition_bake.copy_tags(
+            master.path,
+            copy,
+            marker,
+            artist=override.artist,
+            album_artist=override.album_artist,
+        )
 
 
 def _retag(
@@ -958,7 +1138,7 @@ def _retag(
 
     change_beside(
         path,
-        lambda tmp: edition_bake.copy_tags(m.path, tmp, marker),
+        lambda tmp: _tag_copy(m, tmp, marker),
         suffix=RETAG_SUFFIX,
         check=marked,
     )
@@ -1057,7 +1237,7 @@ def _bake_one(
             # keeps in its place (cloud review of #53).
             tmp.unlink(missing_ok=True)
             result = _call_bake(kind, m.path, tmp, {}, allow_click)
-        edition_bake.copy_tags(m.path, tmp, marker_for(m.audio_hash, kind))
+        _tag_copy(m, tmp, marker_for(m.audio_hash, kind))
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

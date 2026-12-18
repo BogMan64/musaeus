@@ -125,6 +125,14 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = MusicConfig.from_env()
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/fill_albums_from_discogs.py --apply",
+            runs_root=cfg.runs_root,
+        )
     key, secret = os.environ.get("DISCOGS_CONSUMER_KEY"), os.environ.get("DISCOGS_CONSUMER_SECRET")
     if not (key and secret):
         print("Discogs credentials not available", file=sys.stderr)

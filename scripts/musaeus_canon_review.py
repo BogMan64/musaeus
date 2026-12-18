@@ -50,7 +50,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.config import get_config
-from musaeus.db import open_db
+from musaeus.db import open_db, open_existing_db
+
+
+def open_catalogue(cfg, *, writing: bool):
+    """Open the canon-review catalogue: writable only for a real apply."""
+    if writing:
+        return open_db(Path(cfg.db_path))
+    return open_existing_db(Path(cfg.db_path))
+
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -200,9 +208,7 @@ def _apply(conn, cfg, fixes_path: Path, dry_run: bool) -> None:
     applied = 0
     skipped = 0
 
-    runs_root = cfg.runs_root
-    runs_root.mkdir(parents=True, exist_ok=True)
-    report_path = runs_root / "canon_apply_report.txt"
+    report_path = cfg.runs_root / "canon_apply_report.txt"
     report_lines = [
         "MUSAEUS CANON APPLY REPORT",
         f"Fixes file : {fixes_path}",
@@ -240,6 +246,10 @@ def _apply(conn, cfg, fixes_path: Path, dry_run: bool) -> None:
 
     report_text = "\n".join(report_lines)
     print(report_text)
+    if dry_run:
+        print("\nDRY RUN: nothing written.")
+        return
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as fh:
         fh.write(report_text)
     print(f"\nReport written to: {report_path}")
@@ -282,7 +292,22 @@ def main() -> None:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    conn = open_db(cfg.db_path)
+    writing = args.mode == "apply" and not args.dry_run
+    if writing:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/musaeus_canon_review.py apply",
+            runs_root=cfg.runs_root,
+        )
+    # Dry runs and reports only read the existing catalogue: never create it
+    # or apply schema migrations while no lock is held.
+    try:
+        conn = open_catalogue(cfg, writing=writing)
+    except FileNotFoundError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
     try:
         if args.mode == "report":
             csv_path = Path(args.csv) if getattr(args, "csv", None) else None

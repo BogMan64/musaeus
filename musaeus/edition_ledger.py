@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS copy_settings (
     settings     TEXT NOT NULL,
     PRIMARY KEY (edition, master_hash)
 );
+CREATE TABLE IF NOT EXISTS copy_tag_policy (
+    edition      TEXT NOT NULL,
+    master_hash  TEXT NOT NULL,
+    policy       TEXT NOT NULL,
+    PRIMARY KEY (edition, master_hash)
+);
 CREATE TABLE IF NOT EXISTS measurements (
     master_hash  TEXT NOT NULL,
     recipe       TEXT NOT NULL,
@@ -66,6 +72,10 @@ class Copy:
     #: What the copy was made with (Kind.settings): a copy made another way
     #: is made again (Grey, 2026-09-29). Empty for the Lossless edition.
     settings: str = ""
+    #: The tag policy/override fingerprint the copy was tagged with. Empty on
+    #: records from before edition tag overrides; those stay current for the
+    #: no-override base policy, so adding the table does not mass-retag them.
+    tag_policy: str = ""
 
 
 def ledger_path(config: object) -> Path:
@@ -186,8 +196,22 @@ def copies(conn: sqlite3.Connection, edition: str) -> dict[str, Copy]:
         if not _missing_table(exc):
             raise
         settings = {}  # a record from before settings, opened read-only
+    try:
+        policies = dict(
+            conn.execute(
+                "SELECT master_hash, policy FROM copy_tag_policy WHERE edition = ?", (edition,)
+            ).fetchall()
+        )
+    except sqlite3.OperationalError as exc:
+        if not _missing_table(exc):
+            raise
+        policies = {}  # a record from before tag policies, opened read-only
     return {
-        r["master_hash"]: Copy(**dict(r), settings=settings.get(r["master_hash"], ""))
+        r["master_hash"]: Copy(
+            **dict(r),
+            settings=settings.get(r["master_hash"], ""),
+            tag_policy=policies.get(r["master_hash"], ""),
+        )
         for r in conn.execute("SELECT * FROM edition_copies WHERE edition = ?", (edition,))
     }
 
@@ -242,6 +266,15 @@ def record(conn: sqlite3.Connection, copy: Copy) -> None:
             "INSERT INTO copy_settings (edition, master_hash, settings) VALUES (?, ?, ?)",
             (copy.edition, copy.master_hash, copy.settings),
         )
+    conn.execute(
+        "DELETE FROM copy_tag_policy WHERE edition = ? AND master_hash = ?",
+        (copy.edition, copy.master_hash),
+    )
+    if copy.tag_policy:
+        conn.execute(
+            "INSERT INTO copy_tag_policy (edition, master_hash, policy) VALUES (?, ?, ?)",
+            (copy.edition, copy.master_hash, copy.tag_policy),
+        )
     conn.commit()
 
 
@@ -251,6 +284,9 @@ def forget(conn: sqlite3.Connection, edition: str, master_hash: str) -> None:
     )
     conn.execute(
         "DELETE FROM copy_settings WHERE edition = ? AND master_hash = ?", (edition, master_hash)
+    )
+    conn.execute(
+        "DELETE FROM copy_tag_policy WHERE edition = ? AND master_hash = ?", (edition, master_hash)
     )
     conn.commit()
 

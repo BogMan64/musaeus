@@ -151,6 +151,14 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = MusicConfig.from_env()
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/fill_albums_from_acoustid.py --apply",
+            runs_root=cfg.runs_root,
+        )
     key = cfg.acousticid_api_key
     if not key:
         print("ACOUSTICID_API_KEY not available", file=sys.stderr)

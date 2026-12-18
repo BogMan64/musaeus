@@ -117,6 +117,14 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = MusicConfig.from_env()
+    if args.apply:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/fill_albums_waterfall.py --apply",
+            runs_root=cfg.runs_root,
+        )
     db = sqlite3.connect(cfg.db_path, timeout=600)
     db.row_factory = sqlite3.Row
     prog = cfg.meta_dir / PROGRESS

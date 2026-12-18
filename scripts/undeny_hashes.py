@@ -50,6 +50,15 @@ def main() -> int:
     )
     ap.add_argument("--execute", action="store_true", help="actually lift (default: dry run)")
     args = ap.parse_args()
+    cfg = MusicConfig.from_env()
+    if args.execute:
+        from musaeus.masters_lock import hold_for_process
+
+        hold_for_process(
+            exclusive=True,
+            what="scripts/undeny_hashes.py --execute",
+            runs_root=cfg.runs_root,
+        )
 
     words = args.ids.read_text(encoding="utf-8").split()
     ids = [int(x) for x in words if x.strip().isdigit()]
@@ -57,7 +66,6 @@ def main() -> int:
     if not ids and not hashes:
         print(f"no ids in {args.ids}")
         return 1
-    cfg = MusicConfig.from_env()
     ledger = Path(cfg.vault_root) / "_db_backups" / "hash_index.db"
     if not ledger.exists():
         print(f"no ledger at {ledger} -- nothing is denied, so nothing to lift")
