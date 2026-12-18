@@ -200,6 +200,24 @@ def _restore_network_policy():
         gateway.policy = previous
 
 
+@pytest.fixture(autouse=True)
+def _release_process_masters_locks():
+    """Drop process-held masters locks before the next test runs.
+
+    `hold_for_process` keeps its lock open until the process exits, which is
+    right for a script and wrong for one pytest process: a test that calls a
+    script's main() in-process leaves its lock in `_held` and `_open`, so a
+    later test -- including `handoff()` in test_masters_lock_handoff -- sees a
+    stale hold from an earlier test's tmp_path. Release each hold after the
+    test so test order cannot decide the result.
+    """
+    from musaeus import masters_lock
+
+    yield
+    while masters_lock._held:
+        masters_lock._held.pop().__exit__(None, None, None)
+
+
 @pytest.fixture(scope="session")
 def transport_harness() -> TransportDenialHarness:
     """The session-wide TransportDenialHarness instance, for tests that
