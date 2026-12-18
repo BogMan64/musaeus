@@ -59,12 +59,12 @@ in the checkout, which a plain `pip install .` does not copy.
 
 ### Debian package
 
-`packaging/build-deb.sh` builds `dist/musaeus_0.2.0-1_all.deb` from a checkout
-(see [packaging/README.debian.md](packaging/README.debian.md)). No release
-has been published on GitHub yet, so there is nothing to download.
+`packaging/build-deb.sh` builds `dist/musaeus_0.2.2-1_all.deb` from a checkout
+(see [packaging/README.debian.md](packaging/README.debian.md)). Download the
+latest package from [GitHub Releases](https://github.com/BogMan64/musaeus/releases).
 
 ```bash
-sudo apt install ./dist/musaeus_0.2.0-1_all.deb
+sudo apt install ./musaeus_0.2.2-1_all.deb
 ```
 
 The package pulls in neither `rapidfuzz` nor `essentia`; see "What it needs".

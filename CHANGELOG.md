@@ -18,7 +18,7 @@ copies that lost a master's tag; `.coderabbit.yaml` asks for one review per
 PR; the tagger stops writing track numbers and `scripts/strip_track.py`
 removes them in reviewed batches. Full detail in the sections below.
 
-## [Unreleased]
+## [0.2.2] - 2026-12-18
 
 ### Added
 
@@ -215,6 +215,13 @@ removes them in reviewed batches. Full detail in the sections below.
 
 ### Fixed
 
+- `scripts/album_names/propose_album_names.py` no longer treats real album
+  names that contain "Unknown" as blank. Target selection and the library
+  index now match only a blank album, the whole-name placeholders `Unknown`
+  and `Unknown Album`, and playlist names from the shared playlist rule.
+  `Superunknown` and `Fire of Unknown Origin` stay valid album answers and
+  leave the blank-album target list. `tests/test_album_names_targets.py`
+  covers real names, placeholders, playlist names and other statuses.
 - Organize's "another catalogue row owns this path" guard ran only in the
   planner. The executor asked the disk, so a row whose file was gone looked
   free: the rename happened before the `SAVEPOINT`, and a kill in that window
