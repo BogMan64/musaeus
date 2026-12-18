@@ -129,6 +129,7 @@ def test_purge_keeps_the_row_when_the_delete_fails(tmp_path, monkeypatch):
     _insert_six_channel(cfg, song)
     monkeypatch.setattr(mod, "get_config", lambda: cfg)
     monkeypatch.setattr(mod, "_probe_channels", lambda path: 6)
+    monkeypatch.setattr("musaeus.masters_lock.hold_for_process", lambda **kw: None)
     monkeypatch.setattr(sys, "argv", ["prog", "--apply"])
 
     real_unlink = Path.unlink
@@ -159,6 +160,7 @@ def test_purge_logs_the_wanted_row_for_a_missing_file(tmp_path, monkeypatch):
     gone = cfg.alac_library / "batch" / "gone.m4a"
     _insert_six_channel(cfg, gone, create=False)
     monkeypatch.setattr(mod, "get_config", lambda: cfg)
+    monkeypatch.setattr("musaeus.masters_lock.hold_for_process", lambda **kw: None)
     monkeypatch.setattr(sys, "argv", ["prog", "--apply"])
 
     rc = mod.main()
