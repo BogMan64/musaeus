@@ -23,6 +23,19 @@ python3 -m musaeus --version > "$stage/version.txt"
 python3 -m musaeus run --dry-run > "$stage/preview.txt"
 test ! -e "$MUSAEUS_VAULT_ROOT"
 
+# A missing vault must be refused without creating it.
+if python3 -m musaeus run --safety-gate > "$stage/missing-vault.txt" 2>&1; then
+  echo "A gated run unexpectedly proceeded" >&2
+  exit 1
+else
+  result=$?
+  test "$result" -eq 2 || { cat "$stage/missing-vault.txt" >&2; exit 1; }
+fi
+grep -q 'vault root does not exist' "$stage/missing-vault.txt"
+test ! -e "$MUSAEUS_VAULT_ROOT"
+
+# An existing vault must classify as canonical and be refused.
+mkdir -p "$MUSAEUS_VAULT_ROOT"
 if python3 -m musaeus run --safety-gate > "$stage/gated.txt" 2>&1; then
   echo "A gated run unexpectedly proceeded" >&2
   exit 1
@@ -31,5 +44,4 @@ else
   test "$result" -eq 2 || { cat "$stage/gated.txt" >&2; exit 1; }
 fi
 grep -q 'classification : canonical' "$stage/gated.txt"
-test ! -e "$MUSAEUS_VAULT_ROOT"
 printf 'Package smoke test passed: %s\n' "$package"

@@ -98,6 +98,7 @@ from musaeus.brackets import CLOSE, OPEN  # noqa: E402
 from musaeus.db import ensure_columns  # noqa: E402
 from musaeus.doctor import song_key  # noqa: E402
 from musaeus.handoff import write_tool_handoff  # noqa: E402
+from musaeus.playlist_album import is_playlist_album  # noqa: E402
 
 DEFAULT_CACHE = Path.home() / ".cache" / "album-names" / "cache.db"
 DEFAULT_OUT = Path.home() / "Desktop" / "MUSAEUS_album_names_PROPOSED.csv"
@@ -341,6 +342,21 @@ def ask_with_article_fallback(fn, artist: str, title: str, throttle: Throttle) -
     return fn(artist[4:], title, throttle)
 
 
+#: Album values that mean "no album name". Whole-name matching only: a real
+#: album may contain the word ("Superunknown", "Fire of Unknown Origin").
+#: Playlist names come from the shared playlist_album rule.
+_NO_ALBUM_SQL = (
+    "(TRIM(COALESCE(album, '')) = ''"
+    " OR is_playlist_album(album)"
+    " OR LOWER(TRIM(COALESCE(album, ''))) IN ('unknown', 'unknown album'))"
+)
+
+
+def _register_album_rules(conn: sqlite3.Connection) -> None:
+    """Make playlist_album.is_playlist_album callable from this SQL connection."""
+    conn.create_function("is_playlist_album", 1, is_playlist_album, deterministic=True)
+
+
 def build_library_index(conn) -> dict:
     """Recording identity -> the album it is already filed under here.
 
@@ -358,11 +374,11 @@ def build_library_index(conn) -> dict:
         # answer to "every form of one name compares equal".
         return (comparison_key(artist or ""), song_key(artist, title)[1])
 
+    _register_album_rules(conn)
     seen: dict = {}
     for artist, title, album in conn.execute(
         "SELECT artist, title, album FROM archive "
-        "WHERE status='CATALOGUED' AND COALESCE(album,'')<>'' "
-        "AND album NOT LIKE 'My playlist%' AND album NOT LIKE '%Unknown%'"
+        f"WHERE status='CATALOGUED' AND NOT {_NO_ALBUM_SQL}"
     ):
         k = _key(artist, title)
         if k in seen and seen[k] != album:
@@ -728,13 +744,12 @@ def load_targets(
         raise SystemExit(f"Vault database not found: {db}")
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    sql = """
+    _register_album_rules(con)
+    sql = f"""
             SELECT id, COALESCE(artist,''), COALESCE(title,''), COALESCE(file_path,'')
               FROM archive
              WHERE status = 'CATALOGUED'
-               AND (COALESCE(album,'') = ''
-                    OR album LIKE 'My playlist%'
-                    OR album LIKE '%Unknown%')
+               AND {_NO_ALBUM_SQL}
                AND COALESCE(artist,'') <> ''
                AND COALESCE(title,'')  <> ''
     """
