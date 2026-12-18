@@ -56,10 +56,18 @@ def test_a_row_with_no_hash_is_not_rehashed_when_it_is_not_live(conn, status) ->
     )
 
 
-def test_a_ghost_is_still_returned_so_a_returning_file_can_recover(conn) -> None:
-    """GHOST is NOT excluded: re-scanning it is how recovery happens."""
-    _row(conn, "/vault/ALAC-Library/back.m4a", "GHOST", None)
-    assert _paths(conn) == {"/vault/ALAC-Library/back.m4a"}
+def test_a_ghost_whose_file_is_back_is_returned_so_it_can_recover(conn, tmp_path) -> None:
+    """A GHOST comes back only when its file is on disk (audit L15)."""
+    back = tmp_path / "back.m4a"
+    back.write_bytes(b"AUDIO")
+    _row(conn, str(back), "GHOST", None)
+    assert _paths(conn) == {str(back)}
+
+
+def test_a_ghost_whose_file_is_missing_is_not_selected(conn) -> None:
+    """Otherwise every run re-marks it GHOST, logs another event and fails."""
+    _row(conn, "/vault/ALAC-Library/gone.m4a", "GHOST", None)
+    assert _paths(conn) == set()
 
 
 def test_a_genuine_pending_row_is_still_returned(conn) -> None:
