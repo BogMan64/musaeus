@@ -167,6 +167,46 @@ def test_returning_reencoded_ghost_keeps_the_arrival_hash_and_status(ctx, tmp_pa
     assert row["status"] == "HASHED"
 
 
+def test_returning_downmixed_ghost_keeps_the_arrival_hash_and_prior_status(ctx, tmp_path):
+    back = tmp_path / "downmixed.flac"
+    back.write_bytes(b"AUDIO")
+    arrival = "a" * 64
+    upsert_archive(
+        ctx.conn,
+        {
+            "file_path": str(back),
+            "status": "GHOST",
+            "audio_hash": arrival,
+        },
+    )
+    ctx.conn.execute(
+        "UPDATE archive SET canon_action = 'PASSTHROUGH', audio_hash_is_arrival = 1 "
+        "WHERE file_path = ?",
+        (str(back),),
+    )
+    ctx.conn.execute(
+        "INSERT INTO events (run_id, event_type, file_path, old_value, new_value, stage) "
+        "VALUES (?, 'GHOST_FOUND', ?, 'CATALOGUED', 'GHOST', 'sentinel')",
+        (ctx.run_id, str(back)),
+    )
+    ctx.conn.commit()
+
+    with (
+        patch("musaeus.stages.sentinel.file_hash", return_value="f" * 64),
+        patch("musaeus.stages.sentinel.audio_hash_checked", return_value=("b" * 64, None, "")),
+    ):
+        result = SentinelStage().execute(ctx)
+
+    assert result.success, result.errors
+    row = ctx.conn.execute(
+        "SELECT status, audio_hash, audio_hash_is_arrival FROM archive WHERE file_path = ?",
+        (str(back),),
+    ).fetchone()
+    assert row["audio_hash"] == arrival, "the arrival hash was overwritten by the downmix"
+    assert row["status"] == "CATALOGUED", "the row lost the status it had before going GHOST"
+    assert row["audio_hash_is_arrival"] == 1
+
+
 def test_a_ghost_that_vanishes_after_selection_is_not_reported_again(ctx, tmp_path):
     gone = tmp_path / "gone.flac"
     upsert_archive(ctx.conn, {"file_path": str(gone), "status": "GHOST", "audio_hash": None})

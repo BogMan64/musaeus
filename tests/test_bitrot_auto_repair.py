@@ -220,6 +220,66 @@ def test_a_backup_that_rotted_too_is_never_used(vault):
     assert result.success is False
 
 
+def test_repair_fsyncs_the_copy_before_replacing_and_the_folder_after(vault, monkeypatch):
+    ctx, master, backups, _ = vault
+    good = _rot(master)
+    copies = bitrot_repair.backup_copies([backups])
+    calls = []
+    real_fsync_file = bitrot_repair.fsync_file
+    real_fsync_dir = bitrot_repair.fsync_dir
+    real_replace = bitrot_repair.os.replace
+
+    def fsync_file(path):
+        calls.append(("fsync_file", Path(path)))
+        real_fsync_file(path)
+
+    def fsync_dir(path):
+        calls.append(("fsync_dir", Path(path)))
+        real_fsync_dir(path)
+
+    def replace(src, dst):
+        calls.append(("replace", Path(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(bitrot_repair, "fsync_file", fsync_file)
+    monkeypatch.setattr(bitrot_repair, "fsync_dir", fsync_dir)
+    monkeypatch.setattr(bitrot_repair.os, "replace", replace)
+
+    result = bitrot_repair.repair(
+        master, ctx.config.alac_archive, good, copies, ctx.config.quarantine
+    )
+
+    assert result.repaired is True
+    assert calls == [
+        ("fsync_file", master.with_name(master.name + ".restoring")),
+        ("replace", master),
+        ("fsync_dir", master.parent),
+    ]
+
+
+def test_a_failed_file_fsync_leaves_the_master_and_removes_the_copy(vault, monkeypatch):
+    ctx, master, backups, _ = vault
+    good = _rot(master)
+    damaged = master.read_bytes()
+    copies = bitrot_repair.backup_copies([backups])
+    dir_calls = []
+
+    def fsync_file(path):
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(bitrot_repair, "fsync_file", fsync_file)
+    monkeypatch.setattr(bitrot_repair, "fsync_dir", dir_calls.append)
+
+    with pytest.raises(OSError, match="fsync failed"):
+        bitrot_repair.repair(
+            master, ctx.config.alac_archive, good, copies, ctx.config.quarantine
+        )
+
+    assert master.read_bytes() == damaged
+    assert not master.with_name(master.name + ".restoring").exists()
+    assert dir_calls == []
+
+
 def test_backup_copies_newest_first_and_an_unplugged_drive_is_skipped(tmp_path):
     for name in ("2.-MUSAEUS_ALAC_Archive_20260924", "2.-MUSAEUS_ALAC_Archive_20261006"):
         (tmp_path / "NUC" / name / "ALAC-Archival").mkdir(parents=True)

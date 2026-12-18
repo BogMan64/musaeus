@@ -1692,6 +1692,7 @@ _WRITE_EVENTS = frozenset(
         "MASTER_WRITE_BACKFILLED",
         "BITROT_REPAIRED",  # restored from a backup, tags copied back on
         "ART_REPLACED",  # the 2026-10-06 cover fixes
+        "MULTICHANNEL_DOWNMIXED",  # scripts/musaeus_purge_multichannel.py --downmix
     }
 )
 #: How many of the changed masters have their audio re-hashed.
@@ -1725,6 +1726,8 @@ def _changed_outside_musaeus(cfg: MusicConfig, rep: Report) -> None:
     row's write stamps -- and, for a sample
     of the changed ones, the audio re-hashed against the catalogue, which
     tells "only the tags (or cover) changed" from "the audio changed".
+    Rows marked audio_hash_is_arrival keep the arrival audio's hash, so
+    their current audio is not compared against it.
 
     Read-only. A master with no MUSAEUS record at all is counted as not
     judged, never as changed.
@@ -1738,8 +1741,14 @@ def _changed_outside_musaeus(cfg: MusicConfig, rep: Report) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(archive)")}
         stamps = [c for c in _WRITE_STAMPS if c in cols]
         extra = "".join(f", {c}" for c in stamps)
+        arrival = (
+            ", audio_hash_is_arrival"
+            if "audio_hash_is_arrival" in cols
+            else ", 0 AS audio_hash_is_arrival"
+        )
         rows = conn.execute(
-            f"SELECT file_path, audio_hash{extra} FROM archive WHERE status = 'CATALOGUED'"
+            f"SELECT file_path, audio_hash{arrival}{extra} "
+            "FROM archive WHERE status = 'CATALOGUED'"
         ).fetchall()
         events = conn.execute(
             "SELECT event_type, file_path, old_value, new_value, ts FROM events "
@@ -1779,7 +1788,7 @@ def _changed_outside_musaeus(cfg: MusicConfig, rep: Report) -> None:
             ):
                 last_write[dst] = max(last_write.get(dst, 0.0), last_write[src])
 
-    changed: list[tuple[str, float, str | None]] = []
+    changed: list[tuple[str, float, str | None, bool]] = []
     unjudged = 0
     for r in rows:
         fp = r["file_path"]
@@ -1794,7 +1803,7 @@ def _changed_outside_musaeus(cfg: MusicConfig, rep: Report) -> None:
             unjudged += 1
             continue
         if mtime > max(known) + _OUTSIDE_SLACK_S:
-            changed.append((fp, mtime, r["audio_hash"]))
+            changed.append((fp, mtime, r["audio_hash"], bool(r["audio_hash_is_arrival"])))
 
     note = f"; {unjudged:,} with no MUSAEUS record, not judged" if unjudged else ""
     if not changed:
@@ -1805,7 +1814,9 @@ def _changed_outside_musaeus(cfg: MusicConfig, rep: Report) -> None:
         )
         return
 
-    days = Counter(datetime.fromtimestamp(m).strftime("%Y-%m-%d") for _, m, _ in changed)
+    days = Counter(
+        datetime.fromtimestamp(m).strftime("%Y-%m-%d") for _, m, _, _ in changed
+    )
     when = ", ".join(f"{d} {n:,}" for d, n in sorted(days.items())[-5:])
 
     from .hasher import audio_hash_safe
@@ -1814,20 +1825,36 @@ def _changed_outside_musaeus(cfg: MusicConfig, rep: Report) -> None:
     sample = sorted(changed)[::step][:_OUTSIDE_AUDIO_SAMPLE]
     audio_changed: list[str] = []
     unreadable = 0
-    for fp, _, recorded in sample:
+    arrival_skipped = 0
+    for fp, _, recorded, from_arrival in sample:
+        if from_arrival:
+            # The stored hash is the audio the file arrived with (before the
+            # pipeline's own downmix), not a hash of the file now.
+            arrival_skipped += 1
+            continue
         now, err = audio_hash_safe(Path(fp))
         if err or not now or not recorded:
             unreadable += 1
         elif now != recorded:
             audio_changed.append(fp)
-    checked = len(sample) - unreadable
+    checked = len(sample) - unreadable - arrival_skipped
+    not_compared = (
+        f"; {arrival_skipped} arrival-hash row(s) not compared" if arrival_skipped else ""
+    )
     if audio_changed:
         verdict = (
             f"AUDIO CHANGED on {len(audio_changed)} of {checked} re-checked, "
-            f"e.g. {Path(audio_changed[0]).name}"
+            f"e.g. {Path(audio_changed[0]).name}{not_compared}"
         )
     elif checked:
-        verdict = f"audio identical on all {checked} re-checked (tags or cover only)"
+        verdict = (
+            f"audio identical on all {checked} re-checked (tags or cover only){not_compared}"
+        )
+    elif arrival_skipped:
+        verdict = (
+            f"audio not compared on {arrival_skipped} arrival-hash row(s): "
+            "the stored hash is the arrival audio, not the file's"
+        )
     else:
         verdict = "audio not re-checked (no sampled file could be decoded)"
     rep.add(

@@ -83,10 +83,15 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
     moved_from = Path(calls[1])
     assert not moved_from.exists(), "the second move happened"
     fresh = sqlite3.connect(ctx.config.db_path)  # what survives the killed process
-    status, path = fresh.execute(
-        "SELECT status, file_path FROM archive WHERE file_path NOT LIKE '%keep.m4a' "
-        "AND (file_path = ? OR status = 'DUPE_REVIEW')", (str(moved_from),)).fetchone()  # fmt: skip
+    try:
+        status, path = fresh.execute(
+            "SELECT status, file_path FROM archive WHERE file_path NOT LIKE '%keep.m4a' "
+            "AND (file_path = ? OR status = 'DUPE_REVIEW')", (str(moved_from),)).fetchone()  # fmt: skip
+    finally:
+        fresh.close()
     assert status == "DUPE_REVIEW" and Path(path).exists(), "the moved file's row rolled back"
+    # The killed process is gone in real life; release our simulated handle's lock.
+    ctx.conn.close()
 
     scripts = list((ctx.config.runs_root / "dupe-moves").rglob("restore_*.sh"))
     assert scripts, "no restore script for the moves already made"

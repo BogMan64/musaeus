@@ -127,12 +127,17 @@ def main() -> int:
     db.row_factory = sqlite3.Row
     ledger = open_for_reading(ledger_path(cfg))
     root = os.path.join(str(Path(cfg.alac_archive)), "")  # one trailing separator
+    limit = args.limit if args.limit > 0 else None
+    work = 0
     if args.execute:
         # A copy a killed run left beside a master (<name>.tagging): nothing else
         # sweeps the archive, and the exclusive lock is held (review of
-        # #135-#139, finding 6).
+        # #135-#139, finding 6). This cleanup also counts toward --limit.
         for stale in Path(cfg.alac_archive).rglob("*.m4a.tagging"):
+            if limit is not None and work >= limit:
+                break
             stale.unlink(missing_ok=True)
+            work += 1
     rows = db.execute(
         "SELECT id, file_path, audio_hash, lufs FROM archive WHERE status = 'CATALOGUED' ORDER BY id"
     ).fetchall()
@@ -140,9 +145,11 @@ def main() -> int:
         keep = {int(x) for x in args.ids.read_text(encoding="utf-8").split()}
         rows = [r for r in rows if r["id"] in keep]
     run_id = "write_master_loudness_tags_" + time.strftime("%Y%m%dT%H%M%S")
-    changed = right = no_loudness = not_master = refused = resumed = 0
+    changed = right = no_loudness = not_master = refused = 0
     rewrite_bytes = 0
     for r in rows:
+        if limit is not None and work >= limit:
+            break
         fp = r["file_path"]
         if not fp.startswith(root) or not fp.lower().endswith(".m4a"):
             not_master += 1
@@ -150,24 +157,6 @@ def main() -> int:
         audio = MP4(fp)
         todo = wanted(audio.tags, r["lufs"], measurements_of(ledger, r["audio_hash"] or ""))
         if not todo:
-            if (
-                args.execute
-                and not db.execute(
-                    "SELECT 1 FROM events WHERE event_type = 'LOUDNESS_TAGS_WRITTEN' "
-                    "AND file_path = ? LIMIT 1",
-                    (fp,),
-                ).fetchone()
-            ):
-                # Tags already right, no record of the write: a run killed
-                # between the rename and its event. Doctor would warn on every
-                # run; the resume repairs the missing record (audit L10).
-                db.execute(
-                    "INSERT INTO events (run_id, event_type, file_path, stage, note) "
-                    "VALUES (?, 'LOUDNESS_TAGS_WRITTEN', ?, 'write_master_loudness_tags', ?)",
-                    (run_id, fp, "resume: tags already right; missing write record repaired"),
-                )
-                db.commit()
-                resumed += 1
             right += 1
             continue
         if _text(audio.tags, R128_KEY) is None and r["lufs"] is None:
@@ -191,7 +180,8 @@ def main() -> int:
             db.commit()  # each write's record, so a killed run loses none
         rewrite_bytes += os.path.getsize(fp)
         changed += 1
-        if args.limit and changed >= args.limit:
+        work += 1
+        if limit is not None and work >= limit:
             break
         if changed % 500 == 0:
             print(f"  {changed:,} ...", flush=True)
@@ -203,8 +193,6 @@ def main() -> int:
     print(rewrite_note(changed, rewrite_bytes, executed=args.execute))
     if refused:
         print(f"{refused:,} master(s) NOT changed (each listed above, left as it was)")
-    if resumed:
-        print(f"write record repaired for {resumed:,} master(s) already right")
     return 1 if refused else 0
 
 

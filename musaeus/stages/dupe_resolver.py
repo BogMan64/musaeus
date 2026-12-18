@@ -64,10 +64,10 @@ Every move is recorded in a per-run manifest CSV (source, destination,
 group_id, duplicate_type, moved_codec, moved_bitrate, kept_path,
 kept_codec, kept_bitrate -- the codec/bitrate columns exist so a human
 reviewing the CSV can see the actual signal behind each decision at a
-glance, not just the decision itself) plus an auto-generated bash
-restore script (mkdir -p + mv -n pairs, chmod +x) -- ORPHEUS's own
-move_lesser_dedupe_candidates.py pattern, ported directly: never
-destructive, always reversible from one file.
+glance, not just the decision itself) plus auto-generated restore
+scripts: an executable bash wrapper beside its paired Python script,
+which moves each file and its catalogue row back and drops the
+.trashinfo -- never destructive, always reversible from one file.
 
 What this stage deliberately does NOT do:
   - Decide whether something IS a duplicate. That's Sentinel/CrossDupe/
@@ -86,7 +86,6 @@ import csv
 import logging
 import os
 import re
-import shlex
 import stat
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -1128,11 +1127,19 @@ class _MoveLog:
         self.manifest_path = self.review_dir / f"moved_manifest_{self.stamp}.csv"
         with open(self.manifest_path, "w", newline="", encoding="utf-8") as fh:
             csv.DictWriter(fh, fieldnames=_MANIFEST_FIELDS).writeheader()
-        self.restore_path = self.review_dir / f"restore_{self.stamp}.sh"
-        self.restore_path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n\n", encoding="utf-8")
-        self.restore_path.chmod(self.restore_path.stat().st_mode | stat.S_IEXEC)
         self.python_restore_path = self.review_dir / f"restore_{self.stamp}.py"
         self.python_restore_path.write_text(PYTHON_RESTORE_HEADER, encoding="utf-8")
+        # The shell entry point delegates to the Python script, so either one
+        # moves the catalogue row with the file (audit M11).
+        self.restore_path = self.review_dir / f"restore_{self.stamp}.sh"
+        self.restore_path.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            'here="$(cd "$(dirname "$0")" && pwd)"\n'
+            f'exec python3 "$here/{self.python_restore_path.name}"\n',
+            encoding="utf-8",
+        )
+        self.restore_path.chmod(self.restore_path.stat().st_mode | stat.S_IEXEC)
 
     @staticmethod
     def _append(path: Path, text: str) -> None:
@@ -1144,19 +1151,7 @@ class _MoveLog:
     def before_move(self, source: str, destination: str) -> None:
         self._open()
         assert self.restore_path is not None and self.python_restore_path is not None
-        # shlex.quote: a path is data, never shell (review of #86, finding 4).
-        src, dst = shlex.quote(source), shlex.quote(destination)
-        # The trash spec makes Restore remove its .trashinfo. A leftover keeps
-        # naming a file that is back, and pushes the next same-named move to
-        # "<name>.1"; remove it only after mv really moved the file. The info
-        # directory is next to files in every trash root: the home trash, or
-        # the per-device trash a vault file went to.
-        info = '"$(dirname "$(dirname ' + dst + ')")/info/$(basename ' + dst + ').trashinfo"'
-        self._append(
-            self.restore_path,
-            f"if [ -e {dst} ]; then mkdir -p {shlex.quote(os.path.dirname(source))}; "
-            f"mv -n {dst} {src}; [ -e {dst} ] || rm -f {info}; fi\n",
-        )
+        # Both the .sh wrapper and a direct .py run go through this call.
         self._append(
             self.python_restore_path,
             python_restore_call(source, destination, str(self.db_path)),

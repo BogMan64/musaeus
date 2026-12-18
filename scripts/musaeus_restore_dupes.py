@@ -24,14 +24,14 @@ Usage:
 
 Safety:
   - Dry run (no --execute) by default -- prints exactly what would run.
-  - Uses the same non-destructive pattern as DupeResolver's own restore
-    script: mkdir -p + mv -n (mv -n refuses to overwrite an existing
-    file at the source, so a since-recreated file at the original path
-    is never silently clobbered).
-  - Never touches the DB. This only reverses the physical file move;
-    the corresponding archive/duplicates rows are left as DupeResolver
-    set them. Re-run DupeResolver (or fix the rows by hand) if you also
-    need the DB state to reflect the reverted grouping.
+  - Non-destructive: refuses to overwrite an existing file at the source,
+    so a since-recreated file at the original path is never silently
+    clobbered.
+  - Never touches the DB. Unlike DupeResolver's own restore script, which
+    moves the catalogue row with the file, this only reverses the physical
+    file move; the corresponding archive/duplicates rows are left as
+    DupeResolver set them. Re-run DupeResolver (or fix the rows by hand) if
+    you also need the DB state to reflect the reverted grouping.
 """
 
 from __future__ import annotations

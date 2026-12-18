@@ -6,7 +6,9 @@ ALAC_Library. L5: musaeus_purge_multichannel purged the row before unlinking
 the file, so a failed unlink lost the catalogue row of a live master. L6: a
 multichannel row whose file was already gone was purged without the
 TuneMyMusic.csv row. L10: a loudness run killed after the rename but before
-its event left tags right and no LOUDNESS_TAGS_WRITTEN record.
+its event left tags right and no LOUDNESS_TAGS_WRITTEN record. Tag equality
+alone must not fabricate that event: an outside edit can leave the same tags,
+and must stay visible to doctor.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from musaeus import doctor
 from musaeus.config import MusicConfig
 from musaeus.db import open_db, upsert_archive
 
@@ -176,7 +179,7 @@ def test_purge_logs_the_wanted_row_for_a_missing_file(tmp_path, monkeypatch):
     assert "physical file deleted" not in csv_text
 
 
-def test_loudness_resume_repairs_a_missing_write_record_once(tmp_path, monkeypatch):
+def test_loudness_does_not_fabricate_a_write_record_for_an_outside_edit(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path)
     mod = _load("write_master_loudness_tags.py", "loudness_l10")
     song = cfg.alac_archive / "batch" / "song.m4a"
@@ -193,6 +196,10 @@ def test_loudness_resume_repairs_a_missing_write_record_once(tmp_path, monkeypat
                 "title": "Song",
                 "audio_hash": "b" * 64,
             },
+        )
+        conn.execute(
+            "UPDATE archive SET finalized_at = '2026-01-01 00:00:00' WHERE file_path = ?",
+            (str(song),),
         )
         conn.commit()
     finally:
@@ -222,16 +229,26 @@ def test_loudness_resume_repairs_a_missing_write_record_once(tmp_path, monkeypat
         ).fetchone()[0]
     finally:
         conn.close()
-    assert count == 1, "the resume left the already-right master with no write record"
+    assert count == 0, "tag equality alone fabricated a LOUDNESS_TAGS_WRITTEN event"
+
+    rep = doctor.Report()
+    doctor._changed_outside_musaeus(cfg, rep)
+    (finding,) = [f for f in rep.findings if f.check == "changed outside MUSAEUS"]
+    assert finding.level == "warn", finding.detail
+
+
+def test_loudness_limit_caps_stale_copy_cleanup(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    mod = _load("write_master_loudness_tags.py", "loudness_limit")
+    open_db(cfg.db_path).close()
+    album = cfg.alac_archive / "batch"
+    album.mkdir(parents=True)
+    for i in range(3):
+        (album / f"song{i}.m4a.tagging").write_bytes(b"stale copy")
+    monkeypatch.setattr(mod, "get_config", lambda: cfg)
+    monkeypatch.setattr("musaeus.masters_lock.hold_for_process", lambda **kw: None)
+    monkeypatch.setattr(sys, "argv", ["prog", "--execute", "--limit", "1"])
 
     assert mod.main() == 0
-    conn = sqlite3.connect(cfg.db_path)
-    try:
-        count = conn.execute(
-            "SELECT COUNT(*) FROM events WHERE event_type = 'LOUDNESS_TAGS_WRITTEN' "
-            "AND file_path = ?",
-            (str(song),),
-        ).fetchone()[0]
-    finally:
-        conn.close()
-    assert count == 1, "a second resume wrote a second record"
+    left = sorted((cfg.alac_archive).rglob("*.m4a.tagging"))
+    assert len(left) == 2, "--limit did not cap stale-copy cleanup"

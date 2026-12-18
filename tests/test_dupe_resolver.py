@@ -442,10 +442,50 @@ class TestDupeResolverSameBatchGroup:
             assert not info_path.exists(), "the Python restore left its .trashinfo behind"
             low.replace(moved_path)
             info_path.write_text("[Trash Info]\n", encoding="utf-8")
+            ctx.conn.execute(
+                "UPDATE archive SET status='DUPE_REVIEW', file_path=?, finalized_at=NULL "
+                "WHERE file_path=?",
+                (str(moved_path), str(low)),
+            )
+            ctx.conn.commit()
             subprocess.run(["bash", str(restore_script)], check=True, capture_output=True)
             assert not info_path.exists(), "the bash restore left its .trashinfo behind"
 
         assert low.exists()  # back where it started
+
+    @pytest.mark.skipif(shutil.which("bash") is None, reason="requires bash")
+    def test_shell_restore_updates_the_catalogue_row_too(self, ctx):
+        high = _make_archive_row(
+            ctx, "high.flac", "Artist", "Album", "Title", bitrate=900_000, size_bytes=500
+        )
+        low = _make_archive_row(
+            ctx, "low.m4a", "Artist", "Album", "Title", bitrate=128_000, size_bytes=200
+        )
+        _stage_duplicate_pair(ctx, "dup_shell_row", high, low)
+
+        DupeResolverStage().execute(ctx)
+        moved_path = _moved(ctx, low)
+        restore_script = next(_move_log_dir(ctx).glob("restore_*.sh"))
+
+        run = subprocess.run(
+            ["bash", str(restore_script)], check=True, capture_output=True, text=True
+        )
+
+        assert "restored:" in run.stdout
+        assert low.exists()
+        assert not moved_path.exists()
+        row = ctx.conn.execute(
+            "SELECT status, file_path, finalized_at FROM archive WHERE file_path = ?",
+            (str(low),),
+        ).fetchone()
+        assert row is not None, "no catalogue row at the restored path"
+        assert row["status"] == "CATALOGUED"
+        assert row["file_path"] == str(low)
+        assert row["finalized_at"] is not None
+        stale = ctx.conn.execute(
+            "SELECT 1 FROM archive WHERE file_path = ?", (str(moved_path),)
+        ).fetchone()
+        assert stale is None, "the catalogue row stayed at the trash path"
 
     def test_the_shell_restore_drops_a_per_device_trash_record(self, tmp_path):
         """The generated shell must find the info for a vault file's trash."""
@@ -464,7 +504,18 @@ class TestDupeResolverSameBatchGroup:
         info.parent.mkdir()
         info.write_text("[Trash Info]\n", encoding="utf-8")
 
-        log = _MoveLog(tmp_path / "run", tmp_path / "musaeus.db")
+        db_path = tmp_path / "musaeus.db"
+        from musaeus.db import open_db
+
+        conn = open_db(db_path)
+        conn.execute(
+            "INSERT INTO archive (file_path, status) VALUES (?, 'DUPE_REVIEW')",
+            (str(destination),),
+        )
+        conn.commit()
+        conn.close()
+
+        log = _MoveLog(tmp_path / "run", db_path)
         log.before_move(str(source), str(destination))
         shutil.move(str(source), str(destination))
         assert log.restore_path is not None
@@ -474,6 +525,12 @@ class TestDupeResolverSameBatchGroup:
         assert source.read_bytes() == b"audio"
         assert not destination.exists()
         assert not info.exists(), "the shell restore left the per-device record"
+        conn = open_db(db_path)
+        row = conn.execute(
+            "SELECT status, file_path FROM archive WHERE file_path = ?", (str(source),)
+        ).fetchone()
+        conn.close()
+        assert row is not None and row["status"] == "CATALOGUED"
 
 
 class TestDupeResolverCodecPriority:

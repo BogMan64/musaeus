@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .hasher import audio_hash
-from .safe_save import copy_to_new
+from .safe_save import copy_to_new, fsync_dir, fsync_file
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +227,9 @@ def repair(path: Path, archive_root: Path, baseline_audio: str, copies: list[Pat
                 str(path), False, f"the copy from {source} did not verify; master left as it was"
             )
         kept = _keep_aside(path, aside_root / "BITROT_DAMAGED" / day / rel)
+        fsync_file(tmp)
         os.replace(tmp, path)
+        fsync_dir(path.parent)
     finally:
         tmp.unlink(missing_ok=True)  # gone already after a successful rename
     detail = f"{source}" + ("" if tags else " (its own, older tags)")

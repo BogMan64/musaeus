@@ -361,6 +361,19 @@ def _display(value: Any) -> str:
     return str(value)
 
 
+def _track_position(value: Any) -> int | None:
+    """The track position archive.track stores (the first number, no total)."""
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return None
+        value = value[0]
+    text = str(value).partition("/")[0].strip()
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
 def read_title(path: Path) -> str | None:
     suffix = path.suffix.lower()
     try:
@@ -554,10 +567,50 @@ def _path_refusal(path: Path, root: Path | None) -> str | None:
     return None
 
 
-def undo(journal_path: Path) -> Counter:
-    """Put the recorded tags back."""
+def _record_undo(
+    db_path: Path | None, path: Path, values: dict[str, Any], run_id: str
+) -> None:
+    """Restore archive.track and log the undo as a MUSAEUS write."""
+    if db_path is None:
+        return
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        if "track" in values:
+            track = _track_position(values["track"])
+            if track is not None:
+                conn.execute(
+                    "UPDATE archive SET track = ? WHERE file_path = ?", (track, str(path))
+                )
+        restored_track = _display(values["track"]) if "track" in values else None
+        conn.execute(
+            "INSERT INTO events (run_id, event_type, file_path, old_value, new_value, "
+            "stage, note) VALUES (?, 'STRIP_TRACK', ?, NULL, ?, 'strip_track', ?)",
+            (
+                run_id,
+                str(path),
+                restored_track,
+                "restored " + ", ".join(sorted(values)),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def undo(journal_path: Path, db_path: Path | None = None) -> Counter:
+    """Put the recorded tags back and restore their catalogue rows."""
     from musaeus.safe_save import write_beside
 
+    if db_path is None:
+        try:
+            from musaeus.config import MusicConfig
+
+            db_path = MusicConfig.from_env().db_path
+        except Exception:
+            db_path = None
+    if db_path is not None and not db_path.is_file():
+        db_path = None
+    run_id = "strip_track_undo_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     counts: Counter = Counter()
     for line in journal_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -610,7 +663,16 @@ def undo(journal_path: Path) -> Counter:
         if missing:
             counts["failed"] += 1  # wrote it, and it is not there: say so
         else:
-            counts["restored"] += 1
+            try:
+                _record_undo(db_path, path, values, run_id)
+            except sqlite3.Error as exc:
+                counts["failed"] += 1
+                print(
+                    f"  {path}: restored the file, not the catalogue row: {exc}",
+                    file=sys.stderr,
+                )
+            else:
+                counts["restored"] += 1
     return counts
 
 
@@ -728,7 +790,7 @@ def main() -> int:
             _no_config(cfg_error, doing="--undo")
             return 2
         with _masters_held(cfg.runs_root):
-            counts = undo(args.undo)
+            counts = undo(args.undo, cfg.db_path)
         for k, v in counts.most_common():
             print(f"  {v:6d}  {k}")
         # Not 0: a restore that could not be proven is not a success.

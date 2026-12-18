@@ -205,6 +205,11 @@ def test_restore_script_puts_back_paths_with_shell_characters(ctx, tmp_path):
     if os.name != "nt":
         for m in moves:
             Path(m["source"]).replace(Path(m["destination"]))
+        ctx.conn.executemany(
+            "UPDATE archive SET status = 'DUPE_REVIEW', file_path = ? WHERE file_path = ?",
+            [(m["destination"], m["source"]) for m in moves],
+        )
+        ctx.conn.commit()
         run = subprocess.run(
             [sys.executable, str(script.with_suffix(".py"))],
             cwd=tmp_path,

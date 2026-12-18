@@ -167,6 +167,42 @@ def test_a_bitrot_repair_is_musaeus_own(cfg):
     assert _finding(cfg).level == "ok"
 
 
+def _replace_with_downmix(cfg, f):
+    """A downmix replaces the file's audio and marks its row as arrival-hash."""
+    other = _master(cfg, "downmixed_source.m4a", 880)
+    os.replace(other, f)
+    os.utime(f, None)
+    conn = open_db(cfg.db_path)
+    conn.execute(
+        "UPDATE archive SET audio_hash_is_arrival = 1 WHERE file_path = ?", (str(f),)
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_musaeus_own_multichannel_downmix_is_not_changed_outside(cfg):
+    f = _master(cfg, "a.m4a", 440)
+    _catalogue(cfg, f, written_days_ago=3)
+    _replace_with_downmix(cfg, f)
+    _event(cfg, "MULTICHANNEL_DOWNMIXED", f, 0)
+    found = _finding(cfg)
+    assert found.level == "ok", found.detail
+
+
+def test_an_outside_edit_after_a_downmix_warns_without_audio_changed(cfg):
+    """The arrival hash cannot describe the downmixed file, so doctor must not
+    compare the current audio against it and report a false AUDIO CHANGED."""
+    f = _master(cfg, "a.m4a", 440)
+    _catalogue(cfg, f, written_days_ago=3)
+    _replace_with_downmix(cfg, f)
+    _event(cfg, "MULTICHANNEL_DOWNMIXED", f, 2)
+    os.utime(f, None)  # an outside edit after MUSAEUS's own downmix
+    found = _finding(cfg)
+    assert found.level == "warn" and found.count == 1
+    assert "AUDIO CHANGED" not in found.detail
+    assert "arrival-hash" in found.detail
+
+
 # Grey's code review, 2026-10-11, finding 5.
 
 

@@ -164,6 +164,25 @@ def test_the_timeout_fallback_is_reported_not_skipped(conn, tmp_path: Path) -> N
     assert not m.called, "the fallback row should not be re-hashed at all"
 
 
+def test_an_arrival_marked_row_is_not_re_hashed(conn, tmp_path: Path) -> None:
+    """A downmix keeps the arrival hash and marks the row; verify_effect must
+    not report the expected difference between that hash and the file."""
+    conn.execute("ALTER TABLE archive ADD COLUMN canon_action TEXT")
+    conn.execute("ALTER TABLE archive ADD COLUMN audio_hash_is_arrival INTEGER")
+    p = _track(tmp_path)
+    _hashed(conn, p, audio_hash=_GOOD)
+    conn.execute(
+        "UPDATE archive SET canon_action='PASSTHROUGH', audio_hash_is_arrival=1 "
+        "WHERE file_path=?",
+        (str(p),),
+    )
+    conn.commit()
+    with patch("musaeus.stages.sentinel.audio_hash_safe", return_value=(_OTHER, None)) as m:
+        problems = SentinelStage().verify_effect(_Ctx(conn), _Result())
+    assert problems == []
+    assert not m.called, "the arrival-marked row should not be re-hashed at all"
+
+
 # ── Silence is not evidence ───────────────────────────────────────────────────
 
 

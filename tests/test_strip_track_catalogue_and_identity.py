@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import strip_track as st  # noqa: E402
 
+from musaeus import doctor  # noqa: E402
 from musaeus.config import MusicConfig  # noqa: E402
 from musaeus.db import open_db, upsert_archive  # noqa: E402
 from musaeus.hasher import audio_hash  # noqa: E402
@@ -105,6 +106,71 @@ def test_apply_clears_archive_track_and_records_a_strip_event(tmp_path, monkeypa
         conn.close()
     record = json.loads(journal.read_text(encoding="utf-8").splitlines()[0])
     assert record["audio_hash"] == audio_hash(song, strict=True)
+
+
+def test_apply_then_undo_restores_archive_track_and_records_a_write(tmp_path, monkeypatch):
+    cfg = _vault_cfg(tmp_path, monkeypatch)
+    root = tmp_path / "archive"
+    root.mkdir()
+    song = root / "song.m4a"
+    _make_m4a(song, track=11)
+    conn = open_db(cfg.db_path)
+    try:
+        upsert_archive(
+            conn,
+            {
+                "file_path": str(song),
+                "status": "CATALOGUED",
+                "artist": "Artist",
+                "title": "Song",
+                "track": 11,
+                "audio_hash": audio_hash(song, strict=True),
+            },
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    journal = tmp_path / "journal.jsonl"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["strip_track.py", "--root", str(root), "--apply", "--journal", str(journal)],
+    )
+    assert st.main() == 0
+
+    # Make only a fresh undo write able to satisfy doctor's write check.
+    conn = sqlite3.connect(cfg.db_path)
+    conn.execute("UPDATE events SET ts = datetime('now', '-2 days') WHERE event_type = 'STRIP_TRACK'")
+    conn.commit()
+    track = conn.execute("SELECT track FROM archive WHERE file_path = ?", (str(song),)).fetchone()[0]
+    conn.close()
+    assert track is None
+
+    monkeypatch.setattr(sys, "argv", ["strip_track.py", "--undo", str(journal)])
+    assert st.main() == 0
+
+    conn = sqlite3.connect(cfg.db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT track FROM archive WHERE file_path = ?", (str(song),)).fetchone()
+        assert row["track"] == 11, "undo did not restore archive.track"
+        events = conn.execute(
+            "SELECT event_type, new_value, note FROM events WHERE file_path = ? ORDER BY id",
+            (str(song),),
+        ).fetchall()
+        assert len(events) == 2
+        undo_event = events[1]
+        assert undo_event["event_type"] == "STRIP_TRACK"
+        assert undo_event["event_type"] in doctor._WRITE_EVENTS
+        assert undo_event["new_value"] == "11"
+        assert "restored" in undo_event["note"]
+    finally:
+        conn.close()
+
+    rep = doctor.Report()
+    doctor._changed_outside_musaeus(cfg, rep)
+    (finding,) = [f for f in rep.findings if f.check == "changed outside MUSAEUS"]
+    assert finding.level == "ok", finding.detail
 
 
 def test_undo_refuses_a_file_replaced_since_the_strip(tmp_path, monkeypatch):

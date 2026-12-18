@@ -366,15 +366,19 @@ class SentinelStage(BaseStage):
         for row in sample:
             try:
                 rec = ctx.conn.execute(
-                    "SELECT canon_action FROM archive WHERE file_path = ?",
+                    "SELECT canon_action, audio_hash_is_arrival "
+                    "FROM archive WHERE file_path = ?",
                     (row["file_path"],),
                 ).fetchone()
             except sqlite3.OperationalError:
                 rec = None
-            if rec is not None and rec["canon_action"] in ("CONVERTED", "TRANSCODED"):
-                # The row keeps the arrival audio_hash while the file is this
-                # pipeline's own re-encode, so the two are expected to differ
-                # (audit M27).
+            if rec is not None and (
+                rec["canon_action"] in ("CONVERTED", "TRANSCODED")
+                or rec["audio_hash_is_arrival"]
+            ):
+                # The row keeps the arrival audio_hash while the file holds
+                # this pipeline's own re-encode or downmix, so the two are
+                # expected to differ (audit M27).
                 continue
             path = Path(row["file_path"])
             if not path.exists():
@@ -599,14 +603,17 @@ class SentinelStage(BaseStage):
                 fields["status"] = "HASHED"
             elif status == "GHOST":
                 rec = ctx.conn.execute(
-                    "SELECT canon_action FROM archive WHERE file_path = ?", (path_str,)
+                    "SELECT canon_action, audio_hash_is_arrival "
+                    "FROM archive WHERE file_path = ?",
+                    (path_str,),
                 ).fetchone()
                 reencoded = bool(rec and rec["canon_action"] in ("CONVERTED", "TRANSCODED"))
+                arrival_marked = bool(rec and rec["audio_hash_is_arrival"])
                 stored_hash = row.get("audio_hash")
-                if reencoded and stored_hash:
-                    # The file is this pipeline's own conversion of the arrival
-                    # the row already names. Keep the arrival hash and put the
-                    # row back where it was (audit M27).
+                if stored_hash and (reencoded or arrival_marked):
+                    # The file is this pipeline's own conversion or downmix of
+                    # the arrival the row already names. Keep the arrival hash
+                    # and put the row back where it was (audit M27).
                     fields.pop("audio_hash", None)
                     fields["status"] = _status_before_ghost(
                         ctx.conn, path_str, stored_hash, stored_hash
