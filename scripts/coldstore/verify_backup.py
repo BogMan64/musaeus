@@ -91,32 +91,63 @@ def human(n: float) -> str:
     return f"{n:.1f}PB"
 
 
-def create(root: Path) -> int:
+def create(root: Path, force: bool = False) -> int:
+    out = root / MANIFEST
+    if out.exists() and not force:
+        print(
+            f"{out} already exists. It is the record of what this copy held "
+            "before any damage; a new one would describe the drive as it is "
+            "now, damage included. Move the old file aside, then re-run with "
+            "--force."
+        )
+        return 2
     files = list(walk(root))
-    total = sum(f.stat().st_size for f in files)
+    total = 0
+    for f in files:
+        try:
+            total += f.stat().st_size
+        except OSError:
+            pass
     print(f"Hashing {len(files):,} files ({human(total)}). This reads every byte.")
-    lines, done, started = [], 0, time.time()
+    lines, skipped, done, started = [], [], 0, time.time()
     for i, f in enumerate(files, 1):
         try:
             digest = sha256(f)
+            size = f.stat().st_size
         except OSError as exc:
             print(f"  ! could not read {f}: {exc}")
+            skipped.append(str(f))
             continue
         rel = f.relative_to(root).as_posix()
-        lines.append(f"{digest}  {f.stat().st_size}  {rel}")
-        done += f.stat().st_size
+        lines.append(f"{digest}  {size}  {rel}")
+        done += size
         if i % 200 == 0 or i == len(files):
             pct = 100 * done / total if total else 100
             rate = done / max(time.time() - started, 0.001)
             print(f"  {i:,}/{len(files):,}  {pct:5.1f}%  {human(rate)}/s")
-    out = root / MANIFEST
-    with open(out, "w", encoding="utf-8") as fh:
+    part = out.with_name(out.name + ".part")
+    with open(part, "w", encoding="utf-8") as fh:
         fh.write(f"# Backup manifest written {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         fh.write(f"# {len(lines):,} files, {human(total)}\n")
         fh.write("# sha256  size  path (relative to this folder)\n")
         fh.write("\n".join(lines) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    written = [
+        ln
+        for ln in part.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    ]
+    if written != lines:
+        part.unlink()
+        print("The new manifest did not write cleanly. The old one is untouched.")
+        return 2
+    part.replace(out)
     print(f"\nWrote {out}")
     print(f"{len(lines):,} files recorded. Keep this file WITH the backup.")
+    if skipped:
+        print(f"{len(skipped):,} files could not be read and are NOT recorded.")
+        return 1
     return 0
 
 
@@ -127,13 +158,38 @@ def verify(root: Path) -> int:
         print("Nothing to compare against -- run `create` when you trust the copy.")
         return 2
 
+    lines = man.read_text(encoding="utf-8").splitlines()
     recorded: dict[str, tuple[str, int]] = {}
-    for line in man.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.startswith("#"):
+    stated = None
+    for line in lines:
+        if not line.strip():
+            continue
+        if line.startswith("#"):
+            if " files," in line and stated is None:
+                try:
+                    stated = int(line.split()[1].replace(",", ""))
+                except (IndexError, ValueError):
+                    stated = None
             continue
         digest, size, rel = line.split("  ", 2)
         recorded[rel] = (digest, int(size))
     print(f"Manifest lists {len(recorded):,} files. Re-reading every byte.\n")
+    if not recorded:
+        print("Problem: the manifest lists no files. Refusing to call an empty folder intact.")
+        return 2
+    if stated is None:
+        print(
+            "Problem: the manifest carries no readable file count in its "
+            "header. Refusing to call it intact."
+        )
+        return 1
+    if stated != len(recorded):
+        print(
+            f"Problem: the manifest header says {stated:,} files but only "
+            f"{len(recorded):,} records are readable. The manifest is damaged; "
+            "this is not an intact backup."
+        )
+        return 1
 
     on_disk = {f.relative_to(root).as_posix(): f for f in walk(root)}
     ok = changed = missing = 0
@@ -190,14 +246,31 @@ def verify(root: Path) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) != 3 or sys.argv[1] not in ("create", "verify"):
+    args = sys.argv[1:]
+    if not args or args[0] not in ("create", "verify"):
         print(__doc__.split("Why this exists")[0].strip())
         return 2
-    root = Path(sys.argv[2]).expanduser().resolve()
+    if args[0] == "create":
+        if len(args) == 2:
+            force = False
+        elif len(args) == 3 and args[2] == "--force":
+            force = True
+        else:
+            print(__doc__.split("Why this exists")[0].strip())
+            return 2
+        root = Path(args[1]).expanduser().resolve()
+        if not root.is_dir():
+            print(f"Not a folder: {root}")
+            return 2
+        return create(root, force)
+    if len(args) != 2:
+        print(__doc__.split("Why this exists")[0].strip())
+        return 2
+    root = Path(args[1]).expanduser().resolve()
     if not root.is_dir():
         print(f"Not a folder: {root}")
         return 2
-    return create(root) if sys.argv[1] == "create" else verify(root)
+    return verify(root)
 
 
 if __name__ == "__main__":
