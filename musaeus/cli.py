@@ -2094,6 +2094,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Clear resume state and start fresh",
     )
+    run_p.add_argument(
+        "--mb-limit",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Only look up MusicBrainz for at most N pending track rows this run "
+        "(0 = all). Bounds rate-limited enrichment.",
+    )
 
     # dry-run shortcut
     sub.add_parser("dry-run", help="Alias for: run --dry-run")
@@ -2375,6 +2383,13 @@ def _build_parser() -> argparse.ArgumentParser:
     # mb-enrich
     mb_p = sub.add_parser("mb-enrich", help="MusicBrainz artist + release MBID enrichment")
     mb_p.add_argument("--dry-run", action="store_true", help="Show what would change, no DB writes")
+    mb_p.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Only look up this many pending track rows this pass (0 = all). "
+        "Each needs rate-limited MusicBrainz lookups.",
+    )
 
     # original-year
     oy_p = sub.add_parser(
@@ -2799,7 +2814,12 @@ def _pipeline_for_run(args) -> tuple[list, dict]:
     # file-safety-critical automatic run. `musaeus
     # various-artists-fix` run standalone still defaults to MB
     # lookups on.
-    run_stash = {"various_artists_no_mb": True} if pipeline is DEFAULT_PIPELINE else {}
+    run_stash: dict[str, object] = (
+        {"various_artists_no_mb": True} if pipeline is DEFAULT_PIPELINE else {}
+    )
+    mb_limit = int(getattr(args, "mb_limit", 0) or 0)
+    if mb_limit > 0:
+        run_stash["mb_enrich_limit"] = mb_limit
 
     # --skip removes named stages from whichever pipeline was chosen.
     #
@@ -3014,6 +3034,9 @@ def main() -> None:
             sys.exit(_cmd_start())
 
         if command == "run":
+            if int(getattr(args, "mb_limit", 0) or 0) < 0:
+                print("ERROR: --mb-limit must be 0 or more.", file=sys.stderr)
+                sys.exit(2)
             if getattr(args, "reset", False):
                 # Not in a preview: `run --reset --dry-run` deleted the resume
                 # marker inside a run that said nothing was changed (pre-merge
@@ -3169,7 +3192,14 @@ def main() -> None:
             sys.exit(_run_pipeline([EnrichStage], dry_run=dry_run))
 
         elif command == "mb-enrich":
-            sys.exit(_run_pipeline([MBEnrichStage], dry_run=dry_run))
+            stash = {}
+            limit = int(getattr(args, "limit", 0) or 0)
+            if limit < 0:
+                print("ERROR: --limit must be 0 or more.", file=sys.stderr)
+                sys.exit(2)
+            if limit:
+                stash["mb_enrich_limit"] = limit
+            sys.exit(_run_pipeline([MBEnrichStage], dry_run=dry_run, stash=stash))
 
         elif command == "original-year":
             stash = {

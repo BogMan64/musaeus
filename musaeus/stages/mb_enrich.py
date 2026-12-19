@@ -46,7 +46,9 @@ from ..context import RunContext, StageResult
 from ..db import (
     ensure_columns,
     mb_cache_get_artist,
+    mb_cache_get_release,
     mb_cache_put_artist,
+    mb_cache_put_release,
     open_mb_cache,
 )
 from ..net import user_agent
@@ -64,7 +66,18 @@ _MISSING = object()
 
 _RATE_LIMIT_S = 1.1  # MB requires ≤ 1 req/s for unauthenticated access
 _TIMEOUT_S = 15
-_RETRY_WAIT_S = 5
+#: Attempts for a busy (HTTP 429/503) MusicBrainz request. MusicBrainz returns
+#: 503 for a global/search-shed overload as well as a per-client rate limit;
+#: one retry after a fixed 5 s gave up during ordinary busy spells and left
+#: rows unstamped, to be retried -- and fail again -- on the next run.
+_BUSY_ATTEMPTS = 4
+_RETRY_BASE_S = 2.0
+_RETRY_MAX_S = 30.0
+#: Consecutive unavailable lookups before this run stops asking MusicBrainz.
+#: A global 503 lasts minutes; retrying every remaining artist would spend
+#: hours on a run that cannot succeed. Stopping leaves the remaining rows
+#: unmarked for a later run instead.
+_OUTAGE_STOP_AFTER = 3
 _COMMIT_EVERY = 50
 _ARTIST_SCORE = 85  # minimum MB score to accept an artist match (0-100)
 
@@ -86,15 +99,34 @@ def _ensure_columns(conn) -> None:  # type: ignore[type-arg]
     )
 
 
+def _retry_after_seconds(exc: urllib.error.HTTPError) -> float | None:
+    """The Retry-After delay on a busy response, in seconds, or None.
+
+    MusicBrainz sends an integer number of seconds. An HTTP-date or any
+    unparseable value falls back to the exponential delay instead of raising.
+    """
+    headers = getattr(exc, "headers", None)
+    raw = headers.get("Retry-After") if headers is not None else None
+    if not raw:
+        return None
+    try:
+        return max(float(str(raw).strip()), 0.0)
+    except (TypeError, ValueError):
+        return None
+
+
 def _mb_get(path: str, params: dict[str, str]) -> dict:
     """
     Perform a GET request to the MusicBrainz JSON API.
-    Retries once on 503 (rate-limit).  Raises on other errors.
+
+    Retries busy responses (HTTP 429/503) with exponential backoff, honouring
+    Retry-After when the server sends it. Raises on other errors or when the
+    attempts are exhausted.
     """
     url = f"{_MB_BASE}/{path}?{urlencode({**params, 'fmt': 'json'})}"
     req = Request(url, headers={"User-Agent": user_agent()})
 
-    for attempt in range(2):
+    for attempt in range(_BUSY_ATTEMPTS):
         try:
             # Ask the gateway before dispatching. Under LOCAL_ONLY this raises,
             # and the attempt is recorded BEFORE raising so the broad except
@@ -104,9 +136,23 @@ def _mb_get(path: str, params: dict[str, str]) -> dict:
                 data: dict = json.loads(resp.read().decode("utf-8"))
                 return data
         except urllib.error.HTTPError as exc:
-            if exc.code == 503 and attempt == 0:
-                logger.warning("[mb_enrich] rate-limited, backing off %ds", _RETRY_WAIT_S)
-                time.sleep(_RETRY_WAIT_S)
+            if exc.code in (429, 503) and attempt < _BUSY_ATTEMPTS - 1:
+                retry_after = _retry_after_seconds(exc)
+                delay = min(
+                    max(
+                        retry_after if retry_after is not None else 0.0,
+                        _RETRY_BASE_S * (2**attempt),
+                    ),
+                    _RETRY_MAX_S,
+                )
+                logger.warning(
+                    "[mb_enrich] MusicBrainz busy (HTTP %s), retrying in %.1fs (attempt %d/%d)",
+                    exc.code,
+                    delay,
+                    attempt + 1,
+                    _BUSY_ATTEMPTS - 1,
+                )
+                time.sleep(delay)
                 continue
             raise
     return {}  # unreachable but satisfies type checker
@@ -378,6 +424,11 @@ class MBEnrichStage(BaseStage):
                 """
             ).fetchall()
 
+        total_pending = len(rows)
+        limit = int(ctx.get("mb_enrich_limit", 0) or 0)
+        if limit > 0 and total_pending > limit:
+            rows = rows[:limit]
+
         # Persistent across runs. The dicts below stay as the in-run layer;
         # this is what stops every batch re-asking MusicBrainz about the
         # same artists. musaeus.db is wiped between batches, so the cache
@@ -400,6 +451,9 @@ class MBEnrichStage(BaseStage):
         found_releases = 0
         not_found = 0
         would_query_artists: set[str] = set()
+        artist_unavailable: set[str] = set()  # failed this run: do not retry every track
+        consecutive_unavailable = 0
+        outage_stopped = False
 
         from datetime import datetime, timezone
 
@@ -422,6 +476,12 @@ class MBEnrichStage(BaseStage):
                     # never reached for an uncached artist, since this
                     # branch always continues past it.
                     would_query_artists.add(artist_lower)
+                    result.files_skipped += 1
+                    continue
+                if artist_lower in artist_unavailable:
+                    # Already got no answer for this artist earlier in this
+                    # run. Asking again for every track would burn a full
+                    # outage backoff per song while MusicBrainz is down.
                     result.files_skipped += 1
                     continue
                 cached: object = _MISSING
@@ -450,12 +510,24 @@ class MBEnrichStage(BaseStage):
                         # the one case where re-querying IS the right call.
                         unavailable += 1
                         result.files_skipped += 1
+                        artist_unavailable.add(artist_lower)
+                        consecutive_unavailable += 1
                         logger.warning(
                             "[mb_enrich] no answer for %r (%s) -- left for a later run",
                             artist,
                             exc,
                         )
+                        if consecutive_unavailable >= _OUTAGE_STOP_AFTER:
+                            outage_stopped = True
+                            logger.warning(
+                                "[mb_enrich] %d consecutive MusicBrainz failures — "
+                                "stopping lookups for this run; remaining rows left "
+                                "for a later run",
+                                consecutive_unavailable,
+                            )
+                            break
                         continue
+                    consecutive_unavailable = 0
                     artist_cache[artist_lower] = match
                     if mb_cache is not None:
                         try:
@@ -511,22 +583,50 @@ class MBEnrichStage(BaseStage):
             release_key = (mb_artist_id, album.lower())
             release_asked = release_key not in release_unasked
             if album and release_asked and release_key not in release_cache:
-                time.sleep(_RATE_LIMIT_S)
-                try:
-                    mb_release_id = _search_release(mb_artist_id, album)
-                except LookupUnavailable:
-                    # Not asked: the artist is kept but the row is left open,
-                    # so the release is asked again next run (review of slice
-                    # C, finding 1 -- it was stamped closed for good). Not
-                    # asked again this run either: one outage cost a timeout
-                    # per track of the album (pre-merge review of #170).
-                    release_asked = False
-                    release_unasked.add(release_key)
-                    mb_release_id = None
+                cached_release: object = _MISSING
+                if mb_cache is not None:
+                    try:
+                        cached_release = mb_cache_get_release(mb_cache, mb_artist_id, album.lower())
+                    except KeyError:
+                        cached_release = _MISSING
+                    except Exception as exc:
+                        logger.debug("[mb_enrich] release cache read failed: %s", exc)
+                if cached_release is not _MISSING:
+                    release_cache[release_key] = cast("str | None", cached_release)
                 else:
-                    release_cache[release_key] = mb_release_id
-                    if mb_release_id:
-                        logger.info("[mb_enrich] release found: %r → %s", album, mb_release_id)
+                    time.sleep(_RATE_LIMIT_S)
+                    try:
+                        mb_release_id = _search_release(mb_artist_id, album)
+                    except LookupUnavailable:
+                        # Not asked: the artist is kept but the row is left open,
+                        # so the release is asked again next run (review of slice
+                        # C, finding 1 -- it was stamped closed for good). Not
+                        # asked again this run either: one outage cost a timeout
+                        # per track of the album (pre-merge review of #170).
+                        release_asked = False
+                        release_unasked.add(release_key)
+                        mb_release_id = None
+                        consecutive_unavailable += 1
+                        if consecutive_unavailable >= _OUTAGE_STOP_AFTER:
+                            outage_stopped = True
+                            logger.warning(
+                                "[mb_enrich] %d consecutive MusicBrainz failures — "
+                                "stopping lookups for this run; remaining rows left "
+                                "for a later run",
+                                consecutive_unavailable,
+                            )
+                    else:
+                        consecutive_unavailable = 0
+                        release_cache[release_key] = mb_release_id
+                        if mb_cache is not None:
+                            try:
+                                mb_cache_put_release(
+                                    mb_cache, mb_artist_id, album.lower(), mb_release_id
+                                )
+                            except Exception as exc:
+                                logger.debug("[mb_enrich] release cache write failed: %s", exc)
+                        if mb_release_id:
+                            logger.info("[mb_enrich] release found: %r → %s", album, mb_release_id)
             if release_asked:
                 mb_release_id = release_cache.get(release_key) if album else None
             else:
@@ -571,6 +671,9 @@ class MBEnrichStage(BaseStage):
                 ctx.conn.commit()
                 logger.info("[mb_enrich] checkpoint %d", result.files_processed)
 
+            if outage_stopped:
+                break
+
         self._discogs_fallback(ctx, result, dry_run)
 
         prefix = "Would enrich" if dry_run else "Enriched"
@@ -591,6 +694,17 @@ class MBEnrichStage(BaseStage):
                 f"  {len(would_query_artists)} artist(s) would be queried via "
                 f"MusicBrainz in a real run — not looked up now, dry-run makes "
                 f"no network calls."
+            )
+        if limit > 0 and total_pending > len(rows):
+            result.notes.append(
+                f"  limit: processed the first {len(rows)} of {total_pending} pending row(s); "
+                f"the rest are left for a later run."
+            )
+        if outage_stopped:
+            remaining = max(len(rows) - result.files_processed, 0)
+            result.notes.append(
+                f"  stopped after {consecutive_unavailable} consecutive MusicBrainz "
+                f"failures — {remaining} row(s) not looked up this run."
             )
 
         ctx.record_stage(result)
