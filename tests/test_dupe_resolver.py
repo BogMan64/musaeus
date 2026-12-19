@@ -2469,3 +2469,98 @@ class TestAGroupWithNothingLeft:
         statuses = {r[0] for r in ctx.conn.execute(
             "SELECT status FROM duplicates WHERE group_id = 'near_away'")}  # fmt: skip
         assert statuses == {"pending"}, statuses
+
+
+class TestGuiKeepDecision:
+    """A keep made on the MUSAEUS GUI closes its group as keep/archive; the
+    resolver must still move the rejected copy the person chose to reject."""
+
+    def _scene(self, ctx):
+        import json
+
+        kept = _make_archive_row(ctx, "gui/kept.k.m4a", "Artist", "Album", "Song", 900_000, 2000)
+        rejected = _make_archive_row(
+            ctx, "gui/rejected.m4a", "Artist", "Album", "Song", 256_000, 1000
+        )
+        kept_row = ctx.conn.execute(
+            "SELECT id, audio_hash FROM archive WHERE file_path = ?", (str(kept),)
+        ).fetchone()
+        rejected_row = ctx.conn.execute(
+            "SELECT id, audio_hash FROM archive WHERE file_path = ?", (str(rejected),)
+        ).fetchone()
+        ctx.conn.execute(
+            "UPDATE archive SET kept_by_person_at = '2026-12-18T00:00:00+00:00' WHERE id = ?",
+            (kept_row["id"],),
+        )
+        kept_id = ctx.conn.execute(
+            "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, "
+            "status, audio_hash, title) VALUES ('gui_g', ?, 'ACOUSTIC', 1.0, ?, 'keep', ?, 'Song')",
+            (str(kept), ctx.run_id, kept_row["audio_hash"]),
+        ).lastrowid
+        rejected_id = ctx.conn.execute(
+            "INSERT INTO duplicates (group_id, file_path, duplicate_type, confidence, run_id, "
+            "status, audio_hash, title) VALUES ('gui_g', ?, 'ACOUSTIC', 1.0, ?, 'archive', ?, 'Song')",
+            (str(rejected), ctx.run_id, rejected_row["audio_hash"]),
+        ).lastrowid
+        note = {
+            "group_id": "gui_g",
+            "kept": str(kept),
+            "at": "2026-12-18T00:00:00+00:00",
+            "rows": [
+                {"id": kept_id, "file_path": str(kept), "old_status": "review",
+                 "new_status": "keep", "old_title": None, "old_decided_at": None},
+                {"id": rejected_id, "file_path": str(rejected), "old_status": "review",
+                 "new_status": "archive", "old_title": None, "old_decided_at": None},
+            ],
+            "archive": [{"id": kept_row["id"], "old_kept_by_person_at": None}],
+        }  # fmt: skip
+        ctx.conn.execute(
+            "INSERT INTO events (run_id, event_type, file_path, new_value, stage, note) "
+            "VALUES ('gui_keep_1', 'GUI_DUPLICATE_KEPT', ?, 'keep', 'musaeus-gui', ?)",
+            (str(kept), json.dumps(note)),
+        )
+        ctx.conn.commit()
+        return kept, rejected, rejected_row["audio_hash"]
+
+    def test_plan_and_run_move_the_rejected_copy(self, ctx):
+        kept, rejected, _hash = self._scene(ctx)
+
+        actions, _note = DupeResolverStage.plan_actions(ctx.conn, ctx.config)
+        assert [a["source"] for a in actions] == [str(rejected)]
+        assert actions[0]["action"] == "move to trash"
+
+        DupeResolverStage().execute(ctx)
+        assert kept.exists()
+        assert not rejected.exists()
+        assert _moved(ctx, rejected).exists()
+        statuses = {r[0] for r in ctx.conn.execute(
+            "SELECT status FROM duplicates WHERE group_id = 'gui_g'")}  # fmt: skip
+        assert statuses == {"keep", "archive"}
+        assert DupeResolverStage.plan_actions(ctx.conn, ctx.config)[0] == []
+
+    def test_an_undone_decision_is_not_moved(self, ctx):
+        import json
+
+        _kept, rejected, _hash = self._scene(ctx)
+        ctx.conn.execute(
+            "INSERT INTO events (run_id, event_type, file_path, stage, note) "
+            "VALUES ('gui_undo_1', 'GUI_DUPLICATE_UNDO', ?, 'musaeus-gui', ?)",
+            (str(rejected), json.dumps({"undoes": "gui_keep_1"})),
+        )
+        ctx.conn.commit()
+
+        assert DupeResolverStage.plan_actions(ctx.conn, ctx.config)[0] == []
+        DupeResolverStage().execute(ctx)
+        assert rejected.exists()
+
+    def test_a_path_that_now_holds_another_recording_is_not_moved(self, ctx):
+        _kept, rejected, _hash = self._scene(ctx)
+        ctx.conn.execute(
+            "UPDATE archive SET audio_hash = ? WHERE file_path = ?",
+            (_h("another recording"), str(rejected)),
+        )
+        ctx.conn.commit()
+
+        assert DupeResolverStage.plan_actions(ctx.conn, ctx.config)[0] == []
+        DupeResolverStage().execute(ctx)
+        assert rejected.exists()

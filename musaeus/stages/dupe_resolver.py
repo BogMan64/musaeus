@@ -83,10 +83,12 @@ What this stage deliberately does NOT do:
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import os
 import re
 import shlex
+import sqlite3
 import stat
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -104,6 +106,13 @@ from .base import BaseStage
 from .organize import _remove_emptied_dirs, destination_root
 
 logger = logging.getLogger(__name__)
+
+#: Keep decisions made on the MUSAEUS GUI's Duplicates page. The GUI closes
+#: its group as keep/archive and writes one event per decision; the resolver
+#: carries out the rejected copies that are still on disk.
+GUI_KEEP_EVENT = "GUI_DUPLICATE_KEPT"
+GUI_UNDO_EVENT = "GUI_DUPLICATE_UNDO"
+GUI_EVENT_STAGE = "musaeus-gui"
 
 
 def _batch_date(ctx: RunContext) -> str:
@@ -843,6 +852,135 @@ def _mark(ctx: RunContext, group_ids: Sequence[str], file_path: str, status: str
     )
 
 
+def _event_note(note) -> dict:
+    """The JSON object in an event note, or {} when it is not JSON."""
+    try:
+        data = json.loads(note or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _archive_copy(conn, dup: dict) -> dict | None:
+    """The catalogue row for one duplicate row: archive id, audio hash, then path.
+
+    Files move and get renamed, so the stored path alone is not the key. Same
+    order as the MUSAEUS GUI's own copy lookup.
+    """
+    cols = "id, file_path, status, audio_hash, codec, bitrate"
+    if dup.get("archive_id") is not None:
+        row = conn.execute(
+            f"SELECT {cols} FROM archive WHERE id = ?", (dup["archive_id"],)
+        ).fetchone()
+        if row is not None:
+            return dict(row)
+    if dup.get("audio_hash"):
+        row = conn.execute(
+            f"SELECT {cols} FROM archive WHERE audio_hash = ? ORDER BY id LIMIT 1",
+            (dup["audio_hash"],),
+        ).fetchone()
+        if row is not None:
+            return dict(row)
+    row = conn.execute(
+        f"SELECT {cols} FROM archive WHERE file_path = ?", (dup["file_path"],)
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _gui_decision_candidates(conn) -> list[tuple[str, dict, list[dict]]]:
+    """Rejected copies from a MUSAEUS GUI keep decision that are still on disk.
+
+    A GUI keep closes its group as keep/archive, so the pending-group source
+    does not see it. The decision event records the kept copy and the rejected
+    copies. Each rejected copy is checked again here: its group row still says
+    archive, its catalogue row is still CATALOGUED and holds the recording the
+    group named, and its file is on disk and not already in the trash. A copy
+    already moved has an archive row at DUPE_REVIEW and is skipped, as is an
+    undone decision.
+    """
+    try:
+        undone = {
+            _event_note(note).get("undoes")
+            for (note,) in conn.execute(
+                "SELECT note FROM events WHERE event_type = ?", (GUI_UNDO_EVENT,)
+            )
+        }
+        events = conn.execute(
+            "SELECT run_id, note FROM events WHERE event_type = ? AND stage = ? ORDER BY id",
+            (GUI_KEEP_EVENT, GUI_EVENT_STAGE),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        # A stub catalogue with no events table (preview arity tests).
+        return []
+    dup_cols = "id, group_id, file_path, duplicate_type, status, audio_hash, archive_id"
+    out: list[tuple[str, dict, list[dict]]] = []
+    for decision_id, note in events:
+        if decision_id in undone:
+            continue
+        data = _event_note(note)
+        group_id = data.get("group_id")
+        rows = data.get("rows")
+        if not group_id or not isinstance(rows, list) or not rows:
+            continue
+        kept_rows = [r for r in rows if isinstance(r, dict) and r.get("new_status") == "keep"]
+        rejected_rows = [
+            r for r in rows if isinstance(r, dict) and r.get("new_status") == "archive"
+        ]
+        if not kept_rows or not rejected_rows:
+            continue
+        keeper = None
+        for r in kept_rows:
+            dup = conn.execute(
+                f"SELECT {dup_cols} FROM duplicates WHERE id = ?", (r.get("id"),)
+            ).fetchone()
+            if dup is None or dup["status"] != "keep":
+                continue
+            copy = _archive_copy(conn, dict(dup))
+            if (
+                copy is None
+                or copy["status"] != "CATALOGUED"
+                or not dup["audio_hash"]
+                or copy["audio_hash"] != dup["audio_hash"]
+                or not Path(copy["file_path"]).is_file()
+            ):
+                continue
+            keeper = copy
+            break
+        if keeper is None:
+            continue
+        losers: list[dict] = []
+        for r in rejected_rows:
+            dup = conn.execute(
+                f"SELECT {dup_cols} FROM duplicates WHERE id = ?", (r.get("id"),)
+            ).fetchone()
+            if dup is None or dup["status"] != "archive":
+                continue
+            copy = _archive_copy(conn, dict(dup))
+            if (
+                copy is None
+                or copy["status"] != "CATALOGUED"
+                or not dup["audio_hash"]
+                or copy["audio_hash"] != dup["audio_hash"]
+            ):
+                continue
+            source = Path(copy["file_path"])
+            if not source.is_file() or trash.is_trashed(source):
+                continue
+            losers.append(
+                {
+                    "file_path": copy["file_path"],
+                    "duplicate_type": dup["duplicate_type"],
+                    "recorded_hash": dup["audio_hash"],
+                    "current_hash": copy["audio_hash"],
+                    "codec": copy.get("codec"),
+                    "bitrate": copy.get("bitrate"),
+                }
+            )
+        if losers:
+            out.append((group_id, keeper, losers))
+    return out
+
+
 def _mismatch(m: dict) -> bool:
     """True if a group member cannot be trusted to be the recording the group was about.
 
@@ -1210,10 +1348,12 @@ class DupeResolverStage(BaseStage):
     @classmethod
     def plan_candidates(cls, conn, cfg) -> tuple[int, str]:
         """Rows this stage would act on. Read-only; see planner.py."""
-        n = conn.execute(
-            f"SELECT COUNT(DISTINCT group_id) FROM duplicates WHERE {ACTED_ON_SQL}"
-        ).fetchone()[0]
-        return int(n), "duplicate groups awaiting resolution"
+        pending = {
+            r[0]
+            for r in conn.execute(f"SELECT DISTINCT group_id FROM duplicates WHERE {ACTED_ON_SQL}")
+        }
+        gui = {gid for gid, _keeper, _losers in _gui_decision_candidates(conn)}
+        return len(pending | gui), "duplicate groups awaiting resolution"
 
     @classmethod
     def plan_actions(cls, conn, cfg) -> tuple[list[dict[str, str]], str]:
@@ -1313,6 +1453,13 @@ class DupeResolverStage(BaseStage):
                 continue
             for loser in losers:
                 add(loser, keeper, component[0])
+
+        # GUI keep decisions close their group as keep/archive, so the pending
+        # query above never sees them. Planned before the live exact clusters
+        # so the person's choice wins over a re-ranking of identical copies.
+        for group_id, keeper, losers in _gui_decision_candidates(conn):
+            for loser in losers:
+                add(loser, keeper, group_id)
 
         for index, members in enumerate(_get_live_exact_clusters(conn)):
             members = [m for m in members if m["file_path"] not in moved]
@@ -1768,8 +1915,13 @@ class DupeResolverStage(BaseStage):
     def _resolve(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
         groups = _get_pending_groups(ctx.conn)
+        gui_decisions = _gui_decision_candidates(ctx.conn)
         live_exact_clusters = _get_live_exact_clusters(ctx.conn)
         result.notes.append(f"pending duplicate group(s): {len(groups)}")
+        if gui_decisions:
+            result.notes.append(
+                f"GUI keep decision(s) with rejected copies to move: {len(gui_decisions)}"
+            )
         if live_exact_clusters:
             result.notes.append(
                 f"live EXACT-hash cluster(s) needing resolution "
@@ -1777,9 +1929,9 @@ class DupeResolverStage(BaseStage):
                 f"duplicates-table state): {len(live_exact_clusters)}"
             )
 
-        if not groups and not live_exact_clusters:
+        if not groups and not gui_decisions and not live_exact_clusters:
             result.notes.append(
-                "nothing to resolve — no pending duplicate groups or live exact clusters"
+                "nothing to resolve — no pending duplicate groups, GUI keep decisions or live exact clusters"
             )
             ctx.record_stage(result)
             return result
@@ -2050,7 +2202,26 @@ class DupeResolverStage(BaseStage):
             if keeper and not dry_run and _is_there(keeper):
                 _mark(ctx, component, keeper["file_path"], "keep")
 
-        # ── Source 2: live EXACT-hash clusters, derived directly from
+        # ── Source 2: keep decisions made on the MUSAEUS GUI. The GUI closes
+        # a group as keep/archive, so Source 1 never sees it. Move the rejected
+        # copies the person chose, before the identical-copy cluster reranks
+        # them. ──
+        for group_id, keeper, losers in gui_decisions:
+            self._move_losers(
+                ctx,
+                result,
+                batch_date,
+                moved,
+                group_id,
+                keeper,
+                losers,
+                dry_run=dry_run,
+                update_duplicates_table=True,
+                already_moved=already_moved,
+                group_ids=(group_id,),
+            )
+
+        # ── Source 3: live EXACT-hash clusters, derived directly from
         # archive.audio_hash -- catches both the historical backlog left
         # behind by a stale duplicates.status decision, and any future
         # recurrence, without trying to reconcile a path that may no
