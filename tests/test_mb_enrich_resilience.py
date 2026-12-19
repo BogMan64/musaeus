@@ -78,6 +78,10 @@ def _no_sleep(monkeypatch):
     monkeypatch.setattr(mb_enrich.time, "sleep", lambda s: None)
 
 
+def _http_error(code: int, headers: Message | None = None) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("u", code, "busy", headers or Message(), None)
+
+
 class TestBusyRetry:
     def test_retry_after_is_honoured(self, monkeypatch):
         sleeps: list[float] = []
@@ -117,6 +121,32 @@ class TestBusyRetry:
         with policy(NetworkPolicy.ALLOWED):
             assert mb_enrich._mb_get("artist", {"query": "x"}) == {"ok": True}
         assert sleeps[0] >= 15.0, "an HTTP-date Retry-After was ignored"
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["NaN", "inf", "-inf", "Wed, 01 Jan 999999999999999 00:00:00 GMT"],
+    )
+    def test_malformed_retry_after_values_fall_back(self, raw):
+        headers = Message()
+        headers["Retry-After"] = raw
+        assert mb_enrich._retry_after_seconds(_http_error(503, headers)) is None
+
+    def test_retry_after_longer_than_the_local_cap_defers(self, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(mb_enrich.time, "sleep", sleeps.append)
+        headers = Message()
+        headers["Retry-After"] = "120"
+        calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=0):
+            calls["n"] += 1
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+
+        monkeypatch.setattr(mb_enrich, "urlopen", fake_urlopen)
+        with policy(NetworkPolicy.ALLOWED), pytest.raises(urllib.error.HTTPError):
+            mb_enrich._mb_get("artist", {"query": "x"})
+        assert calls["n"] == 1, "retried before the server's requested pause ended"
+        assert sleeps == []
 
     def test_transient_busy_recovers_after_more_than_one_retry(self, monkeypatch):
         sleeps: list[float] = []
@@ -266,6 +296,61 @@ class TestOutage:
         assert stamped == 7
         assert not any("stopped live MusicBrainz lookups" in n for n in res.notes)
 
+    def test_deferred_rows_counted_when_an_album_key_is_already_suppressed(
+        self, tmp_path, monkeypatch
+    ):
+        albums = [f"Album {i}" for i in range(1, 6)] + ["Album 6", "Album 6"]
+        ctx = _ctx(tmp_path, [("Artist", a, f"Title {a}") for a in albums])
+        _reachable(monkeypatch)
+        _no_sleep(monkeypatch)
+        monkeypatch.setattr(mb_enrich, "_search_artist", lambda name: ("mbid-a", "Artist"))
+        release_calls: list[str] = []
+
+        def release(mbid, album):
+            release_calls.append(album)
+            raise mb_enrich.LookupUnavailable("timeout")
+
+        monkeypatch.setattr(mb_enrich, "_search_release", release)
+        with policy(NetworkPolicy.ALLOWED):
+            res = mb_enrich.MBEnrichStage().run(ctx)
+
+        assert len(release_calls) == 5
+        assert any("7 row(s) left for a later run" in n for n in res.notes), res.notes
+        unmarked = ctx.conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE mb_enriched_at IS NULL"
+        ).fetchone()[0]
+        assert unmarked == 7
+
+    def test_later_live_keys_get_a_chance_on_a_subsequent_pass(self, tmp_path, monkeypatch):
+        """A stop on early failing keys must not repeat the same prefix for ever."""
+        ctx = _ctx(
+            tmp_path,
+            [(f"Artist {i}", "Album", f"Title {i}") for i in range(10)],
+        )
+        _reachable(monkeypatch)
+        _no_sleep(monkeypatch)
+        poison = {f"Artist {i}" for i in range(5)}
+        calls: list[str] = []
+
+        def lookup(name):
+            calls.append(name)
+            if name in poison:
+                raise mb_enrich.LookupUnavailable("persistent timeout")
+            return None
+
+        monkeypatch.setattr(mb_enrich, "_search_artist", lookup)
+        with policy(NetworkPolicy.ALLOWED):
+            mb_enrich.MBEnrichStage().run(ctx)
+            first_pass = list(calls)
+            mb_enrich.MBEnrichStage().run(ctx)
+
+        assert len(first_pass) == 5
+        assert any(name not in poison for name in calls[5:]), "second pass retried only the prefix"
+        stamped = ctx.conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE mb_enriched_at IS NOT NULL"
+        ).fetchone()[0]
+        assert stamped == 5
+
     def test_an_unavailable_artist_is_not_retried_for_every_track(self, tmp_path, monkeypatch):
         ctx = _ctx(
             tmp_path,
@@ -314,7 +399,36 @@ class TestBoundedRun:
             "SELECT COUNT(*) FROM archive WHERE mb_enriched_at IS NOT NULL"
         ).fetchone()[0]
         assert stamped == 2
-        assert any("limit:" in n for n in res.notes)
+        assert any("limit: selected 2 of 5 pending row(s); processed 2" in n for n in res.notes)
+
+    def test_limit_advances_past_a_failing_row(self, tmp_path, monkeypatch):
+        ctx = _ctx(
+            tmp_path,
+            [("Artist A", "Album", "Title A"), ("Artist B", "Album", "Title B")],
+        )
+        _reachable(monkeypatch)
+        _no_sleep(monkeypatch)
+        calls: list[str] = []
+
+        def lookup(name):
+            calls.append(name)
+            if name == "Artist A":
+                raise mb_enrich.LookupUnavailable("persistent failure")
+            return None
+
+        monkeypatch.setattr(mb_enrich, "_search_artist", lookup)
+        ctx.set("mb_enrich_limit", 1)
+        with policy(NetworkPolicy.ALLOWED):
+            mb_enrich.MBEnrichStage().run(ctx)
+            mb_enrich.MBEnrichStage().run(ctx)
+
+        assert calls == ["Artist A", "Artist B"]
+        rows = {
+            r["artist"]: r["mb_enriched_at"]
+            for r in ctx.conn.execute("SELECT artist, mb_enriched_at FROM archive")
+        }
+        assert rows["Artist A"] is None
+        assert rows["Artist B"] is not None
 
     def test_cli_exposes_mb_limit_both_ways(self):
         from musaeus import cli
