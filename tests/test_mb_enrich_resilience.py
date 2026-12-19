@@ -11,7 +11,10 @@ cache in db.py but never read or wrote it.
 from __future__ import annotations
 
 import urllib.error
+from datetime import datetime, timedelta, timezone
 from email.message import Message
+from email.utils import format_datetime
+from pathlib import Path
 
 import pytest
 
@@ -53,7 +56,7 @@ def _ctx(tmp_path, rows):
         db_path=tmp_path / "musaeus.db",
     )
     cfg.meta_dir.mkdir(parents=True, exist_ok=True)
-    ctx = RunContext.new(cfg, open_db(cfg.db_path), dry_run=False)
+    ctx = RunContext.new(cfg, open_db(Path(":memory:")), dry_run=False)
     for i, (artist, album, title) in enumerate(rows):
         p = tmp_path / f"{i}.m4a"
         p.write_bytes(b"audio")
@@ -95,6 +98,26 @@ class TestBusyRetry:
         assert calls["n"] == 2
         assert sleeps[0] == pytest.approx(7.0)
 
+    def test_retry_after_accepts_an_http_date(self, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(mb_enrich.time, "sleep", sleeps.append)
+        headers = Message()
+        headers["Retry-After"] = format_datetime(
+            datetime.now(timezone.utc) + timedelta(seconds=20), usegmt=True
+        )
+        calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=0):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+            return _Resp(b'{"ok": true}')
+
+        monkeypatch.setattr(mb_enrich, "urlopen", fake_urlopen)
+        with policy(NetworkPolicy.ALLOWED):
+            assert mb_enrich._mb_get("artist", {"query": "x"}) == {"ok": True}
+        assert sleeps[0] >= 15.0, "an HTTP-date Retry-After was ignored"
+
     def test_transient_busy_recovers_after_more_than_one_retry(self, monkeypatch):
         sleeps: list[float] = []
         monkeypatch.setattr(mb_enrich.time, "sleep", sleeps.append)
@@ -133,13 +156,61 @@ class TestCaching:
         monkeypatch.setattr(mb_enrich, "_search_release", release)
         with policy(NetworkPolicy.ALLOWED):
             mb_enrich.MBEnrichStage().run(ctx)
-            ctx.set("mb_enrich_force", True)
+            # A later arrival by the same artist/album must be answered from cache.
+            p = tmp_path / "second.m4a"
+            p.write_bytes(b"audio")
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(p),
+                    "status": "CATALOGUED",
+                    "artist": "The Who",
+                    "album": "Who's Next",
+                    "title": "Bargain",
+                },
+            )
+            ctx.conn.commit()
             mb_enrich.MBEnrichStage().run(ctx)
 
         assert len(artist_calls) == 1, "persistent artist cache should answer the second run"
         assert len(release_calls) == 1, "persistent release cache should answer the second run"
+        rows = ctx.conn.execute("SELECT mb_release_id FROM archive").fetchall()
+        assert [r["mb_release_id"] for r in rows] == ["rel-1", "rel-1"]
+
+    def test_force_bypasses_the_release_cache(self, tmp_path, monkeypatch):
+        ctx = _ctx(tmp_path, [("The Who", "Who's Next", "Baba O'Riley")])
+        _reachable(monkeypatch)
+        _no_sleep(monkeypatch)
+        release_calls: list[str] = []
+        answer = {"mbid": "rel-1"}
+
+        def artist(name):
+            return ("mbid-who", "The Who")
+
+        def release(mbid, album):
+            release_calls.append(album)
+            return answer["mbid"]
+
+        monkeypatch.setattr(mb_enrich, "_search_artist", artist)
+        monkeypatch.setattr(mb_enrich, "_search_release", release)
+        with policy(NetworkPolicy.ALLOWED):
+            mb_enrich.MBEnrichStage().run(ctx)
+            answer["mbid"] = "rel-2"
+            ctx.set("mb_enrich_force", True)
+            mb_enrich.MBEnrichStage().run(ctx)
+
+        assert len(release_calls) == 2, "--force must ask MusicBrainz again"
         row = ctx.conn.execute("SELECT mb_release_id FROM archive").fetchone()
-        assert row["mb_release_id"] == "rel-1"
+        assert row["mb_release_id"] == "rel-2"
+
+    @pytest.mark.parametrize("code", [401, 403])
+    def test_an_auth_refusal_is_not_a_release_miss(self, monkeypatch, code):
+        def refused(kind, params):
+            raise urllib.error.HTTPError("u", code, "refused", Message(), None)
+
+        monkeypatch.setattr(mb_enrich, "_mb_get", refused)
+        with pytest.raises(mb_enrich.LookupUnavailable):
+            mb_enrich._search_release("mbid-who", "Who's Next")
 
 
 class TestOutage:
@@ -160,12 +231,40 @@ class TestOutage:
         with policy(NetworkPolicy.ALLOWED):
             res = mb_enrich.MBEnrichStage().run(ctx)
 
-        assert len(calls) == mb_enrich._OUTAGE_STOP_AFTER
+        assert len(calls) == 5, "3 to trip the breaker + 2 bounded probes, then stop"
         unmarked = ctx.conn.execute(
             "SELECT COUNT(*) FROM archive WHERE mb_enriched_at IS NULL"
         ).fetchone()[0]
         assert unmarked == 10, "an outage must leave every row for a later run"
-        assert any("stopped after" in n for n in res.notes)
+        assert any("stopped live MusicBrainz lookups" in n for n in res.notes)
+
+    def test_progress_past_three_poison_keys(self, tmp_path, monkeypatch):
+        """Three keys that keep failing must not block the rest of the backlog."""
+        ctx = _ctx(
+            tmp_path,
+            [(f"Artist {i}", "Album", f"Title {i}") for i in range(10)],
+        )
+        _reachable(monkeypatch)
+        _no_sleep(monkeypatch)
+        calls: list[str] = []
+        poison = {"Artist 0", "Artist 1", "Artist 2"}
+
+        def lookup(name):
+            calls.append(name)
+            if name in poison:
+                raise mb_enrich.LookupUnavailable("persistent timeout")
+            return None  # a real "not found" answer
+
+        monkeypatch.setattr(mb_enrich, "_search_artist", lookup)
+        with policy(NetworkPolicy.ALLOWED):
+            res = mb_enrich.MBEnrichStage().run(ctx)
+
+        assert len(calls) == 10, "the run stopped on the three poisoned keys"
+        stamped = ctx.conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE mb_enriched_at IS NOT NULL"
+        ).fetchone()[0]
+        assert stamped == 7
+        assert not any("stopped live MusicBrainz lookups" in n for n in res.notes)
 
     def test_an_unavailable_artist_is_not_retried_for_every_track(self, tmp_path, monkeypatch):
         ctx = _ctx(

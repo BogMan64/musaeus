@@ -36,6 +36,8 @@ import logging
 import re
 import time
 import urllib.error
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlencode
@@ -73,11 +75,14 @@ _TIMEOUT_S = 15
 _BUSY_ATTEMPTS = 4
 _RETRY_BASE_S = 2.0
 _RETRY_MAX_S = 30.0
-#: Consecutive unavailable lookups before this run stops asking MusicBrainz.
-#: A global 503 lasts minutes; retrying every remaining artist would spend
-#: hours on a run that cannot succeed. Stopping leaves the remaining rows
-#: unmarked for a later run instead.
+#: Consecutive unavailable lookups before this run enters outage mode: cached
+#: answers are still used, and a small number of further distinct keys are
+#: tried before live lookups stop. A global 503 lasts minutes; retrying every
+#: remaining artist would spend hours on a run that cannot succeed. Trying a
+#: few distinct keys after the threshold keeps three poisoned early keys from
+#: blocking the whole backlog while still bounding a real outage.
 _OUTAGE_STOP_AFTER = 3
+_OUTAGE_PROBES = 2
 _COMMIT_EVERY = 50
 _ARTIST_SCORE = 85  # minimum MB score to accept an artist match (0-100)
 
@@ -102,17 +107,25 @@ def _ensure_columns(conn) -> None:  # type: ignore[type-arg]
 def _retry_after_seconds(exc: urllib.error.HTTPError) -> float | None:
     """The Retry-After delay on a busy response, in seconds, or None.
 
-    MusicBrainz sends an integer number of seconds. An HTTP-date or any
-    unparseable value falls back to the exponential delay instead of raising.
+    Accepts both forms RFC 9110 allows: an integer number of seconds, or an
+    HTTP-date. Any unparseable value falls back to the exponential delay.
     """
     headers = getattr(exc, "headers", None)
     raw = headers.get("Retry-After") if headers is not None else None
     if not raw:
         return None
+    text = str(raw).strip()
     try:
-        return max(float(str(raw).strip()), 0.0)
+        return max(float(text), 0.0)
+    except (TypeError, ValueError):
+        pass
+    try:
+        when = parsedate_to_datetime(text)
     except (TypeError, ValueError):
         return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max((when - datetime.now(timezone.utc)).total_seconds(), 0.0)
 
 
 def _mb_get(path: str, params: dict[str, str]) -> dict:
@@ -297,10 +310,12 @@ def _search_release(artist_mbid: str, album_name: str) -> str | None:
             },
         )
     except urllib.error.HTTPError as exc:
-        if 400 <= exc.code < 500 and exc.code != 429:
+        if 400 <= exc.code < 500 and exc.code not in (401, 403, 429):
             # MusicBrainz answered: it will not find this (a query it cannot
             # parse -- an album name with a quote, say). An answer, not an
             # outage, or the row stays open for ever (pre-merge review of #170).
+            # 401/403 are auth/policy failures, not proof the album is absent;
+            # they must not be cached as a permanent miss.
             logger.info("[mb_enrich] release search refused (%s) for %r", exc.code, album_name)
             return None
         raise LookupUnavailable(str(exc)) from exc
@@ -453,9 +468,10 @@ class MBEnrichStage(BaseStage):
         would_query_artists: set[str] = set()
         artist_unavailable: set[str] = set()  # failed this run: do not retry every track
         consecutive_unavailable = 0
+        outage_mode = False
+        outage_probes_left = 0
         outage_stopped = False
-
-        from datetime import datetime, timezone
+        deferred_rows = 0
 
         now = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
 
@@ -498,6 +514,13 @@ class MBEnrichStage(BaseStage):
                     artist_cache[artist_lower] = cast("tuple[str, str] | None", cached)
                     cache_hits += 1
                 else:
+                    if outage_mode:
+                        if outage_probes_left <= 0:
+                            outage_stopped = True
+                            deferred_rows += 1
+                            result.files_skipped += 1
+                            continue
+                        outage_probes_left -= 1
                     time.sleep(_RATE_LIMIT_S)
                     try:
                         match = _search_artist(artist)
@@ -517,17 +540,20 @@ class MBEnrichStage(BaseStage):
                             artist,
                             exc,
                         )
-                        if consecutive_unavailable >= _OUTAGE_STOP_AFTER:
-                            outage_stopped = True
+                        if not outage_mode and consecutive_unavailable >= _OUTAGE_STOP_AFTER:
+                            outage_mode = True
+                            outage_probes_left = _OUTAGE_PROBES
                             logger.warning(
-                                "[mb_enrich] %d consecutive MusicBrainz failures — "
-                                "stopping lookups for this run; remaining rows left "
-                                "for a later run",
+                                "[mb_enrich] %d consecutive MusicBrainz failures — using "
+                                "cached answers and trying %d more distinct key(s) before "
+                                "stopping live lookups for this run",
                                 consecutive_unavailable,
+                                _OUTAGE_PROBES,
                             )
-                            break
                         continue
                     consecutive_unavailable = 0
+                    outage_mode = False
+                    outage_probes_left = 0
                     artist_cache[artist_lower] = match
                     if mb_cache is not None:
                         try:
@@ -584,7 +610,9 @@ class MBEnrichStage(BaseStage):
             release_asked = release_key not in release_unasked
             if album and release_asked and release_key not in release_cache:
                 cached_release: object = _MISSING
-                if mb_cache is not None:
+                # --force asks MusicBrainz again: a cached answer must not
+                # satisfy a forced release refresh.
+                if mb_cache is not None and not force:
                     try:
                         cached_release = mb_cache_get_release(mb_cache, mb_artist_id, album.lower())
                     except KeyError:
@@ -593,7 +621,16 @@ class MBEnrichStage(BaseStage):
                         logger.debug("[mb_enrich] release cache read failed: %s", exc)
                 if cached_release is not _MISSING:
                     release_cache[release_key] = cast("str | None", cached_release)
+                elif outage_mode and outage_probes_left <= 0:
+                    # Outage budget spent: keep the artist, leave the row
+                    # open for a later run, and do not query the network.
+                    outage_stopped = True
+                    deferred_rows += 1
+                    release_asked = False
+                    release_unasked.add(release_key)
                 else:
+                    if outage_mode:
+                        outage_probes_left -= 1
                     time.sleep(_RATE_LIMIT_S)
                     try:
                         mb_release_id = _search_release(mb_artist_id, album)
@@ -607,16 +644,20 @@ class MBEnrichStage(BaseStage):
                         release_unasked.add(release_key)
                         mb_release_id = None
                         consecutive_unavailable += 1
-                        if consecutive_unavailable >= _OUTAGE_STOP_AFTER:
-                            outage_stopped = True
+                        if not outage_mode and consecutive_unavailable >= _OUTAGE_STOP_AFTER:
+                            outage_mode = True
+                            outage_probes_left = _OUTAGE_PROBES
                             logger.warning(
-                                "[mb_enrich] %d consecutive MusicBrainz failures — "
-                                "stopping lookups for this run; remaining rows left "
-                                "for a later run",
+                                "[mb_enrich] %d consecutive MusicBrainz failures — using "
+                                "cached answers and trying %d more distinct key(s) before "
+                                "stopping live lookups for this run",
                                 consecutive_unavailable,
+                                _OUTAGE_PROBES,
                             )
                     else:
                         consecutive_unavailable = 0
+                        outage_mode = False
+                        outage_probes_left = 0
                         release_cache[release_key] = mb_release_id
                         if mb_cache is not None:
                             try:
@@ -671,9 +712,6 @@ class MBEnrichStage(BaseStage):
                 ctx.conn.commit()
                 logger.info("[mb_enrich] checkpoint %d", result.files_processed)
 
-            if outage_stopped:
-                break
-
         self._discogs_fallback(ctx, result, dry_run)
 
         prefix = "Would enrich" if dry_run else "Enriched"
@@ -697,14 +735,13 @@ class MBEnrichStage(BaseStage):
             )
         if limit > 0 and total_pending > len(rows):
             result.notes.append(
-                f"  limit: processed the first {len(rows)} of {total_pending} pending row(s); "
+                f"  limit: selected the first {len(rows)} of {total_pending} pending row(s); "
                 f"the rest are left for a later run."
             )
         if outage_stopped:
-            remaining = max(len(rows) - result.files_processed, 0)
             result.notes.append(
-                f"  stopped after {consecutive_unavailable} consecutive MusicBrainz "
-                f"failures — {remaining} row(s) not looked up this run."
+                f"  stopped live MusicBrainz lookups after {consecutive_unavailable} "
+                f"consecutive failure(s) — {deferred_rows} row(s) left for a later run."
             )
 
         ctx.record_stage(result)
