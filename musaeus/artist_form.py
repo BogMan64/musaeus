@@ -338,7 +338,14 @@ def _credit_head(name: str) -> str:
     if _ARTICLE_TAIL.match(tail) or _NAME_SUFFIX.match(tail):
         return name
     if len(head.split()) < 2 and _JOINED.search(name):
-        return name
+        # A band whose own name has commas has a single word in every
+        # comma-separated piece before the joined last piece ("Earth,
+        # Wind & Fire", "Crosby, Stills & Nash"). A credit list whose
+        # pieces include a full personal name ("Nelly, Paul Wall, Ali &
+        # Gipp") is not such a band: the lead artist is the folder.
+        pieces = [piece.strip() for piece in name.split(",")]
+        if all(len(piece.split()) == 1 for piece in pieces[:-1]):
+            return name
     return head
 
 
@@ -353,3 +360,65 @@ def folder_artist(name: str, mb_artist_name: str | None = None) -> str:
     if not name:
         return name
     return _credit_head(_performing_head(name, mb_artist_name))
+
+
+#: A backing group written after the act: "& His Orchestra", "& The Wailers",
+#: "and the Silver Bullet Band". A duet's second personal name stays.
+_BACKING_TAIL = re.compile(r"\s+(?:&|\band\b|\+)\s+(?:the|his|her|their)\s+.*$", re.IGNORECASE)
+#: A guest credit after "with"/"feat.": "Junior Wells' Chicago Blues Band With
+#: Buddy Guy". A comma is left to folder_artist: "The John, Paul" is not John.
+_GUEST_TAIL = re.compile(r"\s+(?:with|feat\.?|featuring|ft\.?)\s+.*$", re.IGNORECASE)
+_ROLE_BACKING_TAIL = re.compile(
+    r"\s*(?:&|\+)\s*(?:singers|orchestra|band|chorus|choir|ensemble|group|"
+    r"trio|quartet|players|strings|dancers)\b.*$",
+    re.IGNORECASE,
+)
+#: A band named after its leader with a possessive: "Junior Wells' Chicago
+#: Blues Band", "Connie's Inn Orchestra".
+_POSSESSIVE_BAND = re.compile(
+    r"^(.+?)['\u2019]s?\s+(?:.+?\s+)?"
+    r"(?:band|orchestra|group|trio|quartet|ensemble|experience)$",
+    re.IGNORECASE,
+)
+#: A band named after its leader with the group word at the end: "The Jimi
+#: Hendrix Experience", "Isham Jones Orchestra", "Royal Philharmonic Orchestra".
+_TRAILING_BAND = re.compile(
+    r"^(?:the\s+)?(.+?)\s+(?:experience|band|orchestra|group|trio|quartet)$",
+    re.IGNORECASE,
+)
+_CONCERT_SUFFIX = re.compile(r"\s+concert$", re.IGNORECASE)
+
+
+def act_family_name(name: str) -> str:
+    """The lead act an artist-folder variant belongs to.
+
+    One act turns up under several names: "Henry Mancini" and "Henry Mancini
+    & His Orchestra"; "Isham Jones & His Orchestra" and "Isham Jones
+    Orchestra"; "Junior Wells" and "Junior Wells' Chicago Blues Band".
+    Duplicate checks and doctor group by this family name so those spellings
+    meet. Filing still uses folder_artist: only an explicit ruling or the
+    filing rules move a track to another folder.
+
+    Protected band names (Earth, Wind & Fire; Simon & Garfunkel) and names
+    with a comma-separated personal-name credit list are never reduced to a
+    member: "Nelly, Paul Wall, Ali & Gipp" files under Nelly through
+    folder_artist, while "Crosby, Stills & Nash" stays whole.
+    """
+    n = (name or "").strip()
+    if not n or is_protected(n):
+        return n
+    n = natural_form(n)
+    for pattern in (_GUEST_TAIL, _BACKING_TAIL, _ROLE_BACKING_TAIL):
+        reduced = pattern.sub("", n).strip()
+        if reduced:
+            n = reduced
+    match = _POSSESSIVE_BAND.match(n)
+    if match and len(match.group(1).strip()) >= 3:
+        n = match.group(1).strip()
+    match = _TRAILING_BAND.match(n)
+    if match and len(match.group(1).strip().split()) >= 2:
+        n = match.group(1).strip()
+    reduced = _CONCERT_SUFFIX.sub("", n).strip()
+    if reduced and len(reduced.split()) >= 2:
+        n = reduced
+    return n

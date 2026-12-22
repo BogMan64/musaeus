@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from musaeus import doctor
 from musaeus.config import MusicConfig
 from musaeus.db import open_db, upsert_archive
@@ -53,5 +55,26 @@ def test_punctuation_accents_and_the(tmp_path):
 
 
 def test_distinct_acts_are_fine(tmp_path):
-    f = _finding(_cfg(tmp_path), ["Steve Miller", "Steve Miller Band", "Sonny & Cher"])
+    """A member and a separately named group are not one act (Grey,
+    2026-10-21). Steve Miller and Steve Miller Band are an act family now,
+    covered below."""
+    f = _finding(_cfg(tmp_path), ["Paul Simon", "Simon & Garfunkel", "Sonny & Cher"])
     assert f.level == "ok"
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Henry Mancini", "Henry Mancini & His Orchestra"),
+        ("Isham Jones & His Orchestra", "Isham Jones Orchestra"),
+        ("Junior Wells", "Junior Wells' Chicago Blues Band"),
+        ("Royal Philharmonic Concert Orchestra", "Royal Philharmonic Orchestra"),
+        ("The West End Orchestra & Singers", "The West End Orchestra"),
+        ("Steve Miller", "Steve Miller Band"),
+    ],
+)
+def test_act_family_folders_are_one_act(tmp_path, first, second):
+    """The Desktop "Dublicate groupings" folders: one act under two names."""
+    f = _finding(_cfg(tmp_path), [first, second])
+    assert f.level == "warn"
+    assert f.count == 1

@@ -1855,12 +1855,20 @@ def _one_act_two_spellings(cfg: MusicConfig, rep: Report) -> None:
     This is that search: the artist folder each catalogued song files under
     (organize.library_artist -- the filing rulings, MusicBrainz, then
     folder_artist), grouped by a spelling that ignores case, accents,
-    punctuation, "The" and "&"/"and". Read-only. The fix is an
-    artist_canon.tsv line, applied at the next run.
+    punctuation, "The" and "&"/"and", and by act family
+    (artist_form.act_family_name): "Isham Jones & His Orchestra" beside
+    "Isham Jones Orchestra", "Henry Mancini" beside "Henry Mancini & His
+    Orchestra", "Royal Philharmonic Concert Orchestra" beside "Royal
+    Philharmonic Orchestra". Folders already sharing a person in
+    person_folders.tsv are the intended person hierarchy, not a duplicate.
+    Read-only. The fix is an artist_canon.tsv or artist_filing.tsv line,
+    applied at the next run.
     """
     from collections import defaultdict
 
+    from .artist_form import act_family_name, act_key
     from .filing import load as filing_load
+    from .filing import person_for
     from .stages.organize import library_artist
 
     conn = sqlite3.connect(f"file:{cfg.db_path}?mode=ro", uri=True)
@@ -1886,10 +1894,18 @@ def _one_act_two_spellings(cfg: MusicConfig, rep: Report) -> None:
         folders[folder_spelling(library_artist(artist, mb_name, filing, h))] += 1
     groups: dict[str, list[tuple[str, int]]] = defaultdict(list)
     for folder, n in folders.items():
-        key = _spelling_key(folder)
+        key = act_key(act_family_name(folder))
         if key:
             groups[key].append((folder, n))
-    split = sorted(sorted(g) for g in groups.values() if len(g) > 1)
+    split = []
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        persons = {person_for(filing, folder) for folder, _ in members}
+        if len(persons) == 1 and None not in persons:
+            continue  # intended person/act hierarchy, not a duplicate folder
+        split.append(sorted(members))
+    split.sort()
     if not split:
         rep.add("ok", "one act, two spellings", f"none among {len(folders):,} artist folders")
         return

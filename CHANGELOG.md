@@ -7,6 +7,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
+## [Unreleased] - 2026-12-22
+
+### Fixed
+
+- Duplicate checks now fold artist act families: backing-group spellings
+  ("Henry Mancini" / "Henry Mancini & His Orchestra", "Isham Jones & His
+  Orchestra" / "Isham Jones Orchestra", "Royal Philharmonic Concert
+  Orchestra" / "Royal Philharmonic Orchestra", "The West End Orchestra &
+  Singers" / "The West End Orchestra") and possessive band names ("Junior
+  Wells" / "Junior Wells' Chicago Blues Band With Buddy Guy") are compared
+  together in NearDupe, possible-dupes and the doctor's "one act, two
+  spellings" check. Person-folder hierarchies are not reported as duplicate
+  folders.
+- NearDupe and possible-dupes catch a shortened title ("Don't Pull Your
+  Love" against "Don't Pull Your Love Out On Me Baby (Rerecorded)") at
+  about one length, a remix bracket naming its remixer ("(Mocean Worker
+  Remix)"), re-recorded labels, and "brokenhearted"/"broken heart" title
+  folds. A "(From ...)" bracket now matches when the song title itself
+  names the work ("The Pink Panther Theme").
+- `folder_artist` now files a comma credit list with an ampersand under its
+  lead act ("Nelly, Paul Wall, Ali & Gipp" -> "Nelly") while keeping band
+  names such as Earth, Wind & Fire and Crosby, Stills & Nash whole.
+
 ## [0.2.1] - 2026-11-29
 
 Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.
