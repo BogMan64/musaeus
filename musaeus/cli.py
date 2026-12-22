@@ -269,6 +269,24 @@ def _selection_key(ids: list[int] | None) -> str:
     return "ids:" + ",".join(str(i) for i in sorted(set(ids)))
 
 
+def _resume_enrich_limit(stash: dict | None) -> int:
+    """The MusicBrainz row cap that belongs in a run's resume identity."""
+    return max(int((stash or {}).get("mb_enrich_limit", 0) or 0), 0)
+
+
+def _run_scope_key(ids: list[int] | None, enrich_limit: int = 0) -> str:
+    """Stable identity for a run's scope: file selection and enrichment cap.
+
+    A checkpoint saved by a bounded `--mb-limit N` pass must not let an
+    unbounded run, or one with a different cap, skip MBEnrich while rows are
+    still pending (CodeRabbit on #392). 0 means no cap.
+    """
+    key = _selection_key(ids)
+    if enrich_limit > 0:
+        key = f"{key}|mb:{enrich_limit}" if key else f"mb:{enrich_limit}"
+    return key
+
+
 def _save_resume(
     completed: list[str], all_stages: list[str], vault: str = "", selection: str = ""
 ) -> None:
@@ -702,7 +720,7 @@ def _run_pipeline_inner(
     # left by batch 1 must not let batch 2 skip normalize and report success
     # without touching a file (CodeRabbit on #350).
     vault_key = str(cfg.db_path)
-    selection_key = _selection_key(only_ids)
+    selection_key = _run_scope_key(only_ids, _resume_enrich_limit(stash))
     resume_from = _load_resume(stage_names, vault_key, selection_key)
     new_work = (
         _inbox_new_work(conn, cfg)

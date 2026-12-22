@@ -7,6 +7,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
+## [Unreleased]
+
+### Fixed
+
+- PR #392 review findings: a bounded `--mb-limit` enrichment pass is part of
+  the resume identity, so its checkpoint cannot make an unbounded run skip
+  MBEnrich; an oversized `Retry-After` records a run-level cooldown and later
+  lookups wait unmarked; and the dry-run fallback without
+  `mb_enrich_tried_at` keeps the pending-row filter instead of selecting
+  completed rows. The bounded-pass key is recorded in the resume selection
+  (`mb:N` or `ids:...|mb:N`); the cooldown defers later lookups unmarked;
+  the fallback keeps the `mb_enriched_at` filter and `force` behavior.
+  Tests: 5 added in `tests/test_mb_enrich_resilience.py`. Ran ruff check,
+  ruff format check and mypy on the changed files (clean), and the full
+  suite (6,056 passed, 16 skipped). Not checked: a live MusicBrainz outage
+  or a real bounded run.
+- Retry-After parsing, backoff and the cooldown moved to the shared
+  `musaeus/resilience.py`, used by `mb_enrich` and album fill. Re-checked:
+  `tests/test_mb_enrich_resilience.py` (25 passed), `test_mb_enrich_no_answer.py`
+  and `test_mb_enrich_discogs_fallback.py` (16 passed), ruff and mypy clean.
+
 ## [0.2.1] - 2026-11-29
 
 Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.

@@ -10,6 +10,7 @@ cache in db.py but never read or wrote it.
 
 from __future__ import annotations
 
+import json
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from email.message import Message
@@ -22,7 +23,15 @@ from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
 from musaeus.network_policy import NetworkPolicy, policy
+from musaeus.resilience import retry_after_seconds
 from musaeus.stages import mb_enrich
+
+
+@pytest.fixture(autouse=True)
+def _clear_mb_cooldown():
+    mb_enrich._COOLDOWN.reset()
+    yield
+    mb_enrich._COOLDOWN.reset()
 
 
 class _Resp:
@@ -129,7 +138,7 @@ class TestBusyRetry:
     def test_malformed_retry_after_values_fall_back(self, raw):
         headers = Message()
         headers["Retry-After"] = raw
-        assert mb_enrich._retry_after_seconds(_http_error(503, headers)) is None
+        assert retry_after_seconds(_http_error(503, headers)) is None
 
     def test_retry_after_longer_than_the_local_cap_defers(self, monkeypatch):
         sleeps: list[float] = []
@@ -147,6 +156,56 @@ class TestBusyRetry:
             mb_enrich._mb_get("artist", {"query": "x"})
         assert calls["n"] == 1, "retried before the server's requested pause ended"
         assert sleeps == []
+
+    def test_oversized_retry_after_cools_down_later_lookups(self, monkeypatch):
+        headers = Message()
+        headers["Retry-After"] = "120"
+        calls: list[str] = []
+
+        def fake_urlopen(req, timeout=0):
+            calls.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+
+        monkeypatch.setattr(mb_enrich, "urlopen", fake_urlopen)
+        with policy(NetworkPolicy.ALLOWED):
+            with pytest.raises(urllib.error.HTTPError):
+                mb_enrich._mb_get("artist", {"query": "first"})
+            with pytest.raises(mb_enrich.LookupUnavailable):
+                mb_enrich._mb_get("artist", {"query": "second"})
+        assert len(calls) == 1, "a later lookup ignored the server's long wait"
+
+    def test_stage_defers_remaining_rows_after_an_oversized_retry_after(
+        self, tmp_path, monkeypatch
+    ):
+        ctx = _ctx(
+            tmp_path,
+            [(f"Artist {i}", "Album", f"Title {i}") for i in range(4)],
+        )
+        _no_sleep(monkeypatch)
+        headers = Message()
+        headers["Retry-After"] = "120"
+        calls: list[str] = []
+
+        def fake_urlopen(req, timeout=0):
+            if getattr(req, "get_method", lambda: "GET")() == "HEAD":
+                return _Resp()
+            calls.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+
+        monkeypatch.setattr(mb_enrich, "urlopen", fake_urlopen)
+        with policy(NetworkPolicy.ALLOWED):
+            res = mb_enrich.MBEnrichStage().run(ctx)
+
+        assert len(calls) == 1, "rows were sent to MusicBrainz during its long wait"
+        unmarked = ctx.conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE mb_enriched_at IS NULL"
+        ).fetchone()[0]
+        assert unmarked == 4
+        asked = ctx.conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE mb_enrich_tried_at IS NOT NULL"
+        ).fetchone()[0]
+        assert asked == 1, "deferred rows must stay unmarked for a later run"
+        assert any("stopped live MusicBrainz lookups" in n for n in res.notes), res.notes
 
     def test_transient_busy_recovers_after_more_than_one_retry(self, monkeypatch):
         sleeps: list[float] = []
@@ -167,6 +226,31 @@ class TestBusyRetry:
 
 
 class TestCaching:
+    def test_dry_run_ignores_completed_rows_without_the_attempt_column(self, tmp_path, monkeypatch):
+        """Before the first real run, mb_enrich_tried_at does not exist yet.
+
+        A dry run cannot add it, so the ordering query fails and the fallback
+        must keep the pending-row rule: selecting a completed row (with
+        limit 1) would preview the wrong row.
+        """
+        ctx = _ctx(
+            tmp_path,
+            [("Artist A", "Album", "Done"), ("Artist B", "Album", "Pending")],
+        )
+        mb_enrich._ensure_columns(ctx.conn)
+        ctx.conn.execute("ALTER TABLE archive DROP COLUMN mb_enrich_tried_at")
+        ctx.conn.execute(
+            "UPDATE archive SET mb_enriched_at='2026-12-20T00:00:00+00:00', "
+            "mb_artist_id='mbid-a', mb_artist_name='Artist A' WHERE artist='Artist A'"
+        )
+        ctx.conn.commit()
+        _no_sleep(monkeypatch)
+
+        res = mb_enrich.MBEnrichStage().dry_run(ctx)
+
+        assert res.files_processed == 1, "the preview selected a completed row"
+        assert any("1 artist(s) would be queried" in n for n in res.notes), res.notes
+
     def test_release_cache_is_used_across_runs(self, tmp_path, monkeypatch):
         ctx = _ctx(tmp_path, [("The Who", "Who's Next", "Baba O'Riley")])
         _reachable(monkeypatch)
@@ -429,6 +513,38 @@ class TestBoundedRun:
         }
         assert rows["Artist A"] is None
         assert rows["Artist B"] is not None
+
+    def test_a_bounded_pass_is_not_resumed_by_a_different_cap(self, tmp_path, monkeypatch):
+        from musaeus import cli
+
+        resume = tmp_path / "resume_state.json"
+        monkeypatch.setattr(cli, "_RESUME_FILE", resume)
+        stages = ["MBEnrichStage", "TaggerStage"]
+        resume.write_text(
+            json.dumps(
+                {
+                    "completed": ["MBEnrichStage"],
+                    "all_stages": stages,
+                    "vault": "",
+                    "selection": cli._run_scope_key(None, 25),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert cli._load_resume(stages, "", cli._run_scope_key(None, 25)) == ["MBEnrichStage"]
+        assert cli._load_resume(stages, "", "") is None, "unbounded run skipped MBEnrich"
+        assert cli._load_resume(stages, "", cli._run_scope_key(None, 50)) is None
+
+    def test_the_resume_scope_key_carries_the_enrichment_limit(self):
+        from musaeus import cli
+
+        assert cli._run_scope_key(None, 0) == ""
+        assert cli._run_scope_key(None, 25) == "mb:25"
+        assert cli._run_scope_key([1, 2], 25) == "ids:1,2|mb:25"
+        assert cli._resume_enrich_limit({"mb_enrich_limit": 25}) == 25
+        assert cli._resume_enrich_limit({}) == 0
+        assert cli._resume_enrich_limit(None) == 0
 
     def test_cli_exposes_mb_limit_both_ways(self):
         from musaeus import cli
