@@ -8,6 +8,10 @@ searched by text. The network is stood in for; the rules are what is tested.
 
 from __future__ import annotations
 
+import urllib.error
+from datetime import datetime, timedelta, timezone
+from email.message import Message
+from email.utils import format_datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -16,12 +20,20 @@ import pytest
 from musaeus.config import MusicConfig
 from musaeus.context import RunContext
 from musaeus.db import open_db, upsert_archive
+from musaeus.resilience import retry_after_seconds
 from musaeus.stages import album_fill as af
 from musaeus.stages.acousticid import _ensure_columns as fingerprint_columns
 from musaeus.stages.album_fill import AlbumFillStage, Unavailable
 
 # The fixture stands in for it; a test that checks the real one puts it back.
 _REAL_ACOUSTID_RELEASE_GROUPS = af.acoustid_release_groups
+
+
+@pytest.fixture(autouse=True)
+def _clear_cooldown():
+    af._COOLDOWN.reset()
+    yield
+    af._COOLDOWN.reset()
 
 
 @pytest.fixture
@@ -1607,3 +1619,248 @@ def test_an_album_called_platinum_and_gold_is_not_filtered(album):
     assert (
         af.choose_from_itunes([_it("Rosanna", album, "1982-03-01")], "Toto", "Rosanna")[0] == album
     )
+
+
+class _Resp:
+    def __init__(self, payload: bytes = b'{"ok": true}'):
+        self._payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self) -> bytes:
+        return self._payload
+
+
+def test_a_busy_reply_retries_and_honours_retry_after(monkeypatch):
+    sleeps: list[float] = []
+    calls: list[str] = []
+    headers = Message()
+    headers["Retry-After"] = "7"
+    monkeypatch.setattr(af, "_network_check", lambda url: None)
+    monkeypatch.setattr(af.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+        return _Resp()
+
+    monkeypatch.setattr(af, "urlopen", fake_urlopen)
+    assert af._get_json("https://example.test/x") == {"ok": True}
+    assert len(calls) == 2
+    assert sleeps[0] == pytest.approx(7.0)
+
+
+def _http_error(code: int = 503, headers: Message | None = None):
+    return urllib.error.HTTPError(
+        "https://example.test/x", code, "busy", headers or Message(), None
+    )
+
+
+def test_an_oversized_retry_after_cools_down_later_lookups(monkeypatch):
+    calls: list[str] = []
+    sleeps: list[float] = []
+    headers = Message()
+    headers["Retry-After"] = "120"
+    monkeypatch.setattr(af, "_network_check", lambda url: None)
+    monkeypatch.setattr(af.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+
+    monkeypatch.setattr(af, "urlopen", fake_urlopen)
+    with pytest.raises(Unavailable):
+        af._get_json("https://example.test/first")
+    assert af._COOLDOWN.remaining() > 0, "the long wait did not start the cooldown"
+    with pytest.raises(Unavailable):
+        af._get_json("https://example.test/second")
+    assert len(calls) == 1, "a later lookup ignored the site's long wait"
+    assert sleeps == [], "it waited through the long pause instead of deferring"
+
+
+def test_retry_after_accepts_http_dates_and_rejects_bad_values():
+    header = Message()
+    header["Retry-After"] = format_datetime(
+        datetime.now(timezone.utc) + timedelta(seconds=20), usegmt=True
+    )
+    assert retry_after_seconds(_http_error(headers=header)) >= 15.0
+    for raw in ["NaN", "inf", "-inf", "Wed, 01 Jan 999999999999999 00:00:00 GMT"]:
+        bad = Message()
+        bad["Retry-After"] = raw
+        assert retry_after_seconds(_http_error(headers=bad)) is None
+
+
+def test_transient_busy_recovers_after_more_than_one_retry(monkeypatch):
+    sleeps: list[float] = []
+    calls: list[str] = []
+    monkeypatch.setattr(af, "_network_check", lambda url: None)
+    monkeypatch.setattr(af.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        if len(calls) <= 2:
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", Message(), None)
+        return _Resp()
+
+    monkeypatch.setattr(af, "urlopen", fake_urlopen)
+    assert af._get_json("https://example.test/x") == {"ok": True}
+    assert len(calls) == 3
+    assert sleeps == [2.0, 4.0]
+
+
+def test_non_busy_http_error_is_not_retried(monkeypatch):
+    sleeps: list[float] = []
+    calls: list[str] = []
+    monkeypatch.setattr(af, "_network_check", lambda url: None)
+    monkeypatch.setattr(af.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 403, "forbidden", Message(), None)
+
+    monkeypatch.setattr(af, "urlopen", fake_urlopen)
+    with pytest.raises(Unavailable):
+        af._get_json("https://example.test/x")
+    assert len(calls) == 1 and sleeps == []
+
+
+def test_malformed_json_is_not_retried(monkeypatch):
+    sleeps: list[float] = []
+    calls: list[str] = []
+    monkeypatch.setattr(af, "_network_check", lambda url: None)
+    monkeypatch.setattr(af.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        return _Resp(b"not json")
+
+    monkeypatch.setattr(af, "urlopen", fake_urlopen)
+    with pytest.raises(Unavailable):
+        af._get_json("https://example.test/x")
+    assert len(calls) == 1 and sleeps == []
+
+
+def test_transport_error_retries_then_defers(monkeypatch):
+    sleeps: list[float] = []
+    calls: list[str] = []
+    monkeypatch.setattr(af, "_network_check", lambda url: None)
+    monkeypatch.setattr(af.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        raise urllib.error.URLError("Network is unreachable")
+
+    monkeypatch.setattr(af, "urlopen", fake_urlopen)
+    with pytest.raises(Unavailable):
+        af._get_json("https://example.test/x")
+    assert len(calls) == 4, "initial try + 3 retries"
+    assert sleeps == [2.0, 4.0, 8.0]
+
+
+def test_cooldown_does_not_follow_into_the_next_stage_run(env):
+    p = env.add("Rosanna")
+    env.answers["acoustid"] = []
+    af._COOLDOWN.start(120)
+
+    env.run()
+
+    assert env.calls["acoustid"] == ["FP"], "a new run stayed in the old cooldown"
+    assert env.album(p)[1] is not None, "the row was deferred instead of asked"
+
+
+def test_consecutive_no_answer_rows_stop_live_lookups(env):
+    paths = [env.add(f"Song {i}") for i in range(6)]
+    env.answers["acoustid"] = Unavailable("HTTP Error 503: Service Temporarily Unavailable")
+
+    result, _ = env.run()
+
+    assert len(env.calls["acoustid"]) == 5, "3 failures + 2 probes, then stop"
+    assert all(env.album(p) == (None, None) for p in paths), "deferred rows stay unstamped"
+    assert any("stopped live site lookups" in n for n in result.notes), result.notes
+
+
+def test_no_lookup_rows_do_not_use_or_reset_breaker_probes(env):
+    # A2 and A5 need no live lookup: no fingerprint and a version title.
+    paths = [
+        env.add("Alpha", artist="A1", fp="A1"),  # no answer 1
+        env.add("Beta (Live)", artist="A2", fp=""),  # nothing to ask
+        env.add("Gamma", artist="A3", fp="A3"),  # no answer 2
+        env.add("Delta", artist="A4", fp="A4"),  # no answer 3 -> breaker trips, 2 probes
+        env.add("Epsilon (Live)", artist="A5", fp=""),  # nothing to ask
+        env.add("Zeta", artist="A6", fp="A6"),  # probe 1 fails
+        env.add("Eta", artist="A7", fp="A7"),  # probe 2 fails
+        env.add("Theta", artist="A8", fp="A8"),  # deferred, no probe left
+    ]
+    env.answers["acoustid"] = Unavailable("HTTP Error 503: Service Temporarily Unavailable")
+
+    result, _ = env.run()
+
+    assert env.calls["acoustid"] == ["A1", "A3", "A4", "A6", "A7"], (
+        "only real lookups may use attempts or probes"
+    )
+    assert all(env.album(p) == (None, None) for p in paths), "rows stay unstamped"
+    assert any("2 nothing to ask" in n for n in result.notes), result.notes
+    assert any("1 row(s) left for a later run" in n for n in result.notes), result.notes
+
+
+def test_an_answered_lookup_resets_the_breaker(env):
+    paths = [env.add(title, artist=artist, fp=fp) for title, artist, fp in [
+        ("Alpha", "A1", "A1"),
+        ("Beta", "A2", "A2"),
+        ("Gamma", "A3", "A3"),
+        ("Delta", "A4", "A4"),
+        ("Epsilon", "A5", "A5"),
+        ("Zeta", "A6", "A6"),
+        ("Eta", "A7", "A7"),
+    ]]  # fmt: skip
+
+    def acoustid(fp):
+        if fp == "A3":
+            return []  # a real answer: no release groups
+        raise Unavailable("HTTP Error 503: Service Temporarily Unavailable")
+
+    env.answers["acoustid"] = acoustid
+
+    result, _ = env.run()
+
+    assert env.calls["acoustid"] == ["A1", "A2", "A3", "A4", "A5", "A6", "A7"]
+    assert not any("stopped live site lookups" in n for n in result.notes), result.notes
+    assert all(env.album(p)[0] is None for p in paths)
+
+
+def test_arrived_album_loop_stops_after_repeated_no_answers(env):
+    specs = [
+        ("A1", "Song", "Album 1"),
+        ("A2", "Song", "Album 2"),
+        ("A3", "Song (Live)", "Skipped Album"),
+        ("A4", "Song", "Album 4"),
+        ("A5", "Song", "Album 5"),
+        ("A6", "Song", "Album 6"),
+        ("A7", "Song", "Album 7"),
+    ]
+    paths = {a: env.add(title, artist=a, album=album) for a, title, album in specs}
+    env.answers["acoustid"] = Unavailable("HTTP Error 503: Service Temporarily Unavailable")
+    env.answers["confirm"] = set()
+
+    result, _ = env.run()
+
+    assert env.calls["acoustid"] == ["FP"] * 5, "3 failures + 2 probes, then stop"
+    assert env.calls["confirm"] == ["Album 1", "Album 2", "Album 4", "Album 5", "Album 6"], (
+        "MusicBrainz was asked only for those rows"
+    )
+    rows = {
+        r["file_path"]: r
+        for r in env.conn.execute("SELECT file_path, album, album_verified_at FROM archive")
+    }
+    for artist, _, album in specs:
+        assert rows[paths[artist]]["album"] == album
+    assert rows[paths["A3"]]["album_verified_at"].startswith("not asked: the title names")
+    for artist in ("A1", "A2", "A4", "A5", "A6", "A7"):
+        assert rows[paths[artist]]["album_verified_at"] is None
+    assert any("6 arriving album: no answer" in n for n in result.notes), result.notes
+    assert any("stopped live site lookups" in n for n in result.notes), result.notes

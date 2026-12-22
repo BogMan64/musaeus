@@ -75,6 +75,16 @@ from ..net import user_agent
 from ..network_policy import check as _network_check
 from ..network_policy import redact
 from ..playlist_album import is_playlist_album
+from ..resilience import (
+    BUSY_ATTEMPTS,
+    BUSY_HTTP_CODES,
+    OUTAGE_PROBES,
+    OUTAGE_STOP_AFTER,
+    RETRY_MAX_S,
+    Cooldown,
+    backoff_seconds,
+    retry_after_seconds,
+)
 from .acousticid import _pick_matching_recording
 from .base import BaseStage
 from .normalize import stored_album
@@ -96,6 +106,9 @@ _ITUNES_RATE_S = 3.0  # Apple publishes about 20 requests per minute
 _TIMEOUT_S = 30
 _COMMIT_EVERY = 25
 _MB_CANDIDATES_MAX = 6  # cap MusicBrainz calls per track
+
+#: A long wait requested by any album site stops live lookups for this run.
+_COOLDOWN = Cooldown()
 
 _DISCOGS_BAD = {"single", "ep", "compilation", "unofficial release", "promo", "sampler"}
 #: A title naming a DIFFERENT recording: a live take, a remix, a demo ...
@@ -322,6 +335,53 @@ class Unavailable(Exception):
     """No answer was obtained: not 'nothing found', just not asked successfully."""
 
 
+class _OutageGuard:
+    """Bound how long a run keeps asking sites that are down.
+
+    Counts consecutive rows that got no answer. After OUTAGE_STOP_AFTER the
+    run stops making live lookups, with OUTAGE_PROBES bounded probes so a few
+    poisoned rows cannot block the rest of the backlog. Rows skipped this way
+    stay unstamped and are asked again on a later run.
+    """
+
+    def __init__(self, cooldown: Cooldown) -> None:
+        self.cooldown = cooldown
+        self.consecutive = 0
+        self.mode = False
+        self.probes = 0
+        self.deferred = 0
+        self.stopped = False
+
+    def allow(self) -> bool:
+        if self.cooldown.remaining() > 0:
+            self.stopped = True
+            return False
+        if not self.mode:
+            return True
+        if self.probes <= 0:
+            self.stopped = True
+            return False
+        self.probes -= 1
+        return True
+
+    def success(self) -> None:
+        self.consecutive = 0
+        self.mode = False
+        self.probes = 0
+
+    def failure(self) -> None:
+        self.consecutive += 1
+        if not self.mode and self.consecutive >= OUTAGE_STOP_AFTER:
+            self.mode = True
+            self.probes = OUTAGE_PROBES
+            logger.warning(
+                "[album-fill] %d consecutive rows got no answer — trying %d "
+                "more bounded probe(s) before stopping live lookups for this run",
+                self.consecutive,
+                OUTAGE_PROBES,
+            )
+
+
 def norm(s: str | None) -> str:
     s = unicodedata.normalize("NFKD", s or "").lower()
     s = strip_bracketed(s)
@@ -349,17 +409,62 @@ def same_name(a: str | None, b: str | None) -> bool:
 
 
 def _get_json(url: str, headers: dict[str, str] | None = None) -> dict:
-    _network_check(url)
-    try:
-        with urlopen(
-            Request(url, headers={"User-Agent": user_agent(), **(headers or {})}),
-            timeout=_TIMEOUT_S,
-        ) as r:
-            data: dict = json.load(r)
-            return data
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        # A transport error's own text can carry the URL and its key (F5).
-        raise Unavailable(redact(str(exc))) from None
+    """Ask a site for JSON, retrying busy or unreachable responses."""
+    for attempt in range(BUSY_ATTEMPTS):
+        remaining = _COOLDOWN.remaining()
+        if remaining > 0:
+            raise Unavailable(
+                f"a site asked for a longer pause — {remaining:.0f}s remain; lookup deferred"
+            )
+        _network_check(url)
+        try:
+            with urlopen(
+                Request(url, headers={"User-Agent": user_agent(), **(headers or {})}),
+                timeout=_TIMEOUT_S,
+            ) as r:
+                data: dict = json.load(r)
+                return data
+        except urllib.error.HTTPError as exc:
+            if exc.code in BUSY_HTTP_CODES and attempt < BUSY_ATTEMPTS - 1:
+                retry_after = retry_after_seconds(exc)
+                if retry_after is not None and retry_after > RETRY_MAX_S:
+                    _COOLDOWN.start(retry_after)
+                    logger.warning(
+                        "[album-fill] a site asked for a %.1fs wait (longer than "
+                        "the %.0fs local cap) — no more live lookups for this run",
+                        retry_after,
+                        RETRY_MAX_S,
+                    )
+                    raise Unavailable(redact(str(exc))) from None
+                delay = backoff_seconds(attempt, retry_after)
+                logger.warning(
+                    "[album-fill] site busy (HTTP %s), retrying in %.1fs (attempt %d/%d)",
+                    exc.code,
+                    delay,
+                    attempt + 1,
+                    BUSY_ATTEMPTS - 1,
+                )
+                time.sleep(delay)
+                continue
+            # A transport error's own text can carry the URL and its key (F5).
+            raise Unavailable(redact(str(exc))) from None
+        except json.JSONDecodeError as exc:
+            # A malformed body is not a busy site; retrying would just wait.
+            raise Unavailable(redact(str(exc))) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt < BUSY_ATTEMPTS - 1:
+                delay = backoff_seconds(attempt)
+                logger.warning(
+                    "[album-fill] site unreachable, retrying in %.1fs (attempt %d/%d): %s",
+                    delay,
+                    attempt + 1,
+                    BUSY_ATTEMPTS - 1,
+                    redact(str(exc)),
+                )
+                time.sleep(delay)
+                continue
+            raise Unavailable(redact(str(exc))) from None
+    return {}  # unreachable but satisfies type checker
 
 
 # ── The network, one function per question (tests stand in for these) ──────
@@ -947,6 +1052,7 @@ class AlbumFillStage(BaseStage):
 
         from .acousticid import _ensure_columns as _fingerprint_columns
 
+        _COOLDOWN.reset()  # a cooldown lasts one stage run
         _fingerprint_columns(ctx.conn)  # read below; AcoustID may never have run here
         _ensure_columns(ctx.conn)
         _playlist_rule(ctx.conn)
@@ -956,7 +1062,10 @@ class AlbumFillStage(BaseStage):
         tally: dict[str, int] = {}
         recordings: dict[int, list[dict]] = {}  # the fingerprint's albums, once per row
         acts = _library_acts(ctx.conn)
-        result.files_changed += self._check_arrived_albums(ctx, tally, recordings, acts)
+        outage = _OutageGuard(_COOLDOWN)
+        result.files_changed += self._check_arrived_albums(
+            ctx, tally, recordings, acts, outage=outage
+        )
         rows = ctx.conn.execute(
             f"SELECT id, file_path, artist, title, chromaprint, chromaprint_duration {_CANDIDATES} "
             "ORDER BY artist, title"
@@ -973,10 +1082,21 @@ class AlbumFillStage(BaseStage):
             result.files_processed += 1
             artist, title = (row["artist"] or "").strip(), (row["title"] or "").strip()
             album, source, reason, answered = None, "", "", False
+            # Only a row that will ask a live site may use a breaker probe.
+            fingerprint = row["chromaprint"] and row["chromaprint_duration"]
+            needs_lookup = bool(
+                artist and title and ((aid_key and fingerprint) or not _names_a_version(title))
+            )
+            if needs_lookup and not outage.allow():
+                outage.deferred += 1
+                result.files_skipped += 1
+                tally["no answer (asked again next run)"] = (
+                    tally.get("no answer (asked again next run)", 0) + 1
+                )
+                continue
             try:
                 # No artist or no title, no way to tell which recording is ours:
                 # not asked, not stamped (Codex review of #223, rounds 2 and 3).
-                fingerprint = row["chromaprint"] and row["chromaprint_duration"]
                 groups: list[dict] = []
                 if aid_key and artist and title and fingerprint:
                     if row["id"] in recordings:
@@ -1035,6 +1155,7 @@ class AlbumFillStage(BaseStage):
                     source, answered = "itunes", True
             except Unavailable as exc:
                 # Not an answer: leave the row unstamped, ask again next run.
+                outage.failure()
                 result.files_skipped += 1
                 tally["no answer (asked again next run)"] = (
                     tally.get("no answer (asked again next run)", 0) + 1
@@ -1044,10 +1165,12 @@ class AlbumFillStage(BaseStage):
             if not answered:
                 # Nothing could be asked: no stored fingerprint, and a title
                 # naming a version is never searched by text. Not stamped, so a
-                # fingerprint stored later still gets its turn.
+                # fingerprint stored later still gets its turn. Such a row must
+                # not reset the breaker.
                 result.files_skipped += 1
                 tally["nothing to ask"] = tally.get("nothing to ask", 0) + 1
                 continue
+            outage.success()
 
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
             if album:
@@ -1077,6 +1200,11 @@ class AlbumFillStage(BaseStage):
         ctx.conn.commit()
         for k, v in sorted(tally.items(), key=lambda kv: -kv[1]):
             result.notes.append(f"{v:,} {k}")
+        if outage.stopped or outage.deferred:
+            result.notes.append(
+                f"  stopped live site lookups after {outage.consecutive} consecutive "
+                f"failure(s) — {outage.deferred} row(s) left for a later run."
+            )
         ctx.record_stage(result)
         return result
 
@@ -1086,6 +1214,7 @@ class AlbumFillStage(BaseStage):
         tally: dict[str, int],
         recordings: dict[int, list[dict]],
         acts: dict[str, int],
+        outage: _OutageGuard | None = None,
     ) -> int:
         """Keep an album a song arrived with only if MusicBrainz confirms it.
 
@@ -1096,6 +1225,8 @@ class AlbumFillStage(BaseStage):
         Returns the number of albums cleared.
         """
         cleared = 0
+        if outage is None:
+            outage = _OutageGuard(_COOLDOWN)
         aid_key = ctx.config.acousticid_api_key
         composers = _composers(ctx.conn, ctx.config.meta_dir)
         rows = ctx.conn.execute(
@@ -1120,6 +1251,12 @@ class AlbumFillStage(BaseStage):
                 ctx.conn.execute(
                     "UPDATE archive SET album_verified_at=? WHERE id=?",
                     (f"not asked: the title names a classical work ({now})", row["id"]),
+                )
+                continue
+            if not outage.allow():
+                outage.deferred += 1
+                tally["arriving album: no answer (asked again next run)"] = (
+                    tally.get("arriving album: no answer (asked again next run)", 0) + 1
                 )
                 continue
             fingerprint_failed = False
@@ -1159,11 +1296,13 @@ class AlbumFillStage(BaseStage):
                             "fingerprint lookup failed and MusicBrainz could not confirm"
                         )
             except Unavailable as exc:
+                outage.failure()
                 tally["arriving album: no answer (asked again next run)"] = (
                     tally.get("arriving album: no answer (asked again next run)", 0) + 1
                 )
                 logger.warning("[album-fill] %s: %s", row["file_path"], exc)
                 continue
+            outage.success()
             if ok:
                 ctx.conn.execute(
                     "UPDATE archive SET album_verified_at=? WHERE id=?", (now, row["id"])

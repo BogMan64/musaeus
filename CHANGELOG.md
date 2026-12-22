@@ -7,6 +7,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
+## [Unreleased]
+
+### Fixed
+
+- Album fill no longer hammers sites that are down: HTTP 429/503 and
+  unreachable responses retry with backoff and Retry-After, an oversized
+  Retry-After sets a run-level cooldown, and after three consecutive rows
+  with no answer live lookups stop with two bounded probes. Deferred rows
+  stay unstamped for a later run. Rows that make no live lookup never use or
+  reset a breaker probe; only an answered lookup resets it. Retry-After
+  parsing, backoff and the run-level cooldown now live in
+  `musaeus/resilience.py` and are shared with the PR #392 `mb_enrich` work.
+- Checked: `tests/test_album_fill.py` and
+  `tests/test_resilience_is_shared.py` (185 passed), ruff, mypy; sandbox
+  end-to-end run of 6 tracks with default `run` exited 0. Album fill retried
+  live HTTP 503 and TLS-EOF replies and still finished OK. Full suite: 6,046
+  passed, 16 skipped (exit 0).
+
 ## [0.2.1] - 2026-11-29
 
 Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.
