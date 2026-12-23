@@ -97,6 +97,7 @@ from ..brackets import CLOSE, OPEN, base_title
 from ..context import RunContext, StageResult
 from ..db import SET_ASIDE_STATUSES
 from ..dedupe import ACTED_ON_SQL
+from ..dupe_handling import REVIEW, duplicate_handling
 from ..hasher import audio_hash
 from ..keep_rule import LENGTH_SLACK_S, keep_key
 from ..restore_script import PYTHON_RESTORE_HEADER, python_restore_call
@@ -1222,6 +1223,8 @@ class DupeResolverStage(BaseStage):
         This deliberately uses only the read-only connection and filesystem
         probes. New duplicate groups found earlier in a future run are unknown.
         """
+        if duplicate_handling() == REVIEW:
+            return [], "duplicate handling is set to review: copies stay in place for review"
         actions: list[dict[str, str]] = []
         moved: set[str] = set()
         reserved: set[Path] = set()
@@ -1765,6 +1768,48 @@ class DupeResolverStage(BaseStage):
             already_moved[source_key] = group_id
             logger.info("[dupe-resolver] moved %s -> %s", source, target)
 
+    @staticmethod
+    def _leave_for_review(
+        ctx: RunContext,
+        result: StageResult,
+        dry_run: bool,
+        groups: list[str],
+        live_exact_clusters: list[list[dict]],
+    ) -> StageResult:
+        """MUSAEUS_DUPLICATE_HANDLING=review: park groups for the desktop app.
+
+        No copy moves. Pending rows become 'review' so the app lists them and
+        the next run does not process the same group again.
+        """
+        parked = 0
+        if groups and not dry_run:
+            for gid in groups:
+                cur = ctx.conn.execute(
+                    f"UPDATE duplicates SET status = 'review' "
+                    f"WHERE group_id = ? AND {ACTED_ON_SQL}",
+                    (gid,),
+                )
+                parked += cur.rowcount
+            ctx.conn.commit()
+        if groups:
+            if dry_run:
+                result.notes.append(
+                    f"duplicate handling is 'review': [DRY RUN] {len(groups)} pending "
+                    "group(s) would wait for review; no files moved"
+                )
+            else:
+                result.notes.append(
+                    f"duplicate handling is 'review': {len(groups)} pending group(s) "
+                    f"parked for review ({parked} row(s)); no files moved"
+                )
+        if live_exact_clusters:
+            result.notes.append(
+                f"duplicate handling is 'review': {len(live_exact_clusters)} live "
+                "identical-copy cluster(s) left in place; no files moved"
+            )
+        ctx.record_stage(result)
+        return result
+
     def _resolve(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
         groups = _get_pending_groups(ctx.conn)
@@ -1783,6 +1828,9 @@ class DupeResolverStage(BaseStage):
             )
             ctx.record_stage(result)
             return result
+
+        if duplicate_handling() == REVIEW:
+            return self._leave_for_review(ctx, result, dry_run, groups, live_exact_clusters)
 
         batch_date = _batch_date(ctx)
         moved: list[dict] = []
