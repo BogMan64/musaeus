@@ -2,8 +2,8 @@
 """
 MUSAEUS — Playlist Stage
 
-Builds per-genre M3U8 playlists, per-decade Era_*.m3u8 lists, and
-All.m3u8 from the archive.
+Builds per-genre M3U8 playlists, per-decade Era_*.m3u8 lists, All.m3u8 and
+Non_HiRes.m3u8 (tracks not above CD quality) from the archive.
 
 Source priority:
   1. car_export_path  — if curator has already run (recommended)
@@ -25,6 +25,8 @@ import logging
 from collections import defaultdict
 from pathlib import Path
 
+from .. import choices
+from ..config import LOSSLESS_CODECS
 from ..context import RunContext, StageResult
 from ..editions import primary_genre
 from .base import BaseStage
@@ -39,6 +41,29 @@ _GENRE_MAP: dict[str, str] = {
     "Hip Hop": "Hip_Hop",
     "Psychedelic Rock": "Psychedelic_Rock",
 }
+
+
+def _as_int(value: object) -> int:
+    """An archive number as int, or 0 for missing or non-numeric values."""
+    try:
+        return int(value) if value else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _is_hi_res(codec: str | None, sample_rate: int | None, bit_depth: int | None) -> bool:
+    """True for a lossless track above CD quality.
+
+    Grey's cutoff (2026-12-23): Hi-Res is above CD, so a track is Hi-Res
+    when it is lossless, at CD rate or higher (44.1 kHz), AND either more
+    than 48 kHz or more than 16-bit. 24-bit at 44.1/48 kHz is Hi-Res.
+    Lossy codecs, anything below 44.1 kHz, 44.1/48 kHz at 16-bit or lower,
+    and tracks with neither value known count as non-Hi-Res.
+    """
+    if (codec or "").lower() not in LOSSLESS_CODECS:
+        return False
+    rate, depth = _as_int(sample_rate), _as_int(bit_depth)
+    return rate >= 44100 and (rate > 48000 or depth > 16)
 
 
 def _safe_genre(genre: str) -> str:
@@ -140,16 +165,24 @@ class PlaylistStage(BaseStage):
         # OriginalYearStage has run.
         cols = {r[1] for r in ctx.conn.execute("PRAGMA table_info(archive)")}
         year = "COALESCE(original_year, year)" if "original_year" in cols else "year"
+        live = "mb_live" if "mb_live" in cols else "0 AS mb_live"
+        depth = "bit_depth" if "bit_depth" in cols else "NULL AS bit_depth"
         rows = ctx.conn.execute(
             f"""
             SELECT file_path, car_export_path, audio_hash, genre, artist, title,
-                   {year} AS year
+                   {year} AS year, {live}, codec, sample_rate, {depth}
             FROM archive
             WHERE status = 'CATALOGUED'
               AND genre IS NOT NULL AND trim(genre) != ''
             ORDER BY genre, artist, title
             """
         ).fetchall()
+
+        filter_by = choices.playlist_filter()
+        if filter_by in ("studio", "live"):
+            want = 1 if filter_by == "live" else 0
+            rows = [r for r in rows if (1 if r["mb_live"] else 0) == want]
+            result.notes.append(f"playlist filter: {filter_by}")
 
         if not rows:
             result.notes.append("no catalogued files with genre — run Enrich first")
@@ -160,6 +193,7 @@ class PlaylistStage(BaseStage):
         genre_tracks: dict[str, list[tuple[str, str | None, str | None]]] = defaultdict(list)
         all_sources: dict[str, tuple[str | None, str | None]] = {}  # source→(artist,title)
         decade_tracks: dict[str, list[tuple[str, str | None, str | None]]] = defaultdict(list)
+        non_hires: list[tuple[str, str | None, str | None]] = []
         no_year = 0
         no_source = 0
 
@@ -199,6 +233,9 @@ class PlaylistStage(BaseStage):
                 decade_tracks[decade].append((source, artist, title))
             else:
                 no_year += 1
+
+            if not _is_hi_res(row["codec"], row["sample_rate"], row["bit_depth"]):
+                non_hires.append((source, artist, title))
 
         result.notes.append(f"genres found: {len(genre_tracks)}")
         result.notes.append(
@@ -244,8 +281,8 @@ class PlaylistStage(BaseStage):
                 return None
             return (Path("..") / rel).as_posix()  # "/" on Windows too: the car unit reads it
 
-        # Per-genre playlists
-        for genre, tracks in sorted(genre_tracks.items()):
+        # Per-genre playlists (unless the setup choice is No).
+        for genre, tracks in sorted(genre_tracks.items()) if choices.playlist_genres() else ():
             safe = _safe_genre(genre)
             out = playlist_dir / f"{safe}.m3u8"
             lines = ["#EXTM3U"]
@@ -279,68 +316,58 @@ class PlaylistStage(BaseStage):
             if changed:
                 result.files_changed += len(tracks)
 
-        # Per-decade era playlists. These re-list tracks already counted by the
-        # genre pass, so files_processed/files_changed are deliberately not
-        # incremented again — the counts stay a count of files, not of lines.
-        for decade, tracks in sorted(decade_tracks.items()):
-            out = playlist_dir / f"Era_{decade}.m3u8"
+        def _write_plain(out: Path, tracks: list[tuple[str, str | None, str | None]]) -> None:
+            """Write a list that re-lists tracks already counted (era, All, Non_HiRes).
+
+            These are not counted in files_processed/files_changed again: the
+            counts stay a count of files, not of lines. Nothing is written (or
+            reported) when no entry can be placed.
+            """
+            nonlocal written, unchanged
             lines = ["#EXTM3U"]
+            n = 0
             for source, artist, title in sorted(tracks, key=lambda t: t[0]):
                 rel = _make_rel(source)
                 if rel is None:
                     continue
                 lines.append(_extinf_line(artist, title, source))
                 lines.append(rel)
+                n += 1
+            if not n:
+                return
             content = "\n".join(lines) + "\n"
-
             if dry_run:
-                result.notes.append(f"  [DRY] {out.name}  ({len(tracks)} tracks)")
+                result.notes.append(f"  [DRY] {out.name}  ({n} tracks)")
+                return
+            self.produced.append(out)
+            if _write_if_changed(out, content):
+                ctx.log_event(
+                    "PLAYLIST_WRITTEN",
+                    file_path=str(out),
+                    new_value=f"{n} tracks",
+                    stage=self.NAME,
+                )
+                result.notes.append(f"  {out.name}  ({n} tracks)")
+                written += 1
             else:
-                self.produced.append(out)
-                if _write_if_changed(out, content):
-                    ctx.log_event(
-                        "PLAYLIST_WRITTEN",
-                        file_path=str(out),
-                        new_value=f"{len(tracks)} tracks",
-                        stage=self.NAME,
-                    )
-                    result.notes.append(f"  {out.name}  ({len(tracks)} tracks)")
-                    written += 1
-                else:
-                    unchanged += 1
+                unchanged += 1
+
+        # Per-decade era playlists.
+        for decade, tracks in sorted(decade_tracks.items()):
+            _write_plain(playlist_dir / f"Era_{decade}.m3u8", tracks)
 
         # All.m3u8 — every matched source once
         if all_sources:
-            out_all = playlist_dir / "All.m3u8"
-            all_lines = ["#EXTM3U"]
-            n_all = 0
-            for source in sorted(all_sources):
-                rel = _make_rel(source)
-                if rel is None:
-                    continue
-                artist, title = all_sources[source]
-                all_lines.append(_extinf_line(artist, title, source))
-                all_lines.append(rel)
-                n_all += 1
-            all_content = "\n".join(all_lines) + "\n"
+            _write_plain(
+                playlist_dir / "All.m3u8",
+                [(source, *all_sources[source]) for source in sorted(all_sources)],
+            )
 
-            if not n_all:
-                pass
-            elif dry_run:
-                result.notes.append(f"  [DRY] All.m3u8  ({n_all} tracks)")
-            else:
-                self.produced.append(out_all)
-                if _write_if_changed(out_all, all_content):
-                    ctx.log_event(
-                        "PLAYLIST_WRITTEN",
-                        file_path=str(out_all),
-                        new_value=f"{n_all} tracks",
-                        stage=self.NAME,
-                    )
-                    result.notes.append(f"  All.m3u8  ({n_all} tracks)")
-                    written += 1
-                else:
-                    unchanged += 1
+        # Non_HiRes.m3u8 — lossy, below CD rate, 44.1/48 kHz at 16-bit or less,
+        # or no sample rate and bit depth on record.
+        if non_hires:
+            result.notes.append(f"non-Hi-Res tracks: {len(non_hires)}")
+            _write_plain(playlist_dir / "Non_HiRes.m3u8", non_hires)
 
         if outside:
             result.notes.append(

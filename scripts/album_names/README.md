@@ -41,7 +41,8 @@ import `musaeus.artist_form`, and on the Desktop it could not.
 **A proposal never overwrites an album that is already set.** It answers
 "what goes in this empty field", not "what should this be". Re-running a CSV
 against rows a later pass already filled would otherwise replace real album
-names with guesses.
+names with guesses. A blank album, a playlist name, and the whole-name
+placeholders `Unknown` and `Unknown Album` count as empty.
 
 ## Retrying only the rows a service failed to answer
 

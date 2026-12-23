@@ -51,7 +51,7 @@ try:
 except ImportError:
     _HAVE_RAPIDFUZZ = False
 
-from ..brackets import BRACKETED, CLOSE, OPEN, base_title
+from ..brackets import BRACKETED, CLOSE, OPEN, base_title, part_numbers
 from ..canon import ArtistCanon
 from ..context import RunContext, StageResult
 from .base import BaseStage, StageError
@@ -81,6 +81,9 @@ STRIP_WORDS: tuple[str, ...] = (
     "stereo",
     "demo",
     "karaoke",
+    "rerecorded",
+    "re-recorded",
+    "re-recording",
 )
 
 # Brackets containing ONLY version words (+ optional year/digits/punctuation)
@@ -99,6 +102,13 @@ _LABELS = r"|".join(re.escape(w) for w in sorted(LABEL_WORDS, key=len, reverse=T
 _VERSION_BRACKET_WORDS = re.compile(
     rf"[{OPEN}]\s*(?:(?:19|20)\d{{2}}\s+)?(?:{_LABELS})(?:[\s\d,./+-]+(?:{_LABELS}))*"
     rf"[\s\d,./+-]*[{CLOSE}]",
+    re.IGNORECASE,
+)
+#: A bracket whose LAST word names a version, even when it also names who
+#: made it: "(Mocean Worker Remix)", "(Single Version)", "(2011 Remaster)".
+#: The version word must end the bracket: "(Live And Let Die)" is a title.
+_VERSION_END_BRACKET = re.compile(
+    rf"[{OPEN}][^{OPEN}{CLOSE}]*\b(?:{_LABELS})\s*[{CLOSE}]",
     re.IGNORECASE,
 )
 #: The same label as a " - " suffix: "Song - 2011 Remaster", "Song - Original".
@@ -140,6 +150,10 @@ def _has_live_marker(raw_title: str) -> bool:
 # differed only by "-" against "/" (the file name could not hold "/"), and one
 # pair was 1.3 s apart. The length tolerance is the keep rule's own, 2 s.
 _SAME_TAKE_SECONDS = 2.0
+#: A title that is a shorter wording of another title ("Don't Pull Your Love"
+#: against "Don't Pull Your Love Out On Me Baby") is only the same recording
+#: at about the same length.
+TITLE_EXTENSION_SECONDS = 10.0
 
 
 def _same_take(a: dict, b: dict) -> bool:
@@ -451,6 +465,7 @@ def _strip_title_qualifiers(s: str) -> str:
     """Remove version/edition brackets and suffixes, and bare STRIP_WORDS, from a title."""
     # Brackets first: "Song - Original (Live)" ends in its suffix only once the
     # bracket is gone (Codex review of #232, round 3).
+    s = _VERSION_END_BRACKET.sub(" ", s)
     s = _VERSION_BRACKET_WORDS.sub(" ", s)
     s = VERSION_SUFFIX.sub("", s)
     s = _YEAR_BRACKET_RE.sub(" ", s)
@@ -543,11 +558,20 @@ _NOT_THE_SONG_RE = re.compile(r"\bimprovis|\bmedley|\breprise\b", re.IGNORECASE)
 _FROM_BRACKET = re.compile(rf"[{OPEN}]\s*from\s[^{CLOSE}]*[{CLOSE}]", re.IGNORECASE)
 
 
+#: "brokenhearted" and "broken heart" name the same word; "a"/"the" inside a
+#: title do not change which song it is.
+_HEARTED = re.compile(r"\b(\w+)hearted\b", re.IGNORECASE)
+_ARTICLE_WORD = re.compile(r"\b(?:a|an|the)\b", re.IGNORECASE)
+
+
 def _song_key(title: str) -> str:
     """The song a title names: every bracket and version ending set aside, a
     part kept ("Song (Part 2)" is "Song - Part 2"), a guest after the title
     left off, "&" read as "and"."""
-    return _normalise(_FEAT_TAIL.sub("", base_title(title or "")))
+    key = _normalise(_FEAT_TAIL.sub("", base_title(title or "")))
+    key = _HEARTED.sub(r"\1 heart", key)
+    key = _ARTICLE_WORD.sub(" ", key)
+    return re.sub(r"\s+", " ", key).strip()
 
 
 def _from_work(title: str) -> str:
@@ -560,18 +584,49 @@ def _same_song(title_a: str, title_b: str) -> bool:
     demo, remix, re-recording and guest versions are all duplicates; the keep
     rule picks the copy). Never two parts, two classical movements or works,
     or a medley or reprise against the song. A classical title is left to the
-    piece rules: its brackets can name the movement, "BWV 846 - I. (Prelude)"."""
+    piece rules: its brackets can name the movement, "BWV 846 - I. (Prelude)".
+
+    A "(From <work>)" bracket has to agree when both sides carry one, and
+    when only one side carries it the title must name that work ("The Pink
+    Panther Theme" vs "The Pink Panther Theme (From The Pink Panther)");
+    "Main Theme" and "Air" still do not match a piece from a named work.
+    """
     if any(_catalogues(t) or _movements(t) for t in (title_a, title_b)):
         return False
     key = _song_key(title_a)
-    return (
-        bool(key)
+    if not (
+        key
         and key == _song_key(title_b)
         and bool(_NOT_THE_SONG_RE.search(title_a or ""))
         == bool(_NOT_THE_SONG_RE.search(title_b or ""))
-        and _from_work(title_a) == _from_work(title_b)
         and not _is_different_piece(title_a, title_b)
-    )
+    ):
+        return False
+    from_a, from_b = _from_work(title_a), _from_work(title_b)
+    if from_a and from_b and from_a != from_b:
+        return False
+    if bool(from_a) != bool(from_b):
+        work_words = set((from_a or from_b).split()) - {"from", "the", "a", "an", "and"}
+        if not (set(key.split()) & work_words):
+            return False
+    return True
+
+
+def _title_extends(title_a: str, title_b: str) -> bool:
+    """True when one title is a whole-word opening of the other.
+
+    Both sides must keep the same part numbers, and the shorter wording needs
+    at least three words and twelve characters: "Love" is not "Love Story".
+    """
+    if any(_catalogues(t) or _movements(t) for t in (title_a, title_b)):
+        return False
+    if part_numbers(base_title(title_a)) != part_numbers(base_title(title_b)):
+        return False
+    ka, kb = _song_key(title_a), _song_key(title_b)
+    if not ka or not kb or ka == kb:
+        return False
+    short, long_ = sorted((ka, kb), key=len)
+    return len(short) >= 12 and len(short.split()) >= 3 and long_.startswith(short + " ")
 
 
 def _without_artist_prefix(norm_title: str, norm_artist: str) -> str:
@@ -702,13 +757,18 @@ class NearDupeStage(BaseStage):
         # move one of them (Codex review of #255).
         kept_by_person: set[str] = set().union(*keep_both)
 
-        # Bucket tracks by canonical artist
+        # Bucket tracks by canonical artist family: one act's folder variants
+        # ("Isham Jones & His Orchestra" / "Isham Jones Orchestra", "Henry
+        # Mancini" / "Henry Mancini & His Orchestra") must meet even when no
+        # plain-name bucket exists.
+        from ..artist_form import act_family_name
+
         artist_buckets: dict[str, list[dict]] = {}
         canonical_of_key: dict[str, str] = {}
         for row in rows:
             raw_artist = row["artist"].strip()
             canonical = artist_canon.resolve(raw_artist) or raw_artist
-            key = _normalise(canonical)
+            key = _normalise(act_family_name(canonical))
             canonical_of_key.setdefault(key, canonical)
             bucket = artist_buckets.setdefault(key, [])
             bucket.append(dict(row))
@@ -768,6 +828,12 @@ class NearDupeStage(BaseStage):
             # No length is not one length (CodeRabbit review of #257).
             if cross and not same and (min(da, db) <= 0 or abs(da - db) > _COLLAB_SECONDS):
                 continue
+            extended = (
+                not same
+                and min(da, db) > 0
+                and abs(da - db) <= TITLE_EXTENSION_SECONDS
+                and _title_extends(a["title"], b["title"])
+            )
 
             # Skip if the two are already an exact pair
             if exact_groups.get(a["file_path"], set()) & exact_groups.get(b["file_path"], set()):
@@ -834,7 +900,7 @@ class NearDupeStage(BaseStage):
                 fuzz.ratio(title_a, bare_b),
                 fuzz.ratio(bare_a, bare_b),
             )
-            if same:
+            if same or extended:
                 score = 100
             elif score < TITLE_THRESHOLD and not piece:
                 # The same song with and without its guest named: "Smooth (feat.

@@ -13,8 +13,8 @@ Pipeline commands:
     run --full       Older short chain: catalogue + Normalize → Forge → Tagger
                      (no duplicates, no filing)
     run --maintain   Run the maintenance pipeline (Ghost→Health→Normalize→Enrich→MBEnrich→NearDupe)
-    start            Guided first run: setup if needed, preflight, the inbox,
-                     archival-only or archival+Lossless, summary, one confirm
+    start            Guided first run: setup if needed, preflight, the input
+                     folder, editions, summary, one confirm
     dry-run          Preview the default pipeline without any mutations
     ingest           Run Ingest stage only
     sentinel         Run Sentinel stage only
@@ -53,6 +53,8 @@ Pipeline commands:
     genre-suggest    Suggest genres from MusicBrainz + Wikipedia (sheet on the Desktop);
                      `genre-suggest apply SHEET` loads the rows you approved into MasterLaw
     original-year    recover each recording's first release year from MusicBrainz
+    backfill-bit-depth  Fill archive.bit_depth from ffprobe for lossless rows probed
+                     before the column existed (dry run; --apply writes)
     neardupe         Metadata-based near-duplicate detection
     acousticid       Acoustic fingerprint dedup via fpcalc + AcousticID API
     transcode        Lossless → 256k AAC export via ffmpeg
@@ -63,6 +65,8 @@ Pipeline commands:
 Review commands:
     dedupe           Interactive duplicate review console
     health-report    Show validation issues summary
+    cover-ocr        Read albumless cover art with OCR (read-only report)
+    discography-gaps Find albums missing from the vault, write MetaData/Wanted/Discography_Gap.csv
     status           Show library status
     runs             List recent pipeline runs
     lock             Who is running MUSAEUS and who holds the masters lock
@@ -115,6 +119,8 @@ Examples:
     musaeus dedupe --auto
     musaeus dedupe --sheet decided.csv            # dry run; add --execute to move
     musaeus health-report
+    musaeus cover-ocr
+    musaeus cover-ocr --json
     musaeus status
 """
 
@@ -133,6 +139,7 @@ from pathlib import Path
 from . import __version__
 from .config import AUDIO_EXTENSIONS, VaultRootMissing, get_config
 from .context import RunContext, StageResult, elision, head_with_remainder
+from .cover_ocr import MIN_SCORE, OcrUnavailable, propose_albums, scan_albumless
 from .db import open_db, open_existing_db, snapshot_db_before_wipe
 from .handoff import act_of, problem_summary, write_act_handoff, write_handoff_doc
 from .run_records import RunLog, count_problems, filed_this_run, write_problems_tsv
@@ -1391,7 +1398,142 @@ def _cmd_health_report() -> int:
     return 0
 
 
+# ── Cover-art OCR command ─────────────────────────────────────────────────────
+
+
+def _cmd_cover_ocr(args) -> int:
+    """Read albumless cover art with OCR. Read-only: prints a report, writes nothing."""
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
+    try:
+        min_score = getattr(args, "min_score", MIN_SCORE)
+        report = scan_albumless(
+            conn,
+            limit=int(getattr(args, "limit", 0) or 0),
+            ids=getattr(args, "ids", None) or None,
+            min_score=MIN_SCORE if min_score is None else float(min_score),
+        )
+        if getattr(args, "propose_albums", False):
+            # Explicit request: ask the network gateway for this lookup only,
+            # scoped so the policy is restored on exit (as scoped commands do).
+            from .network_policy import NetworkDenied, NetworkPolicy, policy
+
+            print(
+                "Looking up album names on MusicBrainz "
+                "(network allowed for this command only)...",
+                file=sys.stderr,
+            )
+            try:
+                with policy(NetworkPolicy.ALLOWED):
+                    propose_albums(report)
+            except NetworkDenied as exc:
+                print(f"ERROR: album lookup refused: {exc}", file=sys.stderr)
+                return 2
+    except (OcrUnavailable, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except sqlite3.Error as exc:
+        print(f"ERROR: could not read the catalogue: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+
+    print(report.render_json() if getattr(args, "json", False) else report.render())
+    return 0
+
+
 # ── Review report command ─────────────────────────────────────────────────────
+
+
+def _cmd_discography_gaps(args) -> int:
+    """Run the discography-gap check and write its CSV to MetaData/Wanted.
+
+    The script asks the network gateway itself for permission (scoped, via
+    `allow_network`) and writes nothing but the CSV. The default output sits
+    beside the other wanted lists.
+    """
+    import subprocess
+    from pathlib import Path
+
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    script = (
+        Path(__file__).resolve().parent.parent
+        / "scripts"
+        / "discography"
+        / "discography_gaps.py"
+    )
+    if not script.is_file():
+        print(
+            f"ERROR: {script} not found -- discography-gaps runs from the source checkout.",
+            file=sys.stderr,
+        )
+        return 2
+    out = (
+        Path(args.out).expanduser()
+        if getattr(args, "out", None)
+        else cfg.meta_dir / "Wanted" / "Discography_Gap.csv"
+    )
+    cmd = [sys.executable, str(script), "--out", str(out)]
+    if getattr(args, "dry_run", False):
+        cmd.append("--dry-run")
+    if getattr(args, "limit", 0):
+        cmd += ["--limit", str(args.limit)]
+    if getattr(args, "min_albums", None) is not None:
+        cmd += ["--min-albums", str(args.min_albums)]
+    if getattr(args, "min_tracks", None) is not None:
+        cmd += ["--min-tracks", str(args.min_tracks)]
+    return subprocess.run(cmd, check=False).returncode
+
+
+def _cmd_backfill_bit_depth(args) -> int:
+    """Fill archive.bit_depth from ffprobe. Dry run unless --apply."""
+    from .backfill_bit_depth import backfill_bit_depth
+
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    apply = bool(getattr(args, "apply", False))
+    if apply:
+        if not cfg.vault_root.exists() or not cfg.db_path.is_file():
+            print(
+                f"ERROR: no catalogue at {cfg.db_path} (nothing was created).",
+                file=sys.stderr,
+            )
+            return 2
+        conn = open_db(cfg.db_path)
+    else:
+        conn, code = _open_readonly_catalogue(cfg)
+        if conn is None:
+            return code
+    try:
+        summary = backfill_bit_depth(conn, apply=apply)
+    finally:
+        conn.close()
+    print(f"Bit-depth backfill ({'apply' if apply else 'dry run'})")
+    print(f"  Lossless rows with no bit depth: {summary['rows']:,}")
+    print(f"  {'Filled' if apply else 'Would fill'}: {summary['filled']:,}")
+    if summary["missing"]:
+        print(f"  File not on disk: {summary['missing']:,}")
+    if summary["errors"]:
+        print(f"  ffprobe gave no bit depth: {summary['errors']:,}")
+    if apply:
+        print("  Archive updated.")
+    else:
+        print("  Nothing written. Run 'musaeus backfill-bit-depth --apply' to write the values.")
+    return 0
 
 
 def _cmd_db_tune() -> int:
@@ -2120,10 +2262,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     # ── setup wizard ──────────────────────────────────────────────────────────
-    sub.add_parser("setup", help="Run the setup wizard (paths + API keys)")
+    sub.add_parser(
+        "setup", help="Run the setup wizard (paths, editions, duplicates, backup, API keys)"
+    )
     sub.add_parser(
         "start",
-        help="Guided run: preflight, the inbox, archival-only or archival+Lossless, "
+        help="Guided run: preflight, the input folder, the editions from `musaeus setup`, "
         "then a summary and one confirm",
     )
     sub.add_parser("reset", help="Wipe DB for a fresh start (confirms before deleting)")
@@ -2376,6 +2520,18 @@ def _build_parser() -> argparse.ArgumentParser:
     mb_p = sub.add_parser("mb-enrich", help="MusicBrainz artist + release MBID enrichment")
     mb_p.add_argument("--dry-run", action="store_true", help="Show what would change, no DB writes")
 
+    # backfill-bit-depth
+    bd_p = sub.add_parser(
+        "backfill-bit-depth",
+        help="Fill archive.bit_depth from ffprobe for lossless rows probed "
+        "before the column existed (dry run; --apply writes)",
+    )
+    bd_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write the probed bit-depth values to the archive (default: dry run)",
+    )
+
     # original-year
     oy_p = sub.add_parser(
         "original-year",
@@ -2449,6 +2605,57 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # health-report
     sub.add_parser("health-report", help="Print validation issues summary")
+
+    # cover-ocr
+    cover_ocr_p = sub.add_parser(
+        "cover-ocr", help="Read albumless cover art with OCR (read-only report)"
+    )
+    cover_ocr_p.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    cover_ocr_p.add_argument(
+        "--limit", type=int, default=0, metavar="N", help="Check at most N tracks"
+    )
+    cover_ocr_p.add_argument(
+        "--id",
+        dest="ids",
+        action="append",
+        type=int,
+        default=None,
+        metavar="ID",
+        help="Check only this archive id (repeatable)",
+    )
+    cover_ocr_p.add_argument(
+        "--min-score",
+        type=float,
+        default=MIN_SCORE,
+        metavar="SCORE",
+        help="Drop OCR lines below this confidence (default: 0.5)",
+    )
+    cover_ocr_p.add_argument(
+        "--propose-albums",
+        action="store_true",
+        help="Ask MusicBrainz about the album-like cover text and propose album names",
+    )
+
+    # discography-gaps
+    dg_p = sub.add_parser(
+        "discography-gaps",
+        help="List studio albums you own nothing from (read-only; writes one CSV)",
+    )
+    dg_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Resolve eligibility only; no network request",
+    )
+    dg_p.add_argument(
+        "--limit", type=int, default=0, metavar="N", help="Ask about at most N artists (0 = all)"
+    )
+    dg_p.add_argument("--min-albums", type=int, default=None, help="Minimum albums an artist owns")
+    dg_p.add_argument("--min-tracks", type=int, default=None, help="Minimum tracks an artist owns")
+    dg_p.add_argument(
+        "--out",
+        metavar="PATH",
+        help="CSV path (default: MetaData/Wanted/Discography_Gap.csv)",
+    )
 
     # rebuild-db
     rebuild_p = sub.add_parser(
@@ -2870,8 +3077,8 @@ def _start_pipeline() -> int:
     return _run_pipeline(DEFAULT_PIPELINE, dry_run=False, stash={"various_artists_no_mb": True})
 
 
-def _start_build_lossless() -> int:
-    """Refresh ALAC_Library from the masters, after the run.
+def _start_build_edition(name: str) -> int:
+    """Refresh one edition from the masters, after the run.
 
     A separate process, as the console starts it. In-process, the build's
     re-exec under systemd-inhibit would replay `musaeus start` and ask the
@@ -2880,7 +3087,7 @@ def _start_build_lossless() -> int:
     import subprocess
 
     return subprocess.run(
-        [sys.executable, "-m", "musaeus.cli", "edition-build", "lossless"],
+        [sys.executable, "-m", "musaeus.cli", "edition-build", name],
         check=False,
     ).returncode
 
@@ -2899,7 +3106,7 @@ def _cmd_start() -> int:
     return run_start(
         preflight=_start_preflight,
         run_pipeline=_start_pipeline,
-        build_lossless=_start_build_lossless,
+        build_edition=_start_build_edition,
     )
 
 
@@ -3212,6 +3419,15 @@ def main() -> None:
 
         elif command == "health-report":
             sys.exit(_cmd_health_report())
+
+        elif command == "cover-ocr":
+            sys.exit(_cmd_cover_ocr(args))
+
+        elif command == "discography-gaps":
+            sys.exit(_cmd_discography_gaps(args))
+
+        elif command == "backfill-bit-depth":
+            sys.exit(_cmd_backfill_bit_depth(args))
 
         elif command == "rebuild-db":
             from .rebuild import cmd_rebuild_db

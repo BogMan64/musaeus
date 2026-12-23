@@ -68,13 +68,15 @@ from datetime import datetime, timezone
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .. import choices
+from ..album_rules import FILLABLE_NO_ALBUM_SQL, register_album_rules
 from ..brackets import BRACKETED, CLOSE, OPEN, strip_bracketed
 from ..context import RunContext, StageResult
+from ..cover_ocr import album_from_cover
 from ..db import ensure_columns
 from ..net import user_agent
+from ..network_policy import NetworkDenied, redact
 from ..network_policy import check as _network_check
-from ..network_policy import redact
-from ..playlist_album import is_playlist_album
 from .acousticid import _pick_matching_recording
 from .base import BaseStage
 from .normalize import stored_album
@@ -879,12 +881,12 @@ def _ensure_columns(conn) -> None:  # type: ignore[type-arg]
 #: (_playlist_rule): this said `LIKE 'My playlist%'`, which missed a name
 #: ending in "Playlist" that the rest of MUSAEUS treats as one (review of
 #: slice A).
-NO_ALBUM_SQL = "(album IS NULL OR TRIM(album)='' OR is_playlist_album(album))"
+NO_ALBUM_SQL = FILLABLE_NO_ALBUM_SQL
 
 
 def _playlist_rule(conn) -> None:  # type: ignore[no-untyped-def]
     """Make playlist_album.is_playlist_album callable from this connection's SQL."""
-    conn.create_function("is_playlist_album", 1, is_playlist_album, deterministic=True)
+    register_album_rules(conn)
 
 
 _CANDIDATES = (
@@ -938,6 +940,10 @@ class AlbumFillStage(BaseStage):
 
     def _fill(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
+        if not choices.album_fill_enabled():
+            result.notes.append("album fill is off (MUSAEUS_ALBUM_FILL=no)")
+            ctx.record_stage(result)
+            return result
         if dry_run:
             n, what = self.plan_candidates(ctx.conn, ctx.config)
             result.files_processed = n
@@ -1004,6 +1010,26 @@ class AlbumFillStage(BaseStage):
                 )
                 if _live_only(groups) and album is None:
                     reason = "a live recording: no studio album by name"
+                # Cover art next: the words printed on the cover, confirmed
+                # against MusicBrainz. It runs before the text sources because
+                # it describes this file, not merely a song with the same
+                # name. No cover, no OCR engine or no readable text simply
+                # moves on to the sources below.
+                if album is None and text_ok:
+                    try:
+                        named, cover_reason = album_from_cover(
+                            row["file_path"], artist, title
+                        )
+                    except NetworkDenied:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 -- one source failed, keep going
+                        named, cover_reason = (
+                            None,
+                            f"cover OCR lookup failed: {type(exc).__name__}",
+                        )
+                    if named:
+                        album, reason = named, cover_reason
+                        source, answered = "cover_ocr", True
                 if album is None and text_ok and dg_key and dg_secret:
                     time.sleep(_DISCOGS_RATE_S)
                     album, reason = _confirmed(

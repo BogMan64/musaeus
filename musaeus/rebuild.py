@@ -193,6 +193,7 @@ def rebuild_archive_from_events(conn: sqlite3.Connection, *, dry_run: bool = Fal
                         "duration",
                         "bitrate",
                         "sample_rate",
+                        "bit_depth",
                         "channels",
                         "codec",
                     ):
@@ -257,6 +258,7 @@ def rebuild_archive_from_events(conn: sqlite3.Connection, *, dry_run: bool = Fal
         "duration",
         "bitrate",
         "sample_rate",
+        "bit_depth",
         "channels",
         "codec",
         "status",

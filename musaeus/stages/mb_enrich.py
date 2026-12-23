@@ -51,6 +51,7 @@ from ..db import (
 )
 from ..net import user_agent
 from ..network_policy import check as _network_check
+from ..track_numbers import keep_track_numbers
 from .base import NO_VERIFICATION, BaseStage, VerifyResult
 from .enrich import _clean_artist_for_lookup
 
@@ -82,6 +83,10 @@ def _ensure_columns(conn) -> None:  # type: ignore[type-arg]
             ("mb_artist_name", "TEXT"),
             ("mb_release_id", "TEXT"),
             ("mb_enriched_at", "TEXT"),
+            # Track/disc position from MusicBrainz, only when setup says to
+            # keep numbers (musaeus/track_numbers.py). NULL until asked.
+            ("mb_track_number", "INTEGER"),
+            ("mb_disc_number", "INTEGER"),
         ),
     )
 
@@ -279,6 +284,37 @@ def _search_release(artist_mbid: str, album_name: str) -> str | None:
 # ── Stage ─────────────────────────────────────────────────────────────────────
 
 
+def _fold_title(text: str) -> str:
+    """Song titles folded to letters and digits, for a match across sites."""
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
+
+
+def _release_track_numbers(release_mbid: str) -> dict[str, tuple[int, int | None]]:
+    """Track and disc number by folded song title on one MusicBrainz release.
+
+    Raises LookupUnavailable when MusicBrainz cannot be asked (an outage is
+    not "no tracks"). A non-numeric track marker ("A1") is skipped.
+    """
+    try:
+        data = _mb_get(f"release/{release_mbid}", {"inc": "recordings"})
+    except Exception as exc:
+        raise LookupUnavailable(str(exc)) from exc
+    out: dict[str, tuple[int, int | None]] = {}
+    for index, medium in enumerate(data.get("media") or [], 1):
+        pos = medium.get("position")
+        disc = int(pos) if isinstance(pos, int) or (isinstance(pos, str) and pos.isdigit()) else index
+        for track in medium.get("tracks") or []:
+            number = str(track.get("number") or "").split("/")[0].strip()
+            rec = track.get("recording") or {}
+            name = str(track.get("title") or rec.get("title") or "")
+            if not number.isdigit() or int(number) <= 0 or not name:
+                continue
+            key = _fold_title(name)
+            if key and key not in out:
+                out[key] = (int(number), disc)
+    return out
+
+
 class MBEnrichStage(BaseStage):
     """
     MBEnrich — MusicBrainz artist + release MBID lookup for CATALOGUED files.
@@ -357,7 +393,8 @@ class MBEnrichStage(BaseStage):
         try:
             rows = ctx.conn.execute(
                 """
-                SELECT file_path, artist, album
+                SELECT file_path, artist, album, title, mb_release_id,
+                       mb_track_number, mb_disc_number
                 FROM archive
                 WHERE status = 'CATALOGUED'
                   AND (mb_enriched_at IS NULL OR :force)
@@ -370,7 +407,10 @@ class MBEnrichStage(BaseStage):
             # mb_artist_id column doesn't exist yet (dry-run before first real run)
             rows = ctx.conn.execute(
                 """
-                SELECT file_path, artist, album
+                SELECT file_path, artist, album, title,
+                       NULL AS mb_release_id,
+                       NULL AS mb_track_number,
+                       NULL AS mb_disc_number
                 FROM archive
                 WHERE status = 'CATALOGUED'
                   AND artist IS NOT NULL AND trim(artist) != ''
@@ -393,11 +433,15 @@ class MBEnrichStage(BaseStage):
         # Per-artist+album cache: (artist_mbid, album_lower) → release_mbid | None
         release_cache: dict[tuple[str, str], str | None] = {}
         release_unasked: set[tuple[str, str]] = set()  # MusicBrainz down for these, this run
+        # Track positions by release MBID, only when numbers are wanted.
+        release_tracks: dict[str, dict[str, tuple[int, int | None]]] = {}
+        release_tracks_unasked: set[str] = set()
 
         cache_hits = 0
         unavailable = 0
         found_artists = 0
         found_releases = 0
+        found_tracks = 0
         not_found = 0
         would_query_artists: set[str] = set()
 
@@ -535,6 +579,35 @@ class MBEnrichStage(BaseStage):
             if mb_release_id:
                 found_releases += 1
 
+            track_no: int | None = None
+            disc_no: int | None = None
+            title = (row["title"] or "").strip()
+            if (
+                not dry_run
+                and keep_track_numbers()
+                and mb_release_id
+                and row["mb_track_number"] is None
+                and title
+            ):
+                if (
+                    mb_release_id not in release_tracks
+                    and mb_release_id not in release_tracks_unasked
+                ):
+                    time.sleep(_RATE_LIMIT_S)
+                    try:
+                        release_tracks[mb_release_id] = _release_track_numbers(mb_release_id)
+                    except LookupUnavailable as exc:
+                        release_tracks_unasked.add(mb_release_id)
+                        logger.warning(
+                            "[mb_enrich] release tracks refused for %s: %s", mb_release_id, exc
+                        )
+                if mb_release_id in release_tracks:
+                    track_no, disc_no = release_tracks[mb_release_id].get(
+                        _fold_title(title), (None, None)
+                    )
+                    if track_no:
+                        found_tracks += 1
+
             result.files_changed += 1
 
             if not dry_run:
@@ -544,7 +617,9 @@ class MBEnrichStage(BaseStage):
                        SET mb_artist_id=?,
                            mb_artist_name=?,
                            mb_release_id=CASE WHEN ? THEN ? ELSE mb_release_id END,
-                           mb_enriched_at=?
+                           mb_enriched_at=?,
+                           mb_track_number=COALESCE(?, mb_track_number),
+                           mb_disc_number=COALESCE(?, mb_disc_number)
                      WHERE file_path=?
                     """,
                     (
@@ -556,6 +631,8 @@ class MBEnrichStage(BaseStage):
                         1 if release_asked else 0,
                         mb_release_id,
                         now if release_asked else None,
+                        track_no,
+                        disc_no,
                         fp,
                     ),
                 )
@@ -577,6 +654,8 @@ class MBEnrichStage(BaseStage):
         result.notes.append(f"{prefix} {found_artists} artist(s) with MusicBrainz MBID.")
         if found_releases:
             result.notes.append(f"  {found_releases} release MBID(s) found.")
+        if found_tracks:
+            result.notes.append(f"  {found_tracks} track number(s) found.")
         if not_found:
             result.notes.append(f"  {not_found} artist(s) not found on MusicBrainz.")
         if unavailable:

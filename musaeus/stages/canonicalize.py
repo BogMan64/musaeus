@@ -474,6 +474,19 @@ def _append_tunemymusic_row_to(csv_path: Path, row: dict) -> None:
 
     remember_tunemymusic_track(csv_path, title, artist)
 
+    # The per-reason list under MetaData/Wanted/ (CSV, plus a playlist only
+    # when the vault file exists). Gated by MUSAEUS_REASON_PLAYLISTS inside.
+    from ..wanted_list import write_reason_entry
+
+    write_reason_entry(
+        csv_path,
+        title,
+        artist,
+        album,
+        str(row.get("reason") or ""),
+        str(row.get("file_path") or ""),
+    )
+
 
 def want_track(csv_path: Path, row: dict, reason: str) -> bool:
     """Put a track on the wanted list (TuneMyMusic.csv), by its tags, once.

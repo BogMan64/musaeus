@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import choices
 from .duration import REENCODE_TOLERANCE_SEC, tolerance_for
 from .editions import CAR, LOSSLESS
 
@@ -748,14 +749,15 @@ def aac_settings(noise: bool) -> str:
     beds = " ".join(
         f"{c}={NOISE_LEVELS_DB[c]:+g}/{NOISE_SEEDS[c]}" for c in sorted(NOISE_LEVELS_DB)
     )
-    return f"{made} noise {beds} bed={NOISE_BED_LUFS:g}"
+    return f"{made} noise {beds} bed={NOISE_BED_LUFS:g} pct={choices.car_masking_percent():g}"
 
 
 def noise_bed_lufs() -> float:
     """The loudness of the three noise beds together, under every car song."""
-    return 10 * math.log10(
+    bed = 10 * math.log10(
         sum(10 ** ((NOISE_BED_LUFS + NOISE_LEVELS_DB[c]) / 10) for c in NOISE_LEVELS_DB)
     )
+    return bed + choices.car_masking_gain_db()
 
 
 #: How far under the noise bed the quietest moment of a car copy may read
@@ -865,12 +867,13 @@ def aac_filter(
     if peaks_to is not None:
         # A copy of the encoder's input, measured per 100 ms and dropped.
         tap = f",asplit=2[out][tap];[tap]{_window_peak_filters(rate, peaks_to)},anullsink"
-    if not noise:
+    if not noise or not choices.car_masking_active():
         return f"{music},{limit}{tap or '[out]'}"
     length = int(seconds) + 2
+    adjust = choices.car_masking_gain_db()
     beds = ";".join(
         f"anoisesrc=colour={c}:sample_rate={rate}:seed={NOISE_SEEDS[c]}:duration={length},"
-        f"volume={noise_gain_db(c):.2f}dB[n{c[0]}]"
+        f"volume={noise_gain_db(c) + adjust:.2f}dB[n{c[0]}]"
         for c in ("brown", "pink", "white")
     )
     return (
