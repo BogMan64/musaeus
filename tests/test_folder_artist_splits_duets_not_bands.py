@@ -98,6 +98,12 @@ def test_a_backed_credit_files_under_the_lead():
     assert folder_artist("Janis Joplin, Big Brother & The Holding Company") == "Janis Joplin"
 
 
+def test_a_credit_list_with_an_ampersand_is_not_a_band_name():
+    """Nelly, Paul Wall, Ali & Gipp is a credit list, not Earth, Wind & Fire:
+    the Gipp credit must not protect it from filing under Nelly."""
+    assert folder_artist("Nelly, Paul Wall, Ali & Gipp") == "Nelly"
+
+
 def test_a_band_whose_own_name_has_commas_is_never_taken_apart():
     # The head is a single word in every one of these, which is what tells a
     # member list from a backing credit.

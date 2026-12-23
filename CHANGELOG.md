@@ -7,11 +7,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
-## [Unreleased] - 2026-12-21
+## [Unreleased] - 2026-12-22
 
-### Changed
+### Fixed
 
-- 2026-12-23: Removed the 302 catalogued tracks listed in `/home/grey/Desktop/Remove from Library` from MUSAEUS and deleted all 303 Desktop M4A files (including the unmatched 5th Dimension file). Backups: `_db_backups/musaeus_pre_remove_from_library_20261223.db` and `hash_index_pre_remove_from_library_20261223.db` (both integrity ok). `delete_reviewed_tracks.py --execute`: 302 files, 302 archive rows, 302 hashes denied, 196 emptied folders; archive 7,685 rows (7,684 CATALOGUED), DB and ledger integrity ok. No code changed.
+- Duplicate checks now fold artist act families: backing-group spellings
+  ("Henry Mancini" / "Henry Mancini & His Orchestra", "Isham Jones & His
+  Orchestra" / "Isham Jones Orchestra", "Royal Philharmonic Concert
+  Orchestra" / "Royal Philharmonic Orchestra", "The West End Orchestra &
+  Singers" / "The West End Orchestra") and possessive band names ("Junior
+  Wells" / "Junior Wells' Chicago Blues Band With Buddy Guy") are compared
+  together in NearDupe, possible-dupes and the doctor's "one act, two
+  spellings" check. Person-folder hierarchies are not reported as duplicate
+  folders.
+- NearDupe and possible-dupes catch a shortened title ("Don't Pull Your
+  Love" against "Don't Pull Your Love Out On Me Baby (Rerecorded)") at
+  about one length, a remix bracket naming its remixer ("(Mocean Worker
+  Remix)"), re-recorded labels, and "brokenhearted"/"broken heart" title
+  folds. A "(From ...)" bracket now matches when the song title itself
+  names the work ("The Pink Panther Theme").
+- `folder_artist` now files a comma credit list with an ampersand under its
+  lead act ("Nelly, Paul Wall, Ali & Gipp" -> "Nelly") while keeping band
+  names such as Earth, Wind & Fire and Crosby, Stills & Nash whole.
 
 ### Added
 
@@ -24,6 +41,7 @@ month, newest first, and name the pull requests. The full record is
 
 ### Changed
 
+- 2026-12-23: Removed the 302 catalogued tracks listed in `/home/grey/Desktop/Remove from Library` from MUSAEUS and deleted all 303 Desktop M4A files (including the unmatched 5th Dimension file). Backups: `_db_backups/musaeus_pre_remove_from_library_20261223.db` and `hash_index_pre_remove_from_library_20261223.db` (both integrity ok). `delete_reviewed_tracks.py --execute`: 302 files, 302 archive rows, 302 hashes denied, 196 emptied folders; archive 7,685 rows (7,684 CATALOGUED), DB and ledger integrity ok. No code changed.
 - `Add2Musaeus` cleanup: deleted 95 M4A duplicates already in Musaeus; embedded covers in the 13 kept M4A files (8 existing square thumbnails, 5 fetched real album covers); converted 11 Opus files to AAC 256 kbps M4A with tags copied and covers attached (5 existing square thumbnails, 6 fetched); verified all 24 final M4A files. Original Opus files and JPGs untouched.
 - `Add2Musaeus` follow-up: deleted 8 converted OPUS M4A duplicates after verifying the existing archive copies are better (ALAC lossless vs AAC 256k); moved the 15 remaining M4A files (12 original + 3 converted OPUS) to `MUSAEUS_VAULT/INBOX` with sha256 verification; all 15 have embedded covers; Add2Musaeus now has 0 audio files.
 - Archive dedupe 2026-12-21: dry-run of 8,014 ALAC-Archival masters found 0 exact hash duplicates; Grey approved 42 removals (37 rule removes + 5 possible-review losers). With DB backups first, `delete_reviewed_tracks.py --execute` deleted 42 files, removed 42 archive rows, denied 42 hashes (12,512 -> 12,554) and removed 32 empty folders; archive 7,972 m4a + 10 jpg, relocked. Built and checksum-verified `/mnt/NUC8TB_BACKUP/2.-MUSAEUS_ALAC_Archive_20261221` (388,889,495,463-byte tree, 7,982 files; vault_state + BACKUP_VERIFIED_AT.txt), then deleted the four old NUC8TB snapshots. Reports in `/mnt/FORGE2TB/claude_work/harmony_dedupe_20261221/`. No code changed.
