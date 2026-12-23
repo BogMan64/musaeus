@@ -66,6 +66,7 @@ Review commands:
     dedupe           Interactive duplicate review console
     health-report    Show validation issues summary
     cover-ocr        Read albumless cover art with OCR (read-only report)
+    discography-gaps Find albums missing from the vault, write MetaData/Wanted/Discography_Gap.csv
     status           Show library status
     runs             List recent pipeline runs
     lock             Who is running MUSAEUS and who holds the masters lock

@@ -318,11 +318,13 @@ def test_default_engine_translates_rapidocr_output(monkeypatch):
     class FakeRapidOCR:
         def __call__(self, image):
             assert isinstance(image, (bytes, bytearray))
+            # Tuples, not nested lists: only the 3-item unpack matters to the engine.
+            box = ((0, 0), (1, 0), (1, 1), (0, 1))
             return (
-                [
-                    [[[0, 0], [1, 0], [1, 1], [0, 1]], "Cover Line", 0.93],
-                    [[[0, 0], [1, 0], [1, 1], [0, 1]], "   ", 0.99],
-                ],
+                (
+                    (box, "Cover Line", 0.93),
+                    (box, "   ", 0.99),
+                ),
                 0.2,
             )
 

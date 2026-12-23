@@ -11,6 +11,7 @@ month, newest first, and name the pull requests. The full record is
 
 ### Fixed
 
+- Pre-existing test failures: `discography-gaps` is now in the CLI usage text (CLI inventory test passes); personal folder paths are gone from two changelog entries (personal-paths test passes); the fake OCR rows in `tests/test_cover_ocr.py` use tuples instead of nested lists, so the bracket-regex semgrep rule no longer flags them.
 - Duplicate checks now fold artist act families: backing-group spellings
   ("Henry Mancini" / "Henry Mancini & His Orchestra", "Isham Jones & His
   Orchestra" / "Isham Jones Orchestra", "Royal Philharmonic Concert
@@ -44,10 +45,10 @@ month, newest first, and name the pull requests. The full record is
 
 ### Changed
 
-- 2026-12-23: Removed the 302 catalogued tracks listed in `/home/grey/Desktop/Remove from Library` from MUSAEUS and deleted all 303 Desktop M4A files (including the unmatched 5th Dimension file). Backups: `_db_backups/musaeus_pre_remove_from_library_20261223.db` and `hash_index_pre_remove_from_library_20261223.db` (both integrity ok). `delete_reviewed_tracks.py --execute`: 302 files, 302 archive rows, 302 hashes denied, 196 emptied folders; archive 7,685 rows (7,684 CATALOGUED), DB and ledger integrity ok. No code changed.
+- 2026-12-23: Removed the 302 catalogued tracks listed in the Desktop `Remove from Library` sheet from MUSAEUS and deleted all 303 Desktop M4A files (including the unmatched 5th Dimension file). Backups: `_db_backups/musaeus_pre_remove_from_library_20261223.db` and `hash_index_pre_remove_from_library_20261223.db` (both integrity ok). `delete_reviewed_tracks.py --execute`: 302 files, 302 archive rows, 302 hashes denied, 196 emptied folders; archive 7,685 rows (7,684 CATALOGUED), DB and ledger integrity ok. No code changed.
 - `Add2Musaeus` cleanup: deleted 95 M4A duplicates already in Musaeus; embedded covers in the 13 kept M4A files (8 existing square thumbnails, 5 fetched real album covers); converted 11 Opus files to AAC 256 kbps M4A with tags copied and covers attached (5 existing square thumbnails, 6 fetched); verified all 24 final M4A files. Original Opus files and JPGs untouched.
 - `Add2Musaeus` follow-up: deleted 8 converted OPUS M4A duplicates after verifying the existing archive copies are better (ALAC lossless vs AAC 256k); moved the 15 remaining M4A files (12 original + 3 converted OPUS) to `MUSAEUS_VAULT/INBOX` with sha256 verification; all 15 have embedded covers; Add2Musaeus now has 0 audio files.
-- Archive dedupe 2026-12-21: dry-run of 8,014 ALAC-Archival masters found 0 exact hash duplicates; Grey approved 42 removals (37 rule removes + 5 possible-review losers). With DB backups first, `delete_reviewed_tracks.py --execute` deleted 42 files, removed 42 archive rows, denied 42 hashes (12,512 -> 12,554) and removed 32 empty folders; archive 7,972 m4a + 10 jpg, relocked. Built and checksum-verified `/mnt/NUC8TB_BACKUP/2.-MUSAEUS_ALAC_Archive_20261221` (388,889,495,463-byte tree, 7,982 files; vault_state + BACKUP_VERIFIED_AT.txt), then deleted the four old NUC8TB snapshots. Reports in `/mnt/FORGE2TB/claude_work/harmony_dedupe_20261221/`. No code changed.
+- Archive dedupe 2026-12-21: dry-run of 8,014 ALAC-Archival masters found 0 exact hash duplicates; Grey approved 42 removals (37 rule removes + 5 possible-review losers). With DB backups first, `delete_reviewed_tracks.py --execute` deleted 42 files, removed 42 archive rows, denied 42 hashes (12,512 -> 12,554) and removed 32 empty folders; archive 7,972 m4a + 10 jpg, relocked. Built and checksum-verified `<backup drive>/2.-MUSAEUS_ALAC_Archive_20261221` (388,889,495,463-byte tree, 7,982 files; vault_state + BACKUP_VERIFIED_AT.txt), then deleted the four old NUC8TB snapshots. Reports in `<work drive>/claude_work/harmony_dedupe_20261221/`. No code changed.
 
 ## [0.2.1] - 2026-11-29
 
