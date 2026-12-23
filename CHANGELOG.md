@@ -7,6 +7,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
+## [Unreleased] - 2026-12-21
+
+### Added
+
+- Track and disc numbers stay stripped by default. `musaeus setup` now asks; Yes saves `MUSAEUS_KEEP_TRACK_NUMBERS=yes`, MusicBrainz supplies each song's track and disc number (mb_enrich), and the tagger writes them (`scripts/strip_track.py` then leaves them alone).
+- Album fill now tries the embedded cover art after AcoustID and before the text sources: `album_from_cover` OCRs the cover and takes MusicBrainz's oldest release crediting the artist.
+- New `musaeus discography-gaps` command: runs the discography-gap check through the network gateway and writes `MetaData/Wanted/Discography_Gap.csv` (read-only on the library; `--dry-run` asks nothing online).
+- Cover-art OCR album proposals: `musaeus cover-ocr --propose-albums` asks MusicBrainz about the album-like lines on each cover and prints album name + year (proposal only, read-only). The lookup asks the network gateway for permission for this command only (scoped, restored on exit); a refusal exits 2 with a clear error. Preflight reports the optional `rapidocr-onnxruntime` package as a WARN with the install command, and offers to install it in the interactive dependency prompt.
+
+### Changed
+
+- `Add2Musaeus` cleanup: deleted 95 M4A duplicates already in Musaeus; embedded covers in the 13 kept M4A files (8 existing square thumbnails, 5 fetched real album covers); converted 11 Opus files to AAC 256 kbps M4A with tags copied and covers attached (5 existing square thumbnails, 6 fetched); verified all 24 final M4A files. Original Opus files and JPGs untouched.
+- `Add2Musaeus` follow-up: deleted 8 converted OPUS M4A duplicates after verifying the existing archive copies are better (ALAC lossless vs AAC 256k); moved the 15 remaining M4A files (12 original + 3 converted OPUS) to `MUSAEUS_VAULT/INBOX` with sha256 verification; all 15 have embedded covers; Add2Musaeus now has 0 audio files.
+- Archive dedupe 2026-12-21: dry-run of 8,014 ALAC-Archival masters found 0 exact hash duplicates; Grey approved 42 removals (37 rule removes + 5 possible-review losers). With DB backups first, `delete_reviewed_tracks.py --execute` deleted 42 files, removed 42 archive rows, denied 42 hashes (12,512 -> 12,554) and removed 32 empty folders; archive 7,972 m4a + 10 jpg, relocked. Built and checksum-verified `/mnt/NUC8TB_BACKUP/2.-MUSAEUS_ALAC_Archive_20261221` (388,889,495,463-byte tree, 7,982 files; vault_state + BACKUP_VERIFIED_AT.txt), then deleted the four old NUC8TB snapshots. Reports in `/mnt/FORGE2TB/claude_work/harmony_dedupe_20261221/`. No code changed.
+
 ## [0.2.1] - 2026-11-29
 
 Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.
@@ -61,6 +76,8 @@ removes them in reviewed batches. Full detail in the sections below.
   `unrecognized arguments: --only-file`).
 
 ### Changed
+
+- Set the default OpenCode model in `~/.config/opencode/opencode.json` to `openrouter/nvidia/nemotron-3-nano-30b-a3b:free`, and added a general rule to `HANDOVER.md` requiring the relevant handover and changelog notes to be read before any code, data or vault change and notes appended to both afterward.
 
 - The top-level `REVIEW/` folder is gone. Grey no longer wants a separate
   place to check MUSAEUS's decisions. A losing duplicate now goes to the

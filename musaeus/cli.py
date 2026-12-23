@@ -63,6 +63,7 @@ Pipeline commands:
 Review commands:
     dedupe           Interactive duplicate review console
     health-report    Show validation issues summary
+    cover-ocr        Read albumless cover art with OCR (read-only report)
     status           Show library status
     runs             List recent pipeline runs
     lock             Who is running MUSAEUS and who holds the masters lock
@@ -115,6 +116,8 @@ Examples:
     musaeus dedupe --auto
     musaeus dedupe --sheet decided.csv            # dry run; add --execute to move
     musaeus health-report
+    musaeus cover-ocr
+    musaeus cover-ocr --json
     musaeus status
 """
 
@@ -133,6 +136,7 @@ from pathlib import Path
 from . import __version__
 from .config import AUDIO_EXTENSIONS, VaultRootMissing, get_config
 from .context import RunContext, StageResult, elision, head_with_remainder
+from .cover_ocr import MIN_SCORE, OcrUnavailable, propose_albums, scan_albumless
 from .db import open_db, open_existing_db, snapshot_db_before_wipe
 from .handoff import act_of, problem_summary, write_act_handoff, write_handoff_doc
 from .run_records import RunLog, count_problems, filed_this_run, write_problems_tsv
@@ -1391,7 +1395,102 @@ def _cmd_health_report() -> int:
     return 0
 
 
+# ── Cover-art OCR command ─────────────────────────────────────────────────────
+
+
+def _cmd_cover_ocr(args) -> int:
+    """Read albumless cover art with OCR. Read-only: prints a report, writes nothing."""
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    conn, code = _open_readonly_catalogue(cfg)
+    if conn is None:
+        return code
+    try:
+        min_score = getattr(args, "min_score", MIN_SCORE)
+        report = scan_albumless(
+            conn,
+            limit=int(getattr(args, "limit", 0) or 0),
+            ids=getattr(args, "ids", None) or None,
+            min_score=MIN_SCORE if min_score is None else float(min_score),
+        )
+        if getattr(args, "propose_albums", False):
+            # Explicit request: ask the network gateway for this lookup only,
+            # scoped so the policy is restored on exit (as scoped commands do).
+            from .network_policy import NetworkDenied, NetworkPolicy, policy
+
+            print(
+                "Looking up album names on MusicBrainz "
+                "(network allowed for this command only)...",
+                file=sys.stderr,
+            )
+            try:
+                with policy(NetworkPolicy.ALLOWED):
+                    propose_albums(report)
+            except NetworkDenied as exc:
+                print(f"ERROR: album lookup refused: {exc}", file=sys.stderr)
+                return 2
+    except (OcrUnavailable, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except sqlite3.Error as exc:
+        print(f"ERROR: could not read the catalogue: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        conn.close()
+
+    print(report.render_json() if getattr(args, "json", False) else report.render())
+    return 0
+
+
 # ── Review report command ─────────────────────────────────────────────────────
+
+
+def _cmd_discography_gaps(args) -> int:
+    """Run the discography-gap check and write its CSV to MetaData/Wanted.
+
+    The script asks the network gateway itself for permission (scoped, via
+    `allow_network`) and writes nothing but the CSV. The default output sits
+    beside the other wanted lists.
+    """
+    import subprocess
+    from pathlib import Path
+
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    script = (
+        Path(__file__).resolve().parent.parent
+        / "scripts"
+        / "discography"
+        / "discography_gaps.py"
+    )
+    if not script.is_file():
+        print(
+            f"ERROR: {script} not found -- discography-gaps runs from the source checkout.",
+            file=sys.stderr,
+        )
+        return 2
+    out = (
+        Path(args.out).expanduser()
+        if getattr(args, "out", None)
+        else cfg.meta_dir / "Wanted" / "Discography_Gap.csv"
+    )
+    cmd = [sys.executable, str(script), "--out", str(out)]
+    if getattr(args, "dry_run", False):
+        cmd.append("--dry-run")
+    if getattr(args, "limit", 0):
+        cmd += ["--limit", str(args.limit)]
+    if getattr(args, "min_albums", None) is not None:
+        cmd += ["--min-albums", str(args.min_albums)]
+    if getattr(args, "min_tracks", None) is not None:
+        cmd += ["--min-tracks", str(args.min_tracks)]
+    return subprocess.run(cmd, check=False).returncode
 
 
 def _cmd_db_tune() -> int:
@@ -2450,6 +2549,57 @@ def _build_parser() -> argparse.ArgumentParser:
     # health-report
     sub.add_parser("health-report", help="Print validation issues summary")
 
+    # cover-ocr
+    cover_ocr_p = sub.add_parser(
+        "cover-ocr", help="Read albumless cover art with OCR (read-only report)"
+    )
+    cover_ocr_p.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    cover_ocr_p.add_argument(
+        "--limit", type=int, default=0, metavar="N", help="Check at most N tracks"
+    )
+    cover_ocr_p.add_argument(
+        "--id",
+        dest="ids",
+        action="append",
+        type=int,
+        default=None,
+        metavar="ID",
+        help="Check only this archive id (repeatable)",
+    )
+    cover_ocr_p.add_argument(
+        "--min-score",
+        type=float,
+        default=MIN_SCORE,
+        metavar="SCORE",
+        help="Drop OCR lines below this confidence (default: 0.5)",
+    )
+    cover_ocr_p.add_argument(
+        "--propose-albums",
+        action="store_true",
+        help="Ask MusicBrainz about the album-like cover text and propose album names",
+    )
+
+    # discography-gaps
+    dg_p = sub.add_parser(
+        "discography-gaps",
+        help="List studio albums you own nothing from (read-only; writes one CSV)",
+    )
+    dg_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Resolve eligibility only; no network request",
+    )
+    dg_p.add_argument(
+        "--limit", type=int, default=0, metavar="N", help="Ask about at most N artists (0 = all)"
+    )
+    dg_p.add_argument("--min-albums", type=int, default=None, help="Minimum albums an artist owns")
+    dg_p.add_argument("--min-tracks", type=int, default=None, help="Minimum tracks an artist owns")
+    dg_p.add_argument(
+        "--out",
+        metavar="PATH",
+        help="CSV path (default: MetaData/Wanted/Discography_Gap.csv)",
+    )
+
     # rebuild-db
     rebuild_p = sub.add_parser(
         "rebuild-db", help="DISABLED: says why (the event log cannot rebuild the archive)"
@@ -3212,6 +3362,12 @@ def main() -> None:
 
         elif command == "health-report":
             sys.exit(_cmd_health_report())
+
+        elif command == "cover-ocr":
+            sys.exit(_cmd_cover_ocr(args))
+
+        elif command == "discography-gaps":
+            sys.exit(_cmd_discography_gaps(args))
 
         elif command == "rebuild-db":
             from .rebuild import cmd_rebuild_db

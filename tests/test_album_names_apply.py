@@ -72,6 +72,35 @@ class TestItNeverOverwrites:
         apply_rows(conn, [_row(rid, "Revolver")], ("1-AGREED",), live=True)
         assert _album(conn, rid) == "Revolver"
 
+    @pytest.mark.parametrize("placeholder", ["Unknown", "Unknown Album", "unknown album"])
+    def test_a_placeholder_album_counts_as_empty_and_is_filled(self, conn, placeholder):
+        conn.execute("UPDATE archive SET album=? WHERE id=2", (placeholder,))
+        conn.commit()
+        tally = apply_rows(conn, [_row(2, "Revolver")], ("1-AGREED",), live=True)
+        assert _album(conn, 2) == "Revolver"
+        assert tally["written"] == 1
+        assert tally["skipped_album_already_set"] == 0
+        ev = conn.execute("SELECT event_type, old_value, new_value FROM events").fetchone()
+        assert ev == ("ALBUM_NAME_APPLIED", placeholder, "Revolver")
+
+    def test_a_playlist_name_counts_as_empty_and_is_filled(self, conn):
+        conn.execute("UPDATE archive SET album='My playlist T' WHERE id=2")
+        conn.commit()
+        tally = apply_rows(conn, [_row(2, "Revolver")], ("1-AGREED",), live=True)
+        assert _album(conn, 2) == "Revolver"
+        assert tally["written"] == 1
+
+    @pytest.mark.parametrize(
+        "real_album", ["Superunknown", "Playlist: The Very Best of Journey"]
+    )
+    def test_a_real_album_mentioning_unknown_or_playlist_is_still_protected(self, conn, real_album):
+        conn.execute("UPDATE archive SET album=? WHERE id=2", (real_album,))
+        conn.commit()
+        tally = apply_rows(conn, [_row(2, "Revolver")], ("1-AGREED",), live=True)
+        assert _album(conn, 2) == real_album
+        assert tally["written"] == 0
+        assert tally["skipped_album_already_set"] == 1
+
     def test_the_skip_is_counted_not_silent(self, conn):
         """A silent skip and a silent overwrite look identical in a summary."""
         rows = [_row(1, "Revolver"), _row(2, "Wrong")]

@@ -57,6 +57,9 @@ Use a virtual environment: Debian 12 refuses `pip3 install --user` with
 `upgrade-check`, `spec-scout`, `canon-review`) load helpers from `scripts/`
 in the checkout, which a plain `pip install .` does not copy.
 
+For cover-art OCR, install the optional extra:
+`pip install -e ".[ocr]"` (adds `rapidocr-onnxruntime`).
+
 ### Debian package
 
 `packaging/build-deb.sh` builds `dist/musaeus_0.2.2-1_all.deb` from a checkout
@@ -94,6 +97,7 @@ mode needs locking that Docker Desktop's bind mounts do not reliably give.
 | `mutagen` (Python) | tags | installed with the package |
 | `rapidfuzz` (Python) | near-duplicate detection, fuzzy name matching | installed with the package; without it preflight fails and `neardupe` fails the run |
 | `essentia` (Python, not on PyPI) | BPM, key, energy | the `bpm` stage skips rows that need analysis with a note; install Essentia separately to analyse tempo |
+| `rapidocr-onnxruntime` (Python, `.[ocr]` extra) | cover-art OCR (`musaeus cover-ocr`) | that report says how to install it |
 | `fpcalc` (`libchromaprint-tools`) | AcoustID fingerprints | no acoustic duplicate detection |
 | `fdkaac` | car and iPhone editions | those two builds fail |
 | `ifuse`, `rsync` | `musaeus iphone-sync` | no phone copy |
@@ -272,6 +276,8 @@ copies the car edition to a USB stick.
 
 ```bash
 musaeus doctor      # read-only: catalogue against disk against the ledgers
+musaeus cover-ocr   # read-only: OCR the embedded covers of albumless tracks
+musaeus cover-ocr --propose-albums   # also ask MusicBrainz about the album-like cover text (read-only)
 musaeus bitrot      # verify the masters against a stored baseline
 musaeus deep-scan   # decode every master to find silent truncation
 ```
@@ -303,7 +309,7 @@ options. The ones used most:
 | `edition`, `edition-build`, `iphone-sync`, `playlist` | editions |
 | `export itunes` | write the file the iTunes Companion reads: the lossless edition's songs and playlists (`<vault>/Exports/musaeus-itunes-bridge.json`); read-only otherwise |
 | `genre-suggest`, `genre-validate`, `canon-review` | genres and names |
-| `report`, `upgrade-check`, `spec-scout` | reports |
+| `report`, `cover-ocr`, `upgrade-check`, `spec-scout` | reports; `cover-ocr` reads the cover text of albumless tracks (read-only) |
 | `reset` | wipe the database (you type RESET to confirm; files are not touched) |
 | `ingest`, `sentinel`, `scholar`, `health`, `corrupt`, `albumart`, `normalize`, `spellcheck`, `sanitize`, `permissions`, `artist-consolidate`, `various-artists-fix`, `tribute-quarantine`, `cross-dupe`, `neardupe`, `dupe-resolver`, `canonicalize`, `finalize`, `bpm`, `forge`, `tagger`, `organize`, `audit`, `enrich`, `mb-enrich`, `acousticid` | one stage of the pipeline on its own |
 | `ghost`, `integrity`, `auditor`, `original-year`, `convergence`, `db-tune`, `review`, `overnight` | occasional jobs: rows whose file is gone; a decode test; a loudness audit before Forge; first release years from MusicBrainz; did the last pass change less; tidy the database; approve albums and artists; an older nightly chain |

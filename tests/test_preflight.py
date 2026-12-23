@@ -204,6 +204,70 @@ def test_a_missing_fdkaac_is_reported_as_a_fail(monkeypatch):
     ]
 
 
+def test_missing_rapidocr_is_a_warn_with_a_fix_not_a_fail(monkeypatch):
+    """Cover-art OCR is an optional extra: missing it never stops a run, but
+    preflight names the exact install command and offers it interactively."""
+    import builtins
+
+    from musaeus.stages import preflight
+
+    real_import = builtins.__import__
+
+    def no_rapidocr(name, *args, **kwargs):
+        if name == "rapidocr_onnxruntime":
+            raise ImportError("no rapidocr")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_rapidocr)
+    stage = preflight.PreflightStage()
+    ok, warn, fail = [], [], []
+    stage._check_packages(ok, warn, fail)
+    assert any("rapidocr-onnxruntime: not installed" in m for m in warn)
+    assert any('pip install -e ".[ocr]"' in m for m in warn)
+    assert not [f for f in fail if "rapidocr" in f]
+    assert stage._optional_pip == ["rapidocr-onnxruntime"]
+
+
+def test_optional_ocr_install_is_offered_and_installed_on_yes(monkeypatch):
+    from musaeus.stages import preflight
+
+    stage = preflight.PreflightStage()
+    stage._optional_pip.append("rapidocr-onnxruntime")
+    monkeypatch.setattr(
+        stage, "_confirm", lambda prompt, default=False: prompt.startswith("Install rapidocr")
+    )
+    calls = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(
+        preflight.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Done()
+    )
+    monkeypatch.setattr(preflight.PreflightStage, "_check_commands", lambda self, ok, warn, fail: None)
+    monkeypatch.setattr(preflight.PreflightStage, "_check_packages", lambda self, ok, warn, fail: None)
+    ok, warn, fail = [], [], []
+    stage._offer_installs(ok, warn, fail)
+    assert calls == [[sys.executable, "-m", "pip", "install", "rapidocr-onnxruntime"]]
+    assert any("pip install: rapidocr-onnxruntime -- exit 0" in m for m in ok)
+
+
+def test_optional_ocr_install_declined_never_calls_subprocess(monkeypatch):
+    from musaeus.stages import preflight
+
+    stage = preflight.PreflightStage()
+    stage._optional_pip.append("rapidocr-onnxruntime")
+    monkeypatch.setattr(stage, "_confirm", lambda prompt, default=False: False)
+
+    def _boom(*a, **k):
+        raise AssertionError("declining must never call subprocess")
+
+    monkeypatch.setattr(preflight.subprocess, "run", _boom)
+    ok, warn, fail = [], [], []
+    stage._offer_installs(ok, warn, fail)
+    assert any("optional OCR auto-install: declined" in m for m in ok)
+
+
 def test_missing_rapidfuzz_is_reported_as_a_fail(monkeypatch):
     import builtins
 

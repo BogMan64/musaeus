@@ -93,12 +93,13 @@ VERSION = "3.0"
 # from a checkout, which is how the console and the docs invoke it.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from musaeus.album_rules import NO_ALBUM_SQL as _NO_ALBUM_SQL  # noqa: E402
+from musaeus.album_rules import register_album_rules  # noqa: E402
 from musaeus.artist_form import comparison_key, natural_form  # noqa: E402
 from musaeus.brackets import CLOSE, OPEN  # noqa: E402
 from musaeus.db import ensure_columns  # noqa: E402
 from musaeus.doctor import song_key  # noqa: E402
 from musaeus.handoff import write_tool_handoff  # noqa: E402
-from musaeus.playlist_album import is_playlist_album  # noqa: E402
 
 DEFAULT_CACHE = Path.home() / ".cache" / "album-names" / "cache.db"
 DEFAULT_OUT = Path.home() / "Desktop" / "MUSAEUS_album_names_PROPOSED.csv"
@@ -342,19 +343,11 @@ def ask_with_article_fallback(fn, artist: str, title: str, throttle: Throttle) -
     return fn(artist[4:], title, throttle)
 
 
-#: Album values that mean "no album name". Whole-name matching only: a real
-#: album may contain the word ("Superunknown", "Fire of Unknown Origin").
-#: Playlist names come from the shared playlist_album rule.
-_NO_ALBUM_SQL = (
-    "(TRIM(COALESCE(album, '')) = ''"
-    " OR is_playlist_album(album)"
-    " OR LOWER(TRIM(COALESCE(album, ''))) IN ('unknown', 'unknown album'))"
-)
-
-
+#: Album values that mean "no album name" come from musaeus.album_rules:
+#: blank, playlist names, and whole-name placeholders (never "Superunknown").
 def _register_album_rules(conn: sqlite3.Connection) -> None:
     """Make playlist_album.is_playlist_album callable from this SQL connection."""
-    conn.create_function("is_playlist_album", 1, is_playlist_album, deterministic=True)
+    register_album_rules(conn)
 
 
 def build_library_index(conn) -> dict:

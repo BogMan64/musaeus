@@ -17,6 +17,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ocr = [
+    "rapidocr-onnxruntime>=1.4",
+]
 dev = [
     "pytest>=7",
     "pytest-cov",

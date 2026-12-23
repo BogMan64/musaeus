@@ -681,6 +681,15 @@ def _sync_dir(path: Path) -> None:
 
 
 def main() -> int:
+    from musaeus.track_numbers import keep_track_numbers
+
+    if keep_track_numbers():
+        print(
+            "MUSAEUS_KEEP_TRACK_NUMBERS is on: track and disc numbers are kept. "
+            "Nothing stripped."
+        )
+        return 0
+
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
