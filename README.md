@@ -148,9 +148,9 @@ Both are `KEY=VALUE` files. A variable in the environment wins over both.
 | `MUSAEUS_ONE_GENRE_PER_ARTIST` | `yes` | keep one genre per artist |
 | `MUSAEUS_PLAYLIST_FILTER` | `studio` | which recordings playlists list: `studio`, `all`, or `live` |
 | `MUSAEUS_PLAYLIST_GENRES` | `yes` | make one playlist per genre |
+| `MUSAEUS_REASON_PLAYLISTS` | `yes` | write per-reason wanted lists in `MetaData/Wanted/`: `<Reason>.csv` always, `<Reason>.m3u8` only when a vault file exists |
 | `MUSAEUS_SHAREABLE_REPORT` | `yes` | write the shareable report beside the restricted one |
 
-`musaeus setup` also saves choices for features not built yet: `MUSAEUS_REASON_PLAYLISTS`, `MUSAEUS_PLAYLIST_BPM`, `MUSAEUS_PLAYLIST_CUSTOM`, `MUSAEUS_NUMBERS_IN_NAMES`, `MUSAEUS_EDITION_ALL_MASTERS`.
 | `MUSAEUS_SECRETS_DIR` | none | the folder holding `listenbrainz.env` for `scripts/fm_radio` |
 | `MUSAEUS_DOC_ROOT` | `~/Documents/MUSAEUS` | the menu's document browser |
 | `MUSAEUS_MB_CONTACT` | `contact@musaeus.local` | contact address in the User-Agent sent to MusicBrainz and other lookup sites; set your email or web page |

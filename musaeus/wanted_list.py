@@ -39,10 +39,14 @@ against the live library, not a broader guess.
 
 from __future__ import annotations
 
+import contextlib
+import csv
 import re
 import sqlite3
 from collections.abc import Iterable
+from pathlib import Path
 
+from . import choices
 from .brackets import CLOSE, OPEN, strip_bracketed
 
 #: The three phrases that both flag a knock-off AND name the original.
@@ -334,3 +338,137 @@ def wanted_lines(
     return [
         f"{artist} - {title}" for artist, title in wanted_pairs(conn, quarantined, exclude_paths)
     ]
+
+
+# ── Per-reason wanted lists (MetaData/Wanted/) ───────────────────────────────
+
+#: Short, stable file names for the reasons that put a track on the wanted list.
+REASON_STEMS: dict[str, str] = {
+    "lossy source, kept as it is": "Lossy_Source",
+    "sub-lossless source, transcoded to AAC": "Sub_Lossless",
+    "compressed to reach -18 LUFS in the Lossless edition": "Compressed_Lossless",
+    "undecodable": "Undecodable",
+    "multichannel audio (no stereo interest -- see BPM skip)": "Multichannel",
+}
+
+
+def reason_stem(reason: str) -> str:
+    """The file name stem for a wanted reason: ``Lossy_Source``, ``Junk_Medley``.
+
+    Known reasons use REASON_STEMS. A junk reason keeps its kind ("junk:
+    title_pattern: ..." -> "Junk_Title_Pattern"), and any other reason is
+    its first words joined with underscores.
+
+    >>> reason_stem("junk: medley")
+    'Junk_Medley'
+    >>> reason_stem("lossy source, kept as it is")
+    'Lossy_Source'
+    """
+    reason = (reason or "").strip()
+    if reason in REASON_STEMS:
+        return REASON_STEMS[reason]
+    if reason.lower().startswith("junk:"):
+        kind = reason.split(":", 1)[1].strip().split(":", 1)[0]
+        words = [w for w in re.split(r"[^A-Za-z0-9]+", kind) if w][:3]
+        return "Junk_" + ("_".join(w.capitalize() for w in words) or "Other")
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", reason) if w][:4]
+    return "_".join(w.capitalize() for w in words) or "Wanted"
+
+
+def wanted_dir(csv_path: Path) -> Path:
+    """Where the per-reason lists live: ``Wanted/`` beside TuneMyMusic.csv."""
+    return Path(csv_path).parent / "Wanted"
+
+
+def _one_line(value: str) -> str:
+    return (value or "").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _has_pair(csv_path: Path, title: str, artist: str) -> bool:
+    """True when a Title,Artist,Album CSV already lists this title and artist."""
+    t, a = _one_line(title).casefold(), _one_line(artist).casefold()
+    try:
+        with open(csv_path, newline="", encoding="utf-8") as fh:
+            rows = csv.reader(fh)
+            next(rows, None)  # header
+            return any(
+                len(r) >= 2 and r[0].strip().casefold() == t and r[1].strip().casefold() == a
+                for r in rows
+            )
+    except OSError:
+        return False
+
+
+def _vault_rel(source: str, base: Path) -> str | None:
+    """Relative path from the Wanted folder to a vault file, or None.
+
+    None when there is no file, the file is missing, or it is outside the
+    vault: an absolute line (or a line into another tree) would read as a
+    working entry on this machine and break everywhere else. The vault root
+    is the parent of MetaData, two levels up from Wanted/.
+    """
+    if not source:
+        return None
+    path = Path(source)
+    try:
+        if not path.is_absolute() or not path.is_file():
+            return None
+        rel = path.resolve().relative_to(base.resolve().parent.parent)
+    except (OSError, ValueError):
+        return None
+    return (Path("..") / ".." / rel).as_posix()
+
+
+def write_reason_entry(
+    csv_path: Path,
+    title: str,
+    artist: str,
+    album: str,
+    reason: str,
+    source: str = "",
+) -> bool:
+    """Add one track to ``MetaData/Wanted/<Reason>.csv`` and playlist.
+
+    The CSV is always written (one row per reason, same Title,Artist,Album
+    shape as TuneMyMusic.csv, no duplicates). The ``<Reason>.m3u8`` beside
+    it is written only for entries whose vault file exists: a wanted track
+    you own stays in the vault and can be played from the list; a track you
+    never owned (a knock-off's original, a discography gap) has no file and
+    lives in the CSV only.
+
+    With ``MUSAEUS_REASON_PLAYLISTS=no`` nothing is written. Returns True
+    when a new row went into the reason CSV.
+    """
+    title, artist, album = _one_line(title), _one_line(artist), _one_line(album)
+    if not title or not reason.strip() or not choices.reason_playlists():
+        return False
+    base = wanted_dir(csv_path)
+    stem = reason_stem(reason)
+    reason_csv = base / f"{stem}.csv"
+    if _has_pair(reason_csv, title, artist):
+        return False
+    base.mkdir(parents=True, exist_ok=True)
+    is_new = not reason_csv.exists()
+    with open(reason_csv, "a", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        if is_new:
+            writer.writerow(["Title", "Artist", "Album"])
+        writer.writerow([title, artist, album])
+
+    rel = _vault_rel(source, base)
+    if rel is None:
+        return True
+    m3u8 = base / f"{stem}.m3u8"
+    extinf = f"#EXTINF:-1,{artist} - {title}" if artist else f"#EXTINF:-1,{title}"
+    existing = ""
+    with contextlib.suppress(OSError):
+        existing = m3u8.read_text(encoding="utf-8")
+    if rel in existing.splitlines():
+        return True
+    body = existing
+    if body and not body.endswith("\n"):
+        body += "\n"
+    if not body:
+        body = "#EXTM3U\n"
+    m3u8.write_text(f"{body}{extinf}\n{rel}\n", encoding="utf-8")
+    return True

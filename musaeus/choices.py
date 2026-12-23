@@ -145,9 +145,10 @@ def shareable_report() -> bool:
     return _flag(SHAREABLE_REPORT_KEY, True)
 
 
-# Saved now, used when their features are built:
 REASON_PLAYLISTS_KEY = "MUSAEUS_REASON_PLAYLISTS"
-PLAYLIST_BPM_KEY = "MUSAEUS_PLAYLIST_BPM"
-PLAYLIST_CUSTOM_KEY = "MUSAEUS_PLAYLIST_CUSTOM"
-NUMBERS_IN_NAMES_KEY = "MUSAEUS_NUMBERS_IN_NAMES"
-EDITION_ALL_MASTERS_KEY = "MUSAEUS_EDITION_ALL_MASTERS"
+
+
+def reason_playlists() -> bool:
+    """Write per-reason wanted lists under MetaData/Wanted (default: yes)."""
+    return _flag(REASON_PLAYLISTS_KEY, True)
+

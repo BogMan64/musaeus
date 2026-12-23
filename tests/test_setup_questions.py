@@ -240,11 +240,16 @@ def test_more_choices_defaults_keep_current_behavior(tmp_path, monkeypatch):
     assert saved[choices.ONE_GENRE_KEY] == "yes"
     assert saved[choices.PLAYLIST_FILTER_KEY] == "studio"
     assert saved[choices.PLAYLIST_GENRES_KEY] == "yes"
-    assert saved[choices.PLAYLIST_BPM_KEY] == "no"
-    assert saved[choices.PLAYLIST_CUSTOM_KEY] == "no"
-    assert saved[choices.NUMBERS_IN_NAMES_KEY] == "no"
+    assert saved[choices.REASON_PLAYLISTS_KEY] == "yes"
     assert saved[choices.SHAREABLE_REPORT_KEY] == "yes"
-    assert saved[choices.EDITION_ALL_MASTERS_KEY] == "yes"
+    # Questions for features not built yet are not asked and save nothing.
+    for gone in (
+        "MUSAEUS_PLAYLIST_BPM",
+        "MUSAEUS_PLAYLIST_CUSTOM",
+        "MUSAEUS_NUMBERS_IN_NAMES",
+        "MUSAEUS_EDITION_ALL_MASTERS",
+    ):
+        assert gone not in saved
 
 
 def test_more_choices_and_car_masking_can_be_changed(tmp_path, monkeypatch):
@@ -256,7 +261,7 @@ def test_more_choices_and_car_masking_can_be_changed(tmp_path, monkeypatch):
         {
             "Add sound masking under the car tracks": "n",
             "Limit playlists to studio recordings": "n",
-            "Make playlists by BPM band": "y",
+            "Write the per-reason wanted playlists": "n",
             "Put finalized files in a dated batch folder": "y",
             "Write both a restricted report": "n",
         }
@@ -268,9 +273,27 @@ def test_more_choices_and_car_masking_can_be_changed(tmp_path, monkeypatch):
     saved = wizard._load_env(config / "settings.env")
     assert saved[choices.CAR_MASKING_KEY] == "no"
     assert saved[choices.PLAYLIST_FILTER_KEY] == "all"
-    assert saved[choices.PLAYLIST_BPM_KEY] == "yes"
+    assert saved[choices.REASON_PLAYLISTS_KEY] == "no"
     assert saved[choices.BATCH_FOLDERS_KEY] == "yes"
     assert saved[choices.SHAREABLE_REPORT_KEY] == "no"
+
+
+def test_unbuilt_features_are_not_asked(tmp_path, monkeypatch, capsys):
+    config = _config_dir(tmp_path, monkeypatch)
+    _answer(monkeypatch, _base_answer(tmp_path))
+
+    assert wizard.run_wizard(force=True)
+
+    out = capsys.readouterr().out
+    for question in (
+        "BPM band",
+        "custom playlist",
+        "track and disc numbers in playlists",
+        "Build an edition from all masters",
+    ):
+        assert question not in out
+    saved = wizard._load_env(config / "settings.env")
+    assert not [k for k in saved if k.startswith("MUSAEUS_") and "BPM" in k]
 
 
 def test_car_masking_percent_is_saved_and_checked(tmp_path, monkeypatch, capsys):

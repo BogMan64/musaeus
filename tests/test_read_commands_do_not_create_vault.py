@@ -89,6 +89,7 @@ _COMMANDS = {
     "upgrade-check": lambda: cli._cmd_upgrade_check(),
     "spec-scout": lambda: cli._cmd_spec_scout(),
     "report": lambda: cli._cmd_report(SimpleNamespace(json=False, wide=False)),
+    "backfill-bit-depth": lambda: cli._cmd_backfill_bit_depth(SimpleNamespace(apply=False)),
 }
 
 

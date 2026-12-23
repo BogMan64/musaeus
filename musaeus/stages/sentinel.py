@@ -237,7 +237,14 @@ def _want_replacement(ctx, path: Path, err: str) -> str | None:
         return None
 
     _append_tunemymusic_row(
-        ctx, {"title": title, "artist": artist, "album": meta.get("album") or ""}
+        ctx,
+        {
+            "title": title,
+            "artist": artist,
+            "album": meta.get("album") or "",
+            "reason": "undecodable",
+            "file_path": str(path),
+        },
     )
     ctx.log_event(
         "REPLACEMENT_WANTED",

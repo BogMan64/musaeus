@@ -442,28 +442,8 @@ def run_wizard(force: bool = False) -> bool:
             True,
         ),
         (
-            choices.PLAYLIST_BPM_KEY,
-            "Make playlists by BPM band?",
-            False,
-        ),
-        (
-            choices.PLAYLIST_CUSTOM_KEY,
-            "Make a custom playlist from a filter you name?",
-            False,
-        ),
-        (
-            choices.NUMBERS_IN_NAMES_KEY,
-            "Put track and disc numbers in playlists, reports and file names?",
-            False,
-        ),
-        (
             choices.SHAREABLE_REPORT_KEY,
             "Write both a restricted report and a shareable report?",
-            True,
-        ),
-        (
-            choices.EDITION_ALL_MASTERS_KEY,
-            "Build an edition from all masters? (No = only those changed this run)",
             True,
         ),
     ]

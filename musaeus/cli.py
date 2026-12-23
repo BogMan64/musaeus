@@ -53,6 +53,8 @@ Pipeline commands:
     genre-suggest    Suggest genres from MusicBrainz + Wikipedia (sheet on the Desktop);
                      `genre-suggest apply SHEET` loads the rows you approved into MasterLaw
     original-year    recover each recording's first release year from MusicBrainz
+    backfill-bit-depth  Fill archive.bit_depth from ffprobe for lossless rows probed
+                     before the column existed (dry run; --apply writes)
     neardupe         Metadata-based near-duplicate detection
     acousticid       Acoustic fingerprint dedup via fpcalc + AcousticID API
     transcode        Lossless → 256k AAC export via ffmpeg
@@ -1493,6 +1495,46 @@ def _cmd_discography_gaps(args) -> int:
     return subprocess.run(cmd, check=False).returncode
 
 
+def _cmd_backfill_bit_depth(args) -> int:
+    """Fill archive.bit_depth from ffprobe. Dry run unless --apply."""
+    from .backfill_bit_depth import backfill_bit_depth
+
+    try:
+        cfg = get_config()
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    apply = bool(getattr(args, "apply", False))
+    if apply:
+        if not cfg.vault_root.exists() or not cfg.db_path.is_file():
+            print(
+                f"ERROR: no catalogue at {cfg.db_path} (nothing was created).",
+                file=sys.stderr,
+            )
+            return 2
+        conn = open_db(cfg.db_path)
+    else:
+        conn, code = _open_readonly_catalogue(cfg)
+        if conn is None:
+            return code
+    try:
+        summary = backfill_bit_depth(conn, apply=apply)
+    finally:
+        conn.close()
+    print(f"Bit-depth backfill ({'apply' if apply else 'dry run'})")
+    print(f"  Lossless rows with no bit depth: {summary['rows']:,}")
+    print(f"  {'Filled' if apply else 'Would fill'}: {summary['filled']:,}")
+    if summary["missing"]:
+        print(f"  File not on disk: {summary['missing']:,}")
+    if summary["errors"]:
+        print(f"  ffprobe gave no bit depth: {summary['errors']:,}")
+    if apply:
+        print("  Archive updated.")
+    else:
+        print("  Nothing written. Run 'musaeus backfill-bit-depth --apply' to write the values.")
+    return 0
+
+
 def _cmd_db_tune() -> int:
     try:
         cfg = get_config()
@@ -2477,6 +2519,18 @@ def _build_parser() -> argparse.ArgumentParser:
     mb_p = sub.add_parser("mb-enrich", help="MusicBrainz artist + release MBID enrichment")
     mb_p.add_argument("--dry-run", action="store_true", help="Show what would change, no DB writes")
 
+    # backfill-bit-depth
+    bd_p = sub.add_parser(
+        "backfill-bit-depth",
+        help="Fill archive.bit_depth from ffprobe for lossless rows probed "
+        "before the column existed (dry run; --apply writes)",
+    )
+    bd_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write the probed bit-depth values to the archive (default: dry run)",
+    )
+
     # original-year
     oy_p = sub.add_parser(
         "original-year",
@@ -3370,6 +3424,9 @@ def main() -> None:
 
         elif command == "discography-gaps":
             sys.exit(_cmd_discography_gaps(args))
+
+        elif command == "backfill-bit-depth":
+            sys.exit(_cmd_backfill_bit_depth(args))
 
         elif command == "rebuild-db":
             from .rebuild import cmd_rebuild_db
