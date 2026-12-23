@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from musaeus import choices
 from musaeus.state.policy import RECOVERY_CAP_LABEL
 
 REDACTED = "[redacted]"
@@ -401,7 +402,11 @@ def write_report(report: RunReport, report_root: Path) -> tuple[Path, Path]:
         )
     report_root.mkdir(parents=True, exist_ok=True)
     restricted = report_root / f"{report.run_id}.restricted.json"
-    shareable = report_root / f"{report.run_id}.shareable.json"
     restricted.write_text(render_json(report), encoding="utf-8")
+    if not choices.shareable_report():
+        # The setup choice is No: restricted only. The second path is the
+        # restricted one, so callers that unpack two paths still work.
+        return restricted, restricted
+    shareable = report_root / f"{report.run_id}.shareable.json"
     shareable.write_text(render_json(to_shareable(report)), encoding="utf-8")
     return restricted, shareable

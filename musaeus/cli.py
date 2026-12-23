@@ -13,8 +13,8 @@ Pipeline commands:
     run --full       Older short chain: catalogue + Normalize → Forge → Tagger
                      (no duplicates, no filing)
     run --maintain   Run the maintenance pipeline (Ghost→Health→Normalize→Enrich→MBEnrich→NearDupe)
-    start            Guided first run: setup if needed, preflight, the inbox,
-                     archival-only or archival+Lossless, summary, one confirm
+    start            Guided first run: setup if needed, preflight, the input
+                     folder, editions, summary, one confirm
     dry-run          Preview the default pipeline without any mutations
     ingest           Run Ingest stage only
     sentinel         Run Sentinel stage only
@@ -2219,10 +2219,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     # ── setup wizard ──────────────────────────────────────────────────────────
-    sub.add_parser("setup", help="Run the setup wizard (paths + API keys)")
+    sub.add_parser(
+        "setup", help="Run the setup wizard (paths, editions, duplicates, backup, API keys)"
+    )
     sub.add_parser(
         "start",
-        help="Guided run: preflight, the inbox, archival-only or archival+Lossless, "
+        help="Guided run: preflight, the input folder, the editions from `musaeus setup`, "
         "then a summary and one confirm",
     )
     sub.add_parser("reset", help="Wipe DB for a fresh start (confirms before deleting)")
@@ -3020,8 +3022,8 @@ def _start_pipeline() -> int:
     return _run_pipeline(DEFAULT_PIPELINE, dry_run=False, stash={"various_artists_no_mb": True})
 
 
-def _start_build_lossless() -> int:
-    """Refresh ALAC_Library from the masters, after the run.
+def _start_build_edition(name: str) -> int:
+    """Refresh one edition from the masters, after the run.
 
     A separate process, as the console starts it. In-process, the build's
     re-exec under systemd-inhibit would replay `musaeus start` and ask the
@@ -3030,7 +3032,7 @@ def _start_build_lossless() -> int:
     import subprocess
 
     return subprocess.run(
-        [sys.executable, "-m", "musaeus.cli", "edition-build", "lossless"],
+        [sys.executable, "-m", "musaeus.cli", "edition-build", name],
         check=False,
     ).returncode
 
@@ -3049,7 +3051,7 @@ def _cmd_start() -> int:
     return run_start(
         preflight=_start_preflight,
         run_pipeline=_start_pipeline,
-        build_lossless=_start_build_lossless,
+        build_edition=_start_build_edition,
     )
 
 

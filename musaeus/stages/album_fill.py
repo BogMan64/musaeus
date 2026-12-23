@@ -68,6 +68,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .. import choices
 from ..album_rules import FILLABLE_NO_ALBUM_SQL, register_album_rules
 from ..brackets import BRACKETED, CLOSE, OPEN, strip_bracketed
 from ..context import RunContext, StageResult
@@ -939,6 +940,10 @@ class AlbumFillStage(BaseStage):
 
     def _fill(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
+        if not choices.album_fill_enabled():
+            result.notes.append("album fill is off (MUSAEUS_ALBUM_FILL=no)")
+            ctx.record_stage(result)
+            return result
         if dry_run:
             n, what = self.plan_candidates(ctx.conn, ctx.config)
             result.files_processed = n

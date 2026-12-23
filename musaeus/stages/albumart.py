@@ -31,6 +31,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .. import choices
 from ..art_quality import MIN_EDGE_PX, describe, image_dimensions
 from ..context import RunContext, StageResult
 from ..db import ensure_columns
@@ -356,6 +357,10 @@ def _fetch_sidecar(
             return None
         if not got:
             return None
+        if choices.artist_picture_min_size():
+            dims = image_dimensions(got[0])
+            if dims and max(dims) < MIN_EDGE_PX:
+                return None
         private = True
 
     blob, source = got

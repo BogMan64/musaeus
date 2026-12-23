@@ -24,8 +24,8 @@ the successor to ORPHEUS.
 ## Quick start
 
 ```bash
-musaeus start                 # guided: setup if needed, preflight, inbox, archive/library
-musaeus setup                 # choose a vault folder; optional API keys
+musaeus start                 # guided: setup if needed, preflight, input folder, editions
+musaeus setup                 # choose a vault, editions, duplicates, backup; optional API keys
 cp ~/Downloads/*.flac /path/to/vault/INBOX/      # COPIES of your files
 musaeus preflight             # is everything it needs installed?
 musaeus run --dry-run         # preview (see "Known limitations")
@@ -111,7 +111,7 @@ mode needs locking that Docker Desktop's bind mounts do not reliably give.
 
 `musaeus setup` writes two files in `~/.config/musaeus/`:
 
-- `settings.env` — paths.
+- `settings.env` — paths and choices.
 - `credentials.env` — API keys, mode 600.
 
 Both are `KEY=VALUE` files. A variable in the environment wins over both.
@@ -120,7 +120,7 @@ Both are `KEY=VALUE` files. A variable in the environment wins over both.
 |---|---|---|
 | `MUSAEUS_VAULT_ROOT` | none, **required** | the vault folder |
 | `MUSAEUS_DB_PATH` | `<vault>/musaeus.db` | the catalogue |
-| `MUSAEUS_INBOX` | `<vault>/INBOX` | where new files arrive |
+| `MUSAEUS_INBOX` | `<vault>/INBOX` | your input folder: where new files arrive |
 | `MUSAEUS_STAGING` | `<vault>/STAGING` | working area for conversion |
 | `MUSAEUS_QUARANTINE` | `<vault>/QUARANTINE` | damaged and refused arrivals |
 | `MUSAEUS_RUNS_ROOT` | `<vault>/RUNS` | run logs and reports |
@@ -133,7 +133,24 @@ Both are `KEY=VALUE` files. A variable in the environment wins over both.
 | `MUSAEUS_PLAYLISTS` | `<libraries>/Playlists` | playlists |
 | `MUSAEUS_BACKUP_ROOTS` | none | backup folders the bit-rot repair may copy from (`:`-separated) |
 | `MUSAEUS_CURATOR_EXPORT_ROOT` | none | target of the older `curator` export |
-| `MUSAEUS_MASTERS_BACKUP_ROOT` | none | the drive `scripts/music_backup.py` copies the masters to (it stops if unset and no `--root`) |
+| `MUSAEUS_MASTERS_BACKUP_ROOT` | none | the drive `scripts/music_backup.py` copies the masters to (it stops if unset and no `--root`); `musaeus setup` asks for it |
+| `MUSAEUS_DUPLICATE_HANDLING` | `trash` | rejected duplicate copies: `trash` moves them to the system trash; `review` leaves them in place and parks their groups for review in the MUSAEUS GUI; `musaeus setup` asks for it |
+| `MUSAEUS_KEEP_TRACK_NUMBERS` | `no` | `no` strips track and disc numbers from the tags (the default); `yes` keeps them, with MusicBrainz supplying each song's track and disc number; `musaeus setup` asks for it |
+| `MUSAEUS_START_EDITIONS` | none | what `musaeus start` refreshes after a run: comma-separated `lossless`, `car`, `iphone`, or `none`; `musaeus setup` starts with all three |
+| `MUSAEUS_CAR_SOUND_MASKING` | `yes` | mix a noise bed under every car track; `musaeus setup` asks when Car is chosen |
+| `MUSAEUS_CAR_MASKING_PERCENT` | `100` | masking level as a percent of the current level (0–200); 100 is the old car level |
+| `MUSAEUS_LOSSLESS_INCLUDE_LOSSY` | `yes` | include lossy masters in the Lossless edition |
+| `MUSAEUS_ARTIST_PICTURE_MIN_SIZE` | `yes` | apply the 500 px minimum to artist pictures |
+| `MUSAEUS_ALBUM_FILL` | `yes` | fill empty album names from AcoustID, cover OCR and the web sources |
+| `MUSAEUS_QUARANTINE_HOLD` | `yes` | keep the 30-day hold before a set-aside file is deleted |
+| `MUSAEUS_CURATOR_NOISE` | `yes` | copy noise tracks to the curator export |
+| `MUSAEUS_BATCH_FOLDERS` | `no` | put finalized files in a dated batch folder |
+| `MUSAEUS_ONE_GENRE_PER_ARTIST` | `yes` | keep one genre per artist |
+| `MUSAEUS_PLAYLIST_FILTER` | `studio` | which recordings playlists list: `studio`, `all`, or `live` |
+| `MUSAEUS_PLAYLIST_GENRES` | `yes` | make one playlist per genre |
+| `MUSAEUS_SHAREABLE_REPORT` | `yes` | write the shareable report beside the restricted one |
+
+`musaeus setup` also saves choices for features not built yet: `MUSAEUS_REASON_PLAYLISTS`, `MUSAEUS_PLAYLIST_BPM`, `MUSAEUS_PLAYLIST_CUSTOM`, `MUSAEUS_NUMBERS_IN_NAMES`, `MUSAEUS_EDITION_ALL_MASTERS`.
 | `MUSAEUS_SECRETS_DIR` | none | the folder holding `listenbrainz.env` for `scripts/fm_radio` |
 | `MUSAEUS_DOC_ROOT` | `~/Documents/MUSAEUS` | the menu's document browser |
 | `MUSAEUS_MB_CONTACT` | `contact@musaeus.local` | contact address in the User-Agent sent to MusicBrainz and other lookup sites; set your email or web page |
@@ -144,6 +161,8 @@ Both are `KEY=VALUE` files. A variable in the environment wins over both.
 | `MUSAEUS_AUTO_RESTART` | on | `0` keeps a running program going after its own source files changed (debugging) |
 | `MUSAEUS_P0_SAFETY_GATE` | off | `1` is the same as `--safety-gate`: a stricter preflight that refuses a real vault (a rehearsal tool) |
 | `MUSAEUS_CANONICALIZE_CHECKPOINT`, `MUSAEUS_FINALIZE_CHECKPOINT` | on | `0` runs that stage with no recovery copy and no journal. An escape hatch; leave it alone |
+
+`MUSAEUS_START_SCOPE` (the older two-value form, `archive` or `archive+library`) is still written and is read when `MUSAEUS_START_EDITIONS` is unset.
 
 Set by the program for its own child processes, not by you:
 `MUSAEUS_VERBOSE`, `MUSAEUS_PROGRESS`, `MUSAEUS_MASTERS_LOCK_FD`,
@@ -223,7 +242,9 @@ chains; `musaeus run --help` lists them.
 ## Editions
 
 Masters are never changed to suit a player. Each edition is a set of copies
-built from them, and can be rebuilt.
+built from them, and can be rebuilt. `musaeus setup` chooses which editions
+(`lossless`, `car`, `iphone`) `musaeus start` refreshes after each run, so
+new tracks reach those editions too; other editions are built when you ask.
 
 ```bash
 musaeus edition-build lossless          # ALAC at -18 LUFS, + playlists
@@ -251,7 +272,10 @@ copies the car edition to a USB stick.
   never replaced.
 - Losers move to your system trash (Restore in your file manager), with a
   manifest and restore script in `RUNS/dupe-moves/<date>/`. MUSAEUS never
-  deletes them. `musaeus dedupe` lets you choose by hand instead.
+  deletes them. `musaeus dedupe` lets you choose by hand instead. Set
+  `MUSAEUS_DUPLICATE_HANDLING=review` (or choose it in `musaeus setup`) to
+  leave rejected copies in place and park their groups for review in the
+  MUSAEUS GUI.
 - **Tribute, karaoke and meditation copies are deleted at intake**, unless
   the song is in `MetaData/tribute_keep.tsv`. Each deletion is logged in
   `RUNS/LOGS/junk_deleted_*.csv`, the original it imitates is added to

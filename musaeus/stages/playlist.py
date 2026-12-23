@@ -25,6 +25,7 @@ import logging
 from collections import defaultdict
 from pathlib import Path
 
+from .. import choices
 from ..context import RunContext, StageResult
 from ..editions import primary_genre
 from .base import BaseStage
@@ -140,16 +141,23 @@ class PlaylistStage(BaseStage):
         # OriginalYearStage has run.
         cols = {r[1] for r in ctx.conn.execute("PRAGMA table_info(archive)")}
         year = "COALESCE(original_year, year)" if "original_year" in cols else "year"
+        live = "mb_live" if "mb_live" in cols else "0 AS mb_live"
         rows = ctx.conn.execute(
             f"""
             SELECT file_path, car_export_path, audio_hash, genre, artist, title,
-                   {year} AS year
+                   {year} AS year, {live}
             FROM archive
             WHERE status = 'CATALOGUED'
               AND genre IS NOT NULL AND trim(genre) != ''
             ORDER BY genre, artist, title
             """
         ).fetchall()
+
+        filter_by = choices.playlist_filter()
+        if filter_by in ("studio", "live"):
+            want = 1 if filter_by == "live" else 0
+            rows = [r for r in rows if (1 if r["mb_live"] else 0) == want]
+            result.notes.append(f"playlist filter: {filter_by}")
 
         if not rows:
             result.notes.append("no catalogued files with genre — run Enrich first")
@@ -244,8 +252,8 @@ class PlaylistStage(BaseStage):
                 return None
             return (Path("..") / rel).as_posix()  # "/" on Windows too: the car unit reads it
 
-        # Per-genre playlists
-        for genre, tracks in sorted(genre_tracks.items()):
+        # Per-genre playlists (unless the setup choice is No).
+        for genre, tracks in sorted(genre_tracks.items()) if choices.playlist_genres() else ():
             safe = _safe_genre(genre)
             out = playlist_dir / f"{safe}.m3u8"
             lines = ["#EXTM3U"]

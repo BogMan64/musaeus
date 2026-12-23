@@ -2,8 +2,8 @@
 
 Grey asked (2026-12-08) for the startup flow to do four things before the
 pipeline: run preflight (which already asks whether there are new API keys),
-ask where new files arrive, ask whether the run writes the archival masters
-only or also refreshes the Lossless edition, then show a summary and ask once.
+ask where new files arrive, ask which editions to refresh, then show a
+summary and ask once.
 
 Two limits are deliberate:
 
@@ -11,9 +11,11 @@ Two limits are deliberate:
   not part of this flow; `musaeus start` runs the same pipeline `musaeus run`
   does, and the duplicate decision stays with dupe-resolver. A loser is
   moved to the system trash, never deleted; no part of that lives here.
-* The scope is remembered in settings.env (MUSAEUS_START_SCOPE), so the
-  second run does not ask again. "archive+library" means the Lossless edition
-  is rebuilt from the masters after the run; no other edition is touched.
+* The editions are remembered in settings.env (MUSAEUS_START_EDITIONS:
+  lossless, car, iphone), chosen in `musaeus setup` and offered here with
+  the saved choice as the default. The masters always go to ALAC-Archival;
+  each chosen edition is built from the masters after the run. The old
+  two-value MUSAEUS_START_SCOPE is still written for older versions.
 
 The three callables are injected so the prompts can be tested without a
 vault, a preflight, or a pipeline run.
@@ -34,6 +36,11 @@ SCOPE_KEY = "MUSAEUS_START_SCOPE"
 ARCHIVE_ONLY = "archive"
 ARCHIVE_AND_LIBRARY = "archive+library"
 SCOPES = (ARCHIVE_ONLY, ARCHIVE_AND_LIBRARY)
+
+#: The editions `musaeus start` refreshes after a run, in build order.
+EDITIONS_KEY = "MUSAEUS_START_EDITIONS"
+EDITION_ORDER = ("lossless", "car", "iphone")
+EDITION_LABELS = {"lossless": "Lossless", "car": "Car", "iphone": "iPhone"}
 
 
 # ── settings ──────────────────────────────────────────────────────────────────
@@ -64,6 +71,30 @@ def read_scope(settings: dict[str, str] | None = None) -> str:
     """
     value = (settings if settings is not None else _load_settings()).get(SCOPE_KEY, "")
     return value if value in SCOPES else ARCHIVE_ONLY
+
+
+def read_editions(settings: dict[str, str] | None = None) -> tuple[str, ...]:
+    """The editions chosen for refresh after a run, in build order.
+
+    `MUSAEUS_START_EDITIONS` lists them (`lossless,car,iphone`), or `none`
+    for archival only. A settings file from before that key falls back to
+    `MUSAEUS_START_SCOPE`: `archive+library` meant the Lossless edition.
+    """
+    data = settings if settings is not None else _load_settings()
+    if EDITIONS_KEY in data:
+        chosen = {part.strip().lower() for part in data[EDITIONS_KEY].split(",") if part.strip()}
+        return tuple(name for name in EDITION_ORDER if name in chosen)
+    return ("lossless",) if data.get(SCOPE_KEY) == ARCHIVE_AND_LIBRARY else ()
+
+
+def scope_for(editions: tuple[str, ...]) -> str:
+    """The old two-value scope that matches an editions choice."""
+    return ARCHIVE_AND_LIBRARY if "lossless" in editions else ARCHIVE_ONLY
+
+
+def editions_value(editions: tuple[str, ...]) -> str:
+    """The settings text for an editions choice."""
+    return ",".join(editions) if editions else "none"
 
 
 def remember(updates: dict[str, str]) -> None:
@@ -121,21 +152,24 @@ def _prompt_inbox(current: Path) -> Path | None:
     return inbox
 
 
-def _choose_scope(current: str) -> str | None:
+def _choose_editions(current: tuple[str, ...]) -> tuple[str, ...] | None:
     print()
-    print("  Where should this run write?")
-    print("    1) Archival only                — masters in ALAC-Archival")
-    print("    2) Archival + Lossless library  — also refresh ALAC_Library afterwards")
-    default = "2" if current == ARCHIVE_AND_LIBRARY else "1"
+    print("  Which editions should this run refresh after the pipeline?")
+    print("    lossless — ALAC copies at -18 LUFS, with playlists")
+    print("    car      — AAC copies at -14 LUFS")
+    print("    iphone   — AAC copies at -14 LUFS")
+    print("    none     — archival only (masters in ALAC-Archival)")
+    default = editions_value(current)
     while True:
-        answer = _ask("Choice (1 or 2)", default)
+        answer = _ask("Editions (lossless,car,iphone or none)", default)
         if answer is None:
             return None
-        if answer == "1":
-            return ARCHIVE_ONLY
-        if answer == "2":
-            return ARCHIVE_AND_LIBRARY
-        print("  Enter 1 or 2.")
+        parts = [part.strip().lower() for part in answer.split(",") if part.strip()]
+        if parts == ["none"]:
+            return ()
+        if parts and all(part in EDITION_ORDER for part in parts):
+            return tuple(name for name in EDITION_ORDER if name in parts)
+        print("  Enter lossless, car, iphone (comma separated), or none.")
 
 
 def count_inbox_audio(inbox: Path) -> int:
@@ -150,18 +184,18 @@ def count_inbox_audio(inbox: Path) -> int:
 # ── the flow ──────────────────────────────────────────────────────────────────
 
 
-def _summary(vault: object, inbox: Path, scope: str, waiting: int) -> None:
-    writes = (
-        "archival + Lossless (ALAC_Library rebuilt after the run)"
-        if scope == ARCHIVE_AND_LIBRARY
-        else "archival only (masters in ALAC-Archival)"
-    )
+def _summary(vault: object, inbox: Path, editions: tuple[str, ...], waiting: int) -> None:
+    if editions:
+        labels = ", ".join(EDITION_LABELS[name] for name in editions)
+        writes = f"archival + {labels} (editions refreshed after the run)"
+    else:
+        writes = "archival only (masters in ALAC-Archival)"
     print()
     print("  " + "─" * 58)
-    print(f"  Vault   : {vault}")
-    print(f"  Inbox   : {inbox}")
-    print(f"  Waiting : {waiting:,} audio file(s)")
-    print(f"  Writes  : {writes}")
+    print(f"  Vault    : {vault}")
+    print(f"  Input    : {inbox}")
+    print(f"  Waiting  : {waiting:,} audio file(s)")
+    print(f"  Editions : {writes}")
     print("  " + "─" * 58)
     print()
 
@@ -170,7 +204,7 @@ def run_start(
     *,
     preflight: Callable[[], tuple[int, list[str]]],
     run_pipeline: Callable[[], int],
-    build_lossless: Callable[[], int],
+    build_edition: Callable[[str], int],
     cfg: MusicConfig | None = None,
 ) -> int:
     """Run the guided flow. Returns an exit code; 1 means nothing ran.
@@ -211,12 +245,12 @@ def run_start(
         print("  Nothing ran.", file=sys.stderr)
         return 1
 
-    scope = _choose_scope(read_scope())
-    if scope is None:
+    editions = _choose_editions(read_editions())
+    if editions is None:
         print("  Nothing ran.", file=sys.stderr)
         return 1
 
-    _summary(config.vault_root, inbox, scope, count_inbox_audio(inbox))
+    _summary(config.vault_root, inbox, editions, count_inbox_audio(inbox))
     confirmed = _confirm("Run the pipeline now?")
     if not confirmed:
         print("  Nothing ran.", file=sys.stderr)
@@ -228,20 +262,32 @@ def run_start(
         print(f"  Cannot create the INBOX {inbox}: {exc}", file=sys.stderr)
         return 1
 
-    remember({"MUSAEUS_INBOX": str(inbox), SCOPE_KEY: scope})
+    remember(
+        {
+            "MUSAEUS_INBOX": str(inbox),
+            EDITIONS_KEY: editions_value(editions),
+            SCOPE_KEY: scope_for(editions),
+        }
+    )
 
     print("  Running the pipeline...\n")
     result = run_pipeline()
     if result != 0:
         print(
-            f"\n  The pipeline stopped (exit {result}); the Lossless edition was not touched.",
+            f"\n  The pipeline stopped (exit {result}); no edition was built.",
             file=sys.stderr,
         )
         return result
 
-    if scope != ARCHIVE_AND_LIBRARY:
-        print("\n  Archival done. The Lossless edition was not rebuilt (scope: archival only).")
+    if not editions:
+        print("\n  Archival done. No editions were refreshed (archival only).")
         return 0
 
-    print("\n  Archival done. Refreshing the Lossless edition from the masters...\n")
-    return build_lossless()
+    for name in editions:
+        label = EDITION_LABELS[name]
+        print(f"\n  Archival done. Refreshing the {label} edition from the masters...\n")
+        code = build_edition(name)
+        if code != 0:
+            print(f"\n  The {label} edition build stopped (exit {code}).", file=sys.stderr)
+            return code
+    return 0

@@ -67,6 +67,13 @@ HOLD_DAYS = 30
 
 KEEP_FILENAME = "hold_keep.txt"
 
+
+def _hold_days() -> float:
+    """The hold length: HOLD_DAYS, or 0 when the setup choice turned it off."""
+    from .. import choices
+
+    return float(HOLD_DAYS) if choices.quarantine_hold_enabled() else 0.0
+
 _HELD_STATUSES = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
 
 
@@ -201,7 +208,7 @@ class HoldExpiryStage(BaseStage):
         and deleting the held copy would leave nobody holding it (CodeRabbit,
         #359).
         """
-        reason = f"held {HOLD_DAYS} days after {row['status']}"
+        reason = f"held {_hold_days():g} days after {row['status']}"
         h = row["audio_hash"]
         if deny and h:
             # Audio another FILE still holds is not denied: that would refuse
@@ -249,7 +256,7 @@ class HoldExpiryStage(BaseStage):
                 )
             )
         )
-        cutoff = time.time() - HOLD_DAYS * 86400
+        cutoff = time.time() - _hold_days() * 86400
         # Roots can also NEST, not just coincide: deduplicating the roots is
         # not enough when a quarantine lives inside the legacy hold. Each path
         # is collected once, under the first root that finds it, so the deeper
@@ -264,7 +271,7 @@ class HoldExpiryStage(BaseStage):
                     taken.add(p)
                     expired.append((p, root))
         if not expired:
-            result.notes.append(f"nothing held past {HOLD_DAYS} days")
+            result.notes.append(f"nothing held past {_hold_days():g} days")
             ctx.record_stage(result)
             return result
 
