@@ -9,12 +9,18 @@ month, newest first, and name the pull requests. The full record is
 
 ## [Unreleased] - 2026-12-21
 
+### Changed
+
+- 2026-12-23: Removed the 302 catalogued tracks listed in `/home/grey/Desktop/Remove from Library` from MUSAEUS and deleted all 303 Desktop M4A files (including the unmatched 5th Dimension file). Backups: `_db_backups/musaeus_pre_remove_from_library_20261223.db` and `hash_index_pre_remove_from_library_20261223.db` (both integrity ok). `delete_reviewed_tracks.py --execute`: 302 files, 302 archive rows, 302 hashes denied, 196 emptied folders; archive 7,685 rows (7,684 CATALOGUED), DB and ledger integrity ok. No code changed.
+
 ### Added
 
 - Track and disc numbers stay stripped by default. `musaeus setup` now asks; Yes saves `MUSAEUS_KEEP_TRACK_NUMBERS=yes`, MusicBrainz supplies each song's track and disc number (mb_enrich), and the tagger writes them (`scripts/strip_track.py` then leaves them alone).
 - Album fill now tries the embedded cover art after AcoustID and before the text sources: `album_from_cover` OCRs the cover and takes MusicBrainz's oldest release crediting the artist.
 - New `musaeus discography-gaps` command: runs the discography-gap check through the network gateway and writes `MetaData/Wanted/Discography_Gap.csv` (read-only on the library; `--dry-run` asks nothing online).
 - Cover-art OCR album proposals: `musaeus cover-ocr --propose-albums` asks MusicBrainz about the album-like lines on each cover and prints album name + year (proposal only, read-only). The lookup asks the network gateway for permission for this command only (scoped, restored on exit); a refusal exits 2 with a clear error. Preflight reports the optional `rapidocr-onnxruntime` package as a WARN with the install command, and offers to install it in the interactive dependency prompt.
+- `musaeus setup` now asks the remaining choices as a yes/no list (Step 6, 15 questions; Enter keeps the current behavior). Answers are saved as env keys in `settings.env` (see the env table in README.md). Eleven act now: lossy masters in the Lossless build (`MUSAEUS_LOSSLESS_INCLUDE_LOSSY`), 500 px minimum for artist pictures (`MUSAEUS_ARTIST_PICTURE_MIN_SIZE`), album fill sources (`MUSAEUS_ALBUM_FILL`), 30-day hold (`MUSAEUS_QUARANTINE_HOLD`), curator noise copy (`MUSAEUS_CURATOR_NOISE`), dated batch folders (`MUSAEUS_BATCH_FOLDERS`, read by finalize as before), one genre per artist (`MUSAEUS_ONE_GENRE_PER_ARTIST`), studio-only or all playlists (`MUSAEUS_PLAYLIST_FILTER=studio|live|all`), per-genre playlists (`MUSAEUS_PLAYLIST_GENRES`), shareable report (`MUSAEUS_SHAREABLE_REPORT`), edition from all masters (`MUSAEUS_EDITION_ALL_MASTERS`). Five are saved only until their features exist: per-reason playlists, BPM playlists, custom filter, numbers in lists/names, changed-masters-only editions. Duplicates go to trash or wait for review as chosen (`MUSAEUS_DUPLICATE_HANDLING`).
+- Car sound masking is asked under the Car edition in `musaeus setup` (Step 3): on/off (`MUSAEUS_CAR_SOUND_MASKING`) and level as a percent of the current car noise level, 0-200, 100 = the old level, 0 = no noise (`MUSAEUS_CAR_MASKING_PERCENT`). The gain `20*log10(percent/100)` is added to each noise colour gain in `aac_filter`; with masking off, a car track is music only. The bake recipe carries `pct=<level>`, so a changed level rebuilds the car copies. (Commits `c5fb258`, `05b9290`, merge `fd1f8f7`.)
 
 ### Changed
 
