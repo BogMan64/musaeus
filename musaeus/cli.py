@@ -269,6 +269,24 @@ def _selection_key(ids: list[int] | None) -> str:
     return "ids:" + ",".join(str(i) for i in sorted(set(ids)))
 
 
+def _resume_enrich_limit(stash: dict | None) -> int:
+    """The MusicBrainz row cap that belongs in a run's resume identity."""
+    return max(int((stash or {}).get("mb_enrich_limit", 0) or 0), 0)
+
+
+def _run_scope_key(ids: list[int] | None, enrich_limit: int = 0) -> str:
+    """Stable identity for a run's scope: file selection and enrichment cap.
+
+    A checkpoint saved by a bounded `--mb-limit N` pass must not let an
+    unbounded run, or one with a different cap, skip MBEnrich while rows are
+    still pending (CodeRabbit on #392). 0 means no cap.
+    """
+    key = _selection_key(ids)
+    if enrich_limit > 0:
+        key = f"{key}|mb:{enrich_limit}" if key else f"mb:{enrich_limit}"
+    return key
+
+
 def _save_resume(
     completed: list[str], all_stages: list[str], vault: str = "", selection: str = ""
 ) -> None:
@@ -702,7 +720,7 @@ def _run_pipeline_inner(
     # left by batch 1 must not let batch 2 skip normalize and report success
     # without touching a file (CodeRabbit on #350).
     vault_key = str(cfg.db_path)
-    selection_key = _selection_key(only_ids)
+    selection_key = _run_scope_key(only_ids, _resume_enrich_limit(stash))
     resume_from = _load_resume(stage_names, vault_key, selection_key)
     new_work = (
         _inbox_new_work(conn, cfg)
@@ -2094,6 +2112,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Clear resume state and start fresh",
     )
+    run_p.add_argument(
+        "--mb-limit",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Only look up MusicBrainz for at most N pending track rows this run "
+        "(0 = all). Bounds rate-limited enrichment.",
+    )
 
     # dry-run shortcut
     sub.add_parser("dry-run", help="Alias for: run --dry-run")
@@ -2375,6 +2401,13 @@ def _build_parser() -> argparse.ArgumentParser:
     # mb-enrich
     mb_p = sub.add_parser("mb-enrich", help="MusicBrainz artist + release MBID enrichment")
     mb_p.add_argument("--dry-run", action="store_true", help="Show what would change, no DB writes")
+    mb_p.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Only look up this many pending track rows this pass (0 = all). "
+        "Each needs rate-limited MusicBrainz lookups.",
+    )
 
     # original-year
     oy_p = sub.add_parser(
@@ -2799,7 +2832,12 @@ def _pipeline_for_run(args) -> tuple[list, dict]:
     # file-safety-critical automatic run. `musaeus
     # various-artists-fix` run standalone still defaults to MB
     # lookups on.
-    run_stash = {"various_artists_no_mb": True} if pipeline is DEFAULT_PIPELINE else {}
+    run_stash: dict[str, object] = (
+        {"various_artists_no_mb": True} if pipeline is DEFAULT_PIPELINE else {}
+    )
+    mb_limit = int(getattr(args, "mb_limit", 0) or 0)
+    if mb_limit > 0:
+        run_stash["mb_enrich_limit"] = mb_limit
 
     # --skip removes named stages from whichever pipeline was chosen.
     #
@@ -3014,6 +3052,9 @@ def main() -> None:
             sys.exit(_cmd_start())
 
         if command == "run":
+            if int(getattr(args, "mb_limit", 0) or 0) < 0:
+                print("ERROR: --mb-limit must be 0 or more.", file=sys.stderr)
+                sys.exit(2)
             if getattr(args, "reset", False):
                 # Not in a preview: `run --reset --dry-run` deleted the resume
                 # marker inside a run that said nothing was changed (pre-merge
@@ -3169,7 +3210,14 @@ def main() -> None:
             sys.exit(_run_pipeline([EnrichStage], dry_run=dry_run))
 
         elif command == "mb-enrich":
-            sys.exit(_run_pipeline([MBEnrichStage], dry_run=dry_run))
+            stash = {}
+            limit = int(getattr(args, "limit", 0) or 0)
+            if limit < 0:
+                print("ERROR: --limit must be 0 or more.", file=sys.stderr)
+                sys.exit(2)
+            if limit:
+                stash["mb_enrich_limit"] = limit
+            sys.exit(_run_pipeline([MBEnrichStage], dry_run=dry_run, stash=stash))
 
         elif command == "original-year":
             stash = {
