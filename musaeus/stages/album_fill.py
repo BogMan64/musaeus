@@ -425,7 +425,9 @@ def _get_json(url: str, headers: dict[str, str] | None = None) -> dict:
                 data: dict = json.load(r)
                 return data
         except urllib.error.HTTPError as exc:
-            if exc.code in BUSY_HTTP_CODES and attempt < BUSY_ATTEMPTS - 1:
+            if exc.code in BUSY_HTTP_CODES:
+                # An oversized Retry-After must set the cooldown even on the
+                # final attempt; the attempt cap only limits ordinary retries.
                 retry_after = retry_after_seconds(exc)
                 if retry_after is not None and retry_after > RETRY_MAX_S:
                     _COOLDOWN.start(retry_after)
@@ -436,6 +438,8 @@ def _get_json(url: str, headers: dict[str, str] | None = None) -> dict:
                         RETRY_MAX_S,
                     )
                     raise Unavailable(redact(str(exc))) from None
+            if exc.code in BUSY_HTTP_CODES and attempt < BUSY_ATTEMPTS - 1:
+                retry_after = retry_after_seconds(exc)
                 delay = backoff_seconds(attempt, retry_after)
                 logger.warning(
                     "[album-fill] site busy (HTTP %s), retrying in %.1fs (attempt %d/%d)",

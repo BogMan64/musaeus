@@ -19,11 +19,15 @@ month, newest first, and name the pull requests. The full record is
   reset a breaker probe; only an answered lookup resets it. Retry-After
   parsing, backoff and the run-level cooldown now live in
   `musaeus/resilience.py` and are shared with the PR #392 `mb_enrich` work.
-- Checked: `tests/test_album_fill.py` and
-  `tests/test_resilience_is_shared.py` (185 passed), ruff, mypy; sandbox
-  end-to-end run of 6 tracks with default `run` exited 0. Album fill retried
-  live HTTP 503 and TLS-EOF replies and still finished OK. Full suite: 6,046
-  passed, 16 skipped (exit 0).
+- An oversized Retry-After on the final busy attempt now starts the run-level
+  cooldown too; it was ignored because the last attempt skipped the check.
+  Added a test for that last-attempt path.
+- Checked after the last-attempt fix: `tests/test_album_fill.py` and
+  `tests/test_resilience_is_shared.py` (186 passed), `ruff check`,
+  `ruff format --check` and mypy clean. Earlier checked: sandbox end-to-end
+  run of 6 tracks with default `run` exited 0; album fill retried live HTTP
+  503 and TLS-EOF replies and still finished OK; full suite: 6,046 passed,
+  16 skipped (exit 0).
 
 ## [0.2.1] - 2026-11-29
 

@@ -1683,6 +1683,30 @@ def test_an_oversized_retry_after_cools_down_later_lookups(monkeypatch):
     assert sleeps == [], "it waited through the long pause instead of deferring"
 
 
+def test_an_oversized_retry_after_on_the_last_attempt_cools_down_later_lookups(monkeypatch):
+    calls: list[str] = []
+    sleeps: list[float] = []
+    oversized = Message()
+    oversized["Retry-After"] = "120"
+    monkeypatch.setattr(af, "_network_check", lambda url: None)
+    monkeypatch.setattr(af.time, "sleep", sleeps.append)
+
+    def fake_urlopen(req, timeout=0):
+        calls.append(req.full_url)
+        headers = oversized if len(calls) == af.BUSY_ATTEMPTS else Message()
+        raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+
+    monkeypatch.setattr(af, "urlopen", fake_urlopen)
+    with pytest.raises(Unavailable):
+        af._get_json("https://example.test/first")
+    assert len(calls) == af.BUSY_ATTEMPTS
+    assert sleeps == [2.0, 4.0, 8.0]
+    assert af._COOLDOWN.remaining() > 0, "the final attempt ignored the long wait"
+    with pytest.raises(Unavailable):
+        af._get_json("https://example.test/second")
+    assert len(calls) == af.BUSY_ATTEMPTS, "a later lookup ignored the site's long wait"
+
+
 def test_retry_after_accepts_http_dates_and_rejects_bad_values():
     header = Message()
     header["Retry-After"] = format_datetime(
