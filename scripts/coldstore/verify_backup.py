@@ -51,6 +51,7 @@ Exit codes: 0 all well, 1 problems found, 2 could not run.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import sys
@@ -104,10 +105,8 @@ def create(root: Path, force: bool = False) -> int:
     files = list(walk(root))
     total = 0
     for f in files:
-        try:
+        with contextlib.suppress(OSError):
             total += f.stat().st_size
-        except OSError:
-            pass
     print(f"Hashing {len(files):,} files ({human(total)}). This reads every byte.")
     lines, skipped, done, started = [], [], 0, time.time()
     for i, f in enumerate(files, 1):

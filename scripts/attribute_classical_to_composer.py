@@ -54,6 +54,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import contextlib
+
 from musaeus.config import get_config  # noqa: E402  (the vault comes from settings.env)
 from musaeus.stages.classical_composer import (  # noqa: E402
     composer_for,
@@ -156,10 +158,8 @@ def main() -> int:
         conn.commit()
         moved += 1
         for d in (album_dir, artist_dir):
-            try:
+            with contextlib.suppress(OSError):
                 d.rmdir()
-            except OSError:
-                pass
     conn.commit()
     print(f"\napplied: {moved} track(s) refiled under their composer")
     conn.close()

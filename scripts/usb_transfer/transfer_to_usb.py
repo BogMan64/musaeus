@@ -641,10 +641,9 @@ def check_and_repair_filesystem(dest_root: Path, run=subprocess.run) -> tuple[Pa
     except _StillBeingChecked:
         raise
     except UsbTargetError:
-        try:
+        # the check's own error is the one to report
+        with contextlib.suppress(UsbTargetError):
             _remount(partition, run)
-        except UsbTargetError:
-            pass  # the check's own error is the one to report
         raise
     return _remount(partition, run) / inside, said
 
@@ -1131,7 +1130,7 @@ def read_sync_manifest(dest_root: Path) -> dict[str, tuple[int, int]]:
 
 def update_sync_manifest(dest_root: Path, source_root: Path, done: list[Path]) -> None:
     """Record the source version of every file now right on the stick."""
-    entries = {k: v for k, v in read_sync_manifest(dest_root).items()}
+    entries = dict(read_sync_manifest(dest_root).items())
     names: dict[str, str] = {}
     for src in done:
         rel = src.relative_to(source_root).as_posix()

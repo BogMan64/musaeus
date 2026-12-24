@@ -69,9 +69,8 @@ class Cache:
         ).fetchone()
         if row is None:
             return None
-        if max_age_days is not None:
-            if time.time() - row["fetched_at"] > max_age_days * 86400:
-                return None
+        if max_age_days is not None and time.time() - row["fetched_at"] > max_age_days * 86400:
+            return None
         return json.loads(row["payload"])
 
     def put_artist(self, mbid: str, records: list[dict]) -> None:
