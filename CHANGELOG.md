@@ -27,6 +27,14 @@ month, newest first, and name the pull requests. The full record is
   `musaeus/resilience.py`, used by `mb_enrich` and album fill. Re-checked:
   `tests/test_mb_enrich_resilience.py` (25 passed), `test_mb_enrich_no_answer.py`
   and `test_mb_enrich_discogs_fallback.py` (16 passed), ruff and mypy clean.
+- An oversized Retry-After on the final busy attempt now starts the run-level
+  cooldown too; it was ignored because the last attempt skipped the check.
+  A release-lookup cooldown now marks the run as stopped and adds the
+  "stopped live MusicBrainz lookups" note, including when the failing row is
+  the last one. Added tests for   the last-attempt path and the release-lookup
+  cooldown. Checked: `tests/test_mb_enrich_resilience.py` (27 passed),
+  `tests/test_mb_enrich_no_answer.py` and `test_mb_enrich_discogs_fallback.py`
+  (16 passed), `ruff check`, `ruff format --check` and mypy clean.
 
 ## [0.2.1] - 2026-11-29
 

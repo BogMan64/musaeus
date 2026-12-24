@@ -157,6 +157,28 @@ class TestBusyRetry:
         assert calls["n"] == 1, "retried before the server's requested pause ended"
         assert sleeps == []
 
+    def test_oversized_retry_after_on_the_last_attempt_cools_down_later_lookups(self, monkeypatch):
+        sleeps: list[float] = []
+        monkeypatch.setattr(mb_enrich.time, "sleep", sleeps.append)
+        oversized = Message()
+        oversized["Retry-After"] = "120"
+        calls: list[str] = []
+
+        def fake_urlopen(req, timeout=0):
+            calls.append(req.full_url)
+            headers = oversized if len(calls) == mb_enrich.BUSY_ATTEMPTS else Message()
+            raise urllib.error.HTTPError(req.full_url, 503, "busy", headers, None)
+
+        monkeypatch.setattr(mb_enrich, "urlopen", fake_urlopen)
+        with policy(NetworkPolicy.ALLOWED):
+            with pytest.raises(urllib.error.HTTPError):
+                mb_enrich._mb_get("artist", {"query": "first"})
+            assert mb_enrich._COOLDOWN.remaining() > 0, "the final attempt ignored the long wait"
+            with pytest.raises(mb_enrich.LookupUnavailable):
+                mb_enrich._mb_get("artist", {"query": "second"})
+        assert len(calls) == mb_enrich.BUSY_ATTEMPTS
+        assert sleeps == [2.0, 4.0, 8.0]
+
     def test_oversized_retry_after_cools_down_later_lookups(self, monkeypatch):
         headers = Message()
         headers["Retry-After"] = "120"
@@ -205,6 +227,37 @@ class TestBusyRetry:
             "SELECT COUNT(*) FROM archive WHERE mb_enrich_tried_at IS NOT NULL"
         ).fetchone()[0]
         assert asked == 1, "deferred rows must stay unmarked for a later run"
+        assert any("stopped live MusicBrainz lookups" in n for n in res.notes), res.notes
+
+    def test_release_lookup_cooldown_stops_live_lookups_and_is_reported(
+        self, tmp_path, monkeypatch
+    ):
+        ctx = _ctx(
+            tmp_path,
+            [
+                ("The Who", "Who's Next", "Baba O'Riley"),
+                ("The Who", "Quadrophenia", "The Real Me"),
+            ],
+        )
+        _reachable(monkeypatch)
+        _no_sleep(monkeypatch)
+        monkeypatch.setattr(mb_enrich, "_search_artist", lambda name: ("mbid-who", "The Who"))
+        release_calls: list[str] = []
+
+        def release(mbid, album):
+            release_calls.append(album)
+            mb_enrich._COOLDOWN.start(120)
+            raise mb_enrich.LookupUnavailable("MusicBrainz asked for a longer pause")
+
+        monkeypatch.setattr(mb_enrich, "_search_release", release)
+        with policy(NetworkPolicy.ALLOWED):
+            res = mb_enrich.MBEnrichStage().run(ctx)
+
+        assert len(release_calls) == 1, "a release lookup ran during the cooldown"
+        unmarked = ctx.conn.execute(
+            "SELECT COUNT(*) FROM archive WHERE mb_enriched_at IS NULL"
+        ).fetchone()[0]
+        assert unmarked == 2, "release deferred by the cooldown must stay open"
         assert any("stopped live MusicBrainz lookups" in n for n in res.notes), res.notes
 
     def test_transient_busy_recovers_after_more_than_one_retry(self, monkeypatch):

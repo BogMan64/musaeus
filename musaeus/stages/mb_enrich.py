@@ -133,7 +133,9 @@ def _mb_get(path: str, params: dict[str, str]) -> dict:
                 data: dict = json.loads(resp.read().decode("utf-8"))
                 return data
         except urllib.error.HTTPError as exc:
-            if exc.code in BUSY_HTTP_CODES and attempt < BUSY_ATTEMPTS - 1:
+            if exc.code in BUSY_HTTP_CODES:
+                # An oversized Retry-After must set the cooldown even on the
+                # final attempt; the attempt cap only limits ordinary retries.
                 retry_after = retry_after_seconds(exc)
                 if retry_after is not None and retry_after > RETRY_MAX_S:
                     _COOLDOWN.start(retry_after)
@@ -144,6 +146,8 @@ def _mb_get(path: str, params: dict[str, str]) -> dict:
                         RETRY_MAX_S,
                     )
                     raise
+            if exc.code in BUSY_HTTP_CODES and attempt < BUSY_ATTEMPTS - 1:
+                retry_after = retry_after_seconds(exc)
                 delay = backoff_seconds(attempt, retry_after)
                 logger.warning(
                     "[mb_enrich] MusicBrainz busy (HTTP %s), retrying in %.1fs (attempt %d/%d)",
@@ -575,6 +579,8 @@ class MBEnrichStage(BaseStage):
                             artist,
                             exc,
                         )
+                        if _COOLDOWN.remaining() > 0:
+                            outage_stopped = True
                         if not outage_mode and consecutive_unavailable >= OUTAGE_STOP_AFTER:
                             outage_mode = True
                             outage_probes_left = OUTAGE_PROBES
@@ -687,6 +693,8 @@ class MBEnrichStage(BaseStage):
                         release_unasked.add(release_key)
                         mb_release_id = None
                         consecutive_unavailable += 1
+                        if _COOLDOWN.remaining() > 0:
+                            outage_stopped = True
                         if not outage_mode and consecutive_unavailable >= OUTAGE_STOP_AFTER:
                             outage_mode = True
                             outage_probes_left = OUTAGE_PROBES
