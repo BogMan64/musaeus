@@ -7,6 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
+## [Unreleased]
+
+### Changed
+
+- Script lint cleanup: `ruff check scripts` now passes with no errors. The
+  changes are style only (f-strings instead of percent formatting,
+  `contextlib.suppress`, merged nested `if`s, one unused import removed).
+  No behaviour changed. Package and test code already passed ruff.
+  Checked: `ruff check scripts` and `ruff format --check scripts` clean;
+  focused tests 326 passed. Not checked: the full suite.
+
 ## [0.2.1] - 2026-11-29
 
 Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.

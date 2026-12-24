@@ -57,7 +57,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from musaeus.canon.genre_law import GenreLaw  # noqa: E402
 from musaeus.config import MusicConfig  # noqa: E402
-from musaeus.network_policy import NetworkPolicy, check as network_check, set_policy  # noqa: E402
+from musaeus.network_policy import NetworkPolicy, set_policy  # noqa: E402
+from musaeus.network_policy import check as network_check
 
 _API = "https://itunes.apple.com/search"
 _THROTTLE_S = 3.5  # ~17/min, under the unauthenticated limit
@@ -152,7 +153,7 @@ def unknown_artists(cfg: MusicConfig) -> list[tuple[str, int]]:
 
 def ask_itunes(artist: str, timeout: int = 20) -> tuple[str, str] | None:
     """(artistName, primaryGenreName) for the best match, or None."""
-    url = "%s?%s" % (_API, urlencode({"term": artist, "entity": "musicArtist", "limit": 5}))
+    url = "{}?{}".format(_API, urlencode({"term": artist, "entity": "musicArtist", "limit": 5}))
     network_check(url)
     with urlopen(url, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
@@ -187,10 +188,10 @@ def main() -> int:
     if not todo:
         print("Every catalogued artist already has a MasterLaw entry. Nothing to do.")
         return 0
-    print("%d artist(s) unknown to MasterLaw" % len(todo))
+    print(f"{len(todo)} artist(s) unknown to MasterLaw")
     if not args.apply:
         for a, n in todo[:20]:
-            print("   %4dt  %s" % (n, a))
+            print(f"   {n:4d}t  {a}")
         print("\nPREVIEW ONLY — no network request was made. Re-run with --apply.")
         return 0
 
@@ -209,7 +210,7 @@ def main() -> int:
                     "itunes_genre": "(not asked -- the library already agreed)",
                 }
             )
-            print("  [%d/%d] %-34s HIGH (from the library)" % (i, len(todo), artist[:34]))
+            print(f"  [{i}/{len(todo)}] {artist[:34]:<34} HIGH (from the library)")
             continue
         try:
             got = ask_itunes(artist)
@@ -221,7 +222,7 @@ def main() -> int:
                     "itunes_artist": "",
                     "itunes_genre": "",
                     "mapped": "",
-                    "why": "lookup failed: %s" % exc,
+                    "why": f"lookup failed: {exc}",
                 }
             )
             got = None
@@ -237,7 +238,7 @@ def main() -> int:
                         "itunes_artist": name,
                         "itunes_genre": raw,
                         "mapped": mapped,
-                        "why": "%r is rarely right for a music artist" % mapped,
+                        "why": f"{mapped!r} is rarely right for a music artist",
                     }
                 )
             elif exact and mapped in allowed:
@@ -254,7 +255,7 @@ def main() -> int:
                         "mapped": mapped,
                         "why": "iTunes returned a different artist"
                         if not exact
-                        else "%r is not in Genre_Allowed.txt" % mapped,
+                        else f"{mapped!r} is not in Genre_Allowed.txt",
                     }
                 )
         elif not any(r["artist"] == artist for r in low):
@@ -268,15 +269,8 @@ def main() -> int:
                     "why": "no result",
                 }
             )
-        print(
-            "  [%d/%d] %-34s %s"
-            % (
-                i,
-                len(todo),
-                artist[:34],
-                "HIGH" if high and high[-1]["artist"] == artist else "low",
-            )
-        )
+        verdict = "HIGH" if high and high[-1]["artist"] == artist else "low"
+        print(f"  [{i}/{len(todo)}] {artist[:34]:<34} {verdict}")
         if i < len(todo):
             time.sleep(_THROTTLE_S)
 
@@ -303,12 +297,12 @@ def main() -> int:
             for r in low:
                 w.writerow({"GENRE? (type one)": "", **r})
 
-    print("\nHIGH confidence, written to MasterLaw.csv : %d" % len(high))
+    print(f"\nHIGH confidence, written to MasterLaw.csv : {len(high)}")
     for r in high:
-        print("   %-34s %-18s (iTunes said %r)" % (r["artist"][:34], r["genre"], r["itunes_genre"]))
-    print("LOW confidence, for review                : %d" % len(low))
+        print(f"   {r['artist'][:34]:<34} {r['genre']:<18} (iTunes said {r['itunes_genre']!r})")
+    print(f"LOW confidence, for review                : {len(low)}")
     for r in low:
-        print("   %-34s %s" % (r["artist"][:34], r["why"]))
+        print(f"   {r['artist'][:34]:<34} {r['why']}")
     return 0
 
 

@@ -71,6 +71,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import contextlib
+
 from musaeus.config import MusicConfig  # noqa: E402
 from musaeus.stages.organize import sanitize_path_component, unique_path  # noqa: E402
 
@@ -244,10 +246,8 @@ def main() -> int:
             # ARCHIVE and the row still names ALAC_Library. Put the file back
             # or the row and the disk disagree for good (audit L4).
             print(f"    FAILED (DB): {exc} -- reverting disk move", file=sys.stderr)
-            try:
+            with contextlib.suppress(sqlite3.Error):
                 conn.rollback()
-            except sqlite3.Error:
-                pass
             try:
                 shutil.move(str(target), str(source))
             except OSError as revert_exc:

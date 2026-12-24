@@ -885,9 +885,13 @@ def convert_one(file_path: Path, profile_name: str) -> str:
         # previous build. See _published_twin below for why this matters.
         published = _published_twin(output_file)
 
-        if not FORCE_REENCODE and published is not None and published.exists():
-            if _output_matches_source(file_path, published):
-                return f"SKIP DONE | {file_path.name} | already published"
+        if (
+            not FORCE_REENCODE
+            and published is not None
+            and published.exists()
+            and _output_matches_source(file_path, published)
+        ):
+            return f"SKIP DONE | {file_path.name} | already published"
 
         if output_file.exists() and not FORCE_REENCODE:
             if _output_matches_source(file_path, output_file):
