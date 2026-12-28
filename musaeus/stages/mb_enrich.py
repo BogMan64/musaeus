@@ -302,7 +302,9 @@ def _release_track_numbers(release_mbid: str) -> dict[str, tuple[int, int | None
     out: dict[str, tuple[int, int | None]] = {}
     for index, medium in enumerate(data.get("media") or [], 1):
         pos = medium.get("position")
-        disc = int(pos) if isinstance(pos, int) or (isinstance(pos, str) and pos.isdigit()) else index
+        disc = (
+            int(pos) if isinstance(pos, int) or (isinstance(pos, str) and pos.isdigit()) else index
+        )
         for track in medium.get("tracks") or []:
             number = str(track.get("number") or "").split("/")[0].strip()
             rec = track.get("recording") or {}

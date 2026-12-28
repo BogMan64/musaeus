@@ -493,15 +493,12 @@ def album_text_candidates(
     contains the artist name as part of a longer title is kept: an album
     called "The Best of The Bangles" is the answer, not noise.
     """
-    drop = (
-        {
-            normalize(artist),
-            normalize(natural_form(artist or "")),
-            normalize(title),
-            normalize(base_title(title)),
-        }
-        - {""}
-    )
+    drop = {
+        normalize(artist),
+        normalize(natural_form(artist or "")),
+        normalize(title),
+        normalize(base_title(title)),
+    } - {""}
     out: list[str] = []
     seen: set[str] = set()
     for raw in text_lines:
@@ -569,9 +566,7 @@ def propose_albums(
     for row in report.rows:
         if row.status != STATUS_TEXT:
             continue
-        candidates = album_text_candidates(
-            [line.text for line in row.lines], row.artist, row.title
-        )
+        candidates = album_text_candidates([line.text for line in row.lines], row.artist, row.title)
         found: dict[str, dict[str, str]] = {}
         for text in candidates:
             try:

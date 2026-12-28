@@ -307,9 +307,7 @@ def run_wizard(force: bool = False) -> bool:
         current_masking = raw_mask not in choices._FALSY
         print("  Car sound masking: a noise bed is mixed under every car track.")
         print()
-        masking = _ask_yes_no(
-            "Add sound masking under the car tracks?", default=current_masking
-        )
+        masking = _ask_yes_no("Add sound masking under the car tracks?", default=current_masking)
         settings_env[choices.CAR_MASKING_KEY] = "yes" if masking else "no"
         if masking:
             default_percent = (
@@ -448,11 +446,11 @@ def run_wizard(force: bool = False) -> bool:
         ),
     ]
     for key, question, default in more:
-        answer = _ask_yes_no(question, default=_saved_flag(key, default))
+        chosen_flag = _ask_yes_no(question, default=_saved_flag(key, default))
         if key == choices.PLAYLIST_FILTER_KEY:
-            settings_env[key] = "studio" if answer else "all"
+            settings_env[key] = "studio" if chosen_flag else "all"
         else:
-            settings_env[key] = "yes" if answer else "no"
+            settings_env[key] = "yes" if chosen_flag else "no"
     print("  ✓ More choices saved (run 'musaeus setup' to change them)")
     print()
 

@@ -85,7 +85,10 @@ def test_the_release_helper_reads_track_and_disc(monkeypatch):
             },
             {
                 "position": 2,
-                "tracks": [{"number": "A1", "title": "Skip Me"}, {"number": "1", "title": "Africa"}],
+                "tracks": [
+                    {"number": "A1", "title": "Skip Me"},
+                    {"number": "1", "title": "Africa"},
+                ],
             },
         ]
     }
@@ -181,9 +184,7 @@ def test_mb_enrich_asks_no_track_numbers_when_off(tmp_path, monkeypatch):
     with policy(NetworkPolicy.ALLOWED):
         mb_enrich.MBEnrichStage().run(ctx)
 
-    row = ctx.conn.execute(
-        "SELECT mb_release_id, mb_track_number FROM archive"
-    ).fetchone()
+    row = ctx.conn.execute("SELECT mb_release_id, mb_track_number FROM archive").fetchone()
     assert row["mb_release_id"] == "REL-1"
     assert row["mb_track_number"] is None
     assert "release/REL-1" not in asked

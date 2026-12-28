@@ -151,4 +151,3 @@ REASON_PLAYLISTS_KEY = "MUSAEUS_REASON_PLAYLISTS"
 def reason_playlists() -> bool:
     """Write per-reason wanted lists under MetaData/Wanted (default: yes)."""
     return _flag(REASON_PLAYLISTS_KEY, True)
-

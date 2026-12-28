@@ -1017,9 +1017,7 @@ class AlbumFillStage(BaseStage):
                 # moves on to the sources below.
                 if album is None and text_ok:
                     try:
-                        named, cover_reason = album_from_cover(
-                            row["file_path"], artist, title
-                        )
+                        named, cover_reason = album_from_cover(row["file_path"], artist, title)
                     except NetworkDenied:
                         raise
                     except Exception as exc:  # noqa: BLE001 -- one source failed, keep going

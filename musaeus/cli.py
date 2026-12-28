@@ -1426,8 +1426,7 @@ def _cmd_cover_ocr(args) -> int:
             from .network_policy import NetworkDenied, NetworkPolicy, policy
 
             print(
-                "Looking up album names on MusicBrainz "
-                "(network allowed for this command only)...",
+                "Looking up album names on MusicBrainz (network allowed for this command only)...",
                 file=sys.stderr,
             )
             try:
@@ -1468,10 +1467,7 @@ def _cmd_discography_gaps(args) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     script = (
-        Path(__file__).resolve().parent.parent
-        / "scripts"
-        / "discography"
-        / "discography_gaps.py"
+        Path(__file__).resolve().parent.parent / "scripts" / "discography" / "discography_gaps.py"
     )
     if not script.is_file():
         print(
@@ -1506,6 +1502,7 @@ def _cmd_backfill_bit_depth(args) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     apply = bool(getattr(args, "apply", False))
+    conn: sqlite3.Connection | None
     if apply:
         if not cfg.vault_root.exists() or not cfg.db_path.is_file():
             print(
@@ -1521,7 +1518,8 @@ def _cmd_backfill_bit_depth(args) -> int:
     try:
         summary = backfill_bit_depth(conn, apply=apply)
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     print(f"Bit-depth backfill ({'apply' if apply else 'dry run'})")
     print(f"  Lossless rows with no bit depth: {summary['rows']:,}")
     print(f"  {'Filled' if apply else 'Would fill'}: {summary['filled']:,}")

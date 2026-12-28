@@ -74,7 +74,9 @@ class TestBackfill:
             return 24
 
         summary = backfill_bit_depth(conn, apply=False, probe=probe)
-        got = conn.execute("SELECT bit_depth FROM archive WHERE file_path=?", (str(old),)).fetchone()
+        got = conn.execute(
+            "SELECT bit_depth FROM archive WHERE file_path=?", (str(old),)
+        ).fetchone()
         conn.close()
         assert summary == {"rows": 1, "filled": 1, "missing": 0, "errors": 0}
         assert seen == [old]
@@ -83,7 +85,9 @@ class TestBackfill:
     def test_apply_writes_the_value_and_a_second_run_finds_nothing(self, tmp_path):
         dv, conn, old = _rows(tmp_path)
         summary = backfill_bit_depth(conn, apply=True, probe=lambda path: 24)
-        got = conn.execute("SELECT bit_depth FROM archive WHERE file_path=?", (str(old),)).fetchone()
+        got = conn.execute(
+            "SELECT bit_depth FROM archive WHERE file_path=?", (str(old),)
+        ).fetchone()
         again = backfill_bit_depth(conn, apply=True, probe=lambda path: 24)
         conn.close()
         assert summary["filled"] == 1
@@ -113,9 +117,7 @@ class TestCommand:
         conn.commit()
         conn.close()
         monkeypatch.setattr(cli, "get_config", lambda: dv.cfg)
-        monkeypatch.setattr(
-            "musaeus.backfill_bit_depth.probe_bit_depth", lambda path: 24
-        )
+        monkeypatch.setattr("musaeus.backfill_bit_depth.probe_bit_depth", lambda path: 24)
         return dv, track
 
     def test_dry_run_reports_and_leaves_the_archive_alone(self, tmp_path, monkeypatch, capsys):
@@ -130,7 +132,9 @@ class TestCommand:
         assert "backfill-bit-depth --apply" in out
         assert dv.cfg.db_path.read_bytes() == before
         conn = open_existing_db(dv.cfg.db_path)
-        got = conn.execute("SELECT bit_depth FROM archive WHERE file_path=?", (str(track),)).fetchone()
+        got = conn.execute(
+            "SELECT bit_depth FROM archive WHERE file_path=?", (str(track),)
+        ).fetchone()
         conn.close()
         assert got[0] is None
 
@@ -143,11 +147,15 @@ class TestCommand:
         assert code == 0
         assert "apply" in out and "Filled: 1" in out and "Archive updated." in out
         conn = open_existing_db(dv.cfg.db_path)
-        got = conn.execute("SELECT bit_depth FROM archive WHERE file_path=?", (str(track),)).fetchone()
+        got = conn.execute(
+            "SELECT bit_depth FROM archive WHERE file_path=?", (str(track),)
+        ).fetchone()
         conn.close()
         assert got[0] == 24
 
-    def test_apply_refuses_a_missing_catalogue_and_creates_nothing(self, tmp_path, monkeypatch, capsys):
+    def test_apply_refuses_a_missing_catalogue_and_creates_nothing(
+        self, tmp_path, monkeypatch, capsys
+    ):
         from musaeus.config import MusicConfig
 
         root = tmp_path / "unmounted"

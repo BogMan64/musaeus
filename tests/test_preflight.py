@@ -241,11 +241,13 @@ def test_optional_ocr_install_is_offered_and_installed_on_yes(monkeypatch):
     class Done:
         returncode = 0
 
+    monkeypatch.setattr(preflight.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Done())
     monkeypatch.setattr(
-        preflight.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or Done()
+        preflight.PreflightStage, "_check_commands", lambda self, ok, warn, fail: None
     )
-    monkeypatch.setattr(preflight.PreflightStage, "_check_commands", lambda self, ok, warn, fail: None)
-    monkeypatch.setattr(preflight.PreflightStage, "_check_packages", lambda self, ok, warn, fail: None)
+    monkeypatch.setattr(
+        preflight.PreflightStage, "_check_packages", lambda self, ok, warn, fail: None
+    )
     ok, warn, fail = [], [], []
     stage._offer_installs(ok, warn, fail)
     assert calls == [[sys.executable, "-m", "pip", "install", "rapidocr-onnxruntime"]]

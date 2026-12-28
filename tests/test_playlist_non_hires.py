@@ -49,6 +49,7 @@ class TestIsHiRes:
     def test_above_cd_and_lossless(self, codec, sample_rate, bit_depth, expected):
         assert _is_hi_res(codec, sample_rate, bit_depth) is expected
 
+
 def _entries(playlist: Path) -> list[str]:
     return [
         ln.strip()
@@ -143,7 +144,9 @@ class TestBitDepthInArchive:
         conn = open_db(db)
         cols = {r[1] for r in conn.execute("PRAGMA table_info(archive)")}
         cache_cols = {r[1] for r in conn.execute("PRAGMA table_info(metadata_cache)")}
-        row = conn.execute("SELECT bit_depth, title FROM archive WHERE file_path='/x/a.m4a'").fetchone()
+        row = conn.execute(
+            "SELECT bit_depth, title FROM archive WHERE file_path='/x/a.m4a'"
+        ).fetchone()
         conn.close()
         assert "bit_depth" in cols
         assert "bit_depth" in cache_cols

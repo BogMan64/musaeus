@@ -607,9 +607,7 @@ def test_cli_propose_albums_is_allowed_and_asks_musicbrainz(disposable_vault, mo
         network_policy.set_policy(prior)
 
 
-def test_cli_propose_albums_refusal_exits_2_with_clear_error(
-    disposable_vault, monkeypatch, capsys
-):
+def test_cli_propose_albums_refusal_exits_2_with_clear_error(disposable_vault, monkeypatch, capsys):
     from musaeus import network_policy
 
     _cli_vault(disposable_vault, monkeypatch)

@@ -135,9 +135,9 @@ def _extract_meta(probe_data: dict[str, Any]) -> dict[str, Any]:
     # are left unknown rather than guessed (Hi-Res needs a real 24-bit).
     # Each field is read on its own: a "0" raw field must not hide a real
     # bits_per_sample.
-    bit_depth = _int_or_none(
-        audio_stream.get("bits_per_raw_sample")
-    ) or _int_or_none(audio_stream.get("bits_per_sample"))
+    bit_depth = _int_or_none(audio_stream.get("bits_per_raw_sample")) or _int_or_none(
+        audio_stream.get("bits_per_sample")
+    )
     if not bit_depth:
         sample_fmt = str(audio_stream.get("sample_fmt") or "").lower()
         bit_depth = 16 if sample_fmt in {"s16", "s16p"} else None

@@ -74,6 +74,7 @@ def _hold_days() -> float:
 
     return float(HOLD_DAYS) if choices.quarantine_hold_enabled() else 0.0
 
+
 _HELD_STATUSES = ("DUPE_REVIEW", "TRIBUTE_REVIEW", "QUARANTINED")
 
 

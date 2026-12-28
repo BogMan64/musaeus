@@ -90,9 +90,7 @@ class TestItNeverOverwrites:
         assert _album(conn, 2) == "Revolver"
         assert tally["written"] == 1
 
-    @pytest.mark.parametrize(
-        "real_album", ["Superunknown", "Playlist: The Very Best of Journey"]
-    )
+    @pytest.mark.parametrize("real_album", ["Superunknown", "Playlist: The Very Best of Journey"])
     def test_a_real_album_mentioning_unknown_or_playlist_is_still_protected(self, conn, real_album):
         conn.execute("UPDATE archive SET album=? WHERE id=2", (real_album,))
         conn.commit()

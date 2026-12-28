@@ -45,8 +45,12 @@ _GENRE_MAP: dict[str, str] = {
 
 def _as_int(value: object) -> int:
     """An archive number as int, or 0 for missing or non-numeric values."""
+    if not value:
+        return 0
+    if not isinstance(value, (int, float, str, bytes, bytearray)):
+        return 0
     try:
-        return int(value) if value else 0
+        return int(value)
     except (TypeError, ValueError):
         return 0
 

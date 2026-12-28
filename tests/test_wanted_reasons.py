@@ -36,7 +36,9 @@ class TestReasonStem:
     def test_known_reasons_use_short_names(self):
         assert reason_stem("lossy source, kept as it is") == "Lossy_Source"
         assert reason_stem("sub-lossless source, transcoded to AAC") == "Sub_Lossless"
-        assert reason_stem("multichannel audio (no stereo interest -- see BPM skip)") == "Multichannel"
+        assert (
+            reason_stem("multichannel audio (no stereo interest -- see BPM skip)") == "Multichannel"
+        )
         assert reason_stem("undecodable") == "Undecodable"
         assert (
             reason_stem("compressed to reach -18 LUFS in the Lossless edition")
@@ -104,7 +106,9 @@ class TestWriteReasonEntry:
         outside = tmp_path / "elsewhere" / "loose.m4a"
         outside.parent.mkdir()
         outside.write_bytes(b"audio")
-        assert write_reason_entry(csv_path, "Song", "Artist", "", "lossy source, kept as it is", str(outside))
+        assert write_reason_entry(
+            csv_path, "Song", "Artist", "", "lossy source, kept as it is", str(outside)
+        )
         assert (meta / "Wanted" / "Lossy_Source.csv").exists()
         assert not (meta / "Wanted" / "Lossy_Source.m3u8").exists()
 

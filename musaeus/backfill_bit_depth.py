@@ -26,9 +26,10 @@ logger = logging.getLogger(__name__)
 def probe_bit_depth(path: Path) -> int | None:
     """Bits per sample from ffprobe for one file, or None when unreadable."""
     try:
-        return _extract_meta(_probe(path))["bit_depth"]
+        depth = _extract_meta(_probe(path))["bit_depth"]
     except ProbeError:
         return None
+    return int(depth) if depth is not None else None
 
 
 def rows_missing_bit_depth(conn: sqlite3.Connection) -> list[sqlite3.Row]:
