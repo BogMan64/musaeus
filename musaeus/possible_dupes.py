@@ -111,11 +111,11 @@ def find(conn: sqlite3.Connection) -> list[Pair]:
     """The pairs, most likely first within each act."""
     from rapidfuzz import fuzz  # type: ignore[import-untyped]
 
-    from .artist_form import act_key, folder_artist
+    from .artist_form import act_family_name, act_key, folder_artist
     from .stages.neardupe import (
-        _COLLAB_SPLIT_RE,
         _is_different_piece,
         _same_song,
+        _title_extends,
     )
 
     conn.row_factory = sqlite3.Row
@@ -154,13 +154,15 @@ def find(conn: sqlite3.Connection) -> list[Pair]:
     def acoustid_waiting(a: sqlite3.Row, b: sqlite3.Row) -> bool:
         return any({a["file_path"], b["file_path"]} <= paths for paths in waiting.values())
 
-    # Bucketed by the first named artist: "Stevie Nicks & Tom Petty" meets
-    # "Stevie Nicks" (Grey, 2026-11-09), but only for one song by its title.
+    # Bucketed by the act's family name: "Stevie Nicks & Tom Petty" meets
+    # "Stevie Nicks" (Grey, 2026-11-09), "Isham Jones & His Orchestra" meets
+    # "Isham Jones Orchestra", and "Henry Mancini & His Orchestra" meets
+    # "Henry Mancini". Only one song by its title is compared across a family.
     acts: dict[str, list[tuple[str, sqlite3.Row]]] = defaultdict(list)
     for r in rows:
         name = folder_artist(r["artist"], r["mb_artist_name"])
-        first = _COLLAB_SPLIT_RE.split(name, maxsplit=1)[0] or name
-        acts[act_key(first)].append((act_key(name), r))
+        family = act_key(act_family_name(name))
+        acts[family].append((act_key(name), r))
 
     pairs: list[Pair] = []
     for members in acts.values():
@@ -177,8 +179,16 @@ def find(conn: sqlite3.Connection) -> list[Pair]:
                 gap = abs(da - db)
                 # One song, whatever the brackets or guests (Grey, 2026-11-09).
                 same = _same_song(a["title"], b["title"])
+                extended = (
+                    not same
+                    and act_a == act_b
+                    and gap <= SAME_TITLE_LENGTH_S
+                    and _title_extends(a["title"], b["title"])
+                )
                 if same:
                     why = "same song"
+                elif extended:
+                    why = "same title"
                 elif act_a != act_b:
                     continue
                 elif ka == kb:
@@ -194,7 +204,7 @@ def find(conn: sqlite3.Connection) -> list[Pair]:
                     why = f"titles {score:.0f}% alike"
                 if _is_different_piece(a["title"], b["title"]):
                     continue
-                if not same and _two_recordings(a, b, gap):
+                if not same and not extended and _two_recordings(a, b, gap):
                     continue
                 if acoustid_waiting(a, b):
                     why = f"AcoustID: same recording, waiting for you; {why}"

@@ -21,10 +21,13 @@ already ruled on.
 A proposal answers "what should go in this empty field". It is not a
 correction, and it does not outrank anything already there. A row whose
 album has changed since the CSV was generated is reported and skipped.
+Blank albums, playlist names, and whole-name placeholders (`Unknown`,
+`Unknown Album`) count as empty, using the shared rule in
+`musaeus.album_rules`.
 
 Every write is logged to the events table as ALBUM_NAME_APPLIED with the old
-value (blank) and the new one, so an apply can be audited or reversed from
-the event log rather than from memory.
+value (blank, or the placeholder it replaces) and the new one, so an apply
+can be audited or reversed from the event log rather than from memory.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from musaeus.album_rules import NO_ALBUM_SQL, register_album_rules  # noqa: E402
 from musaeus.handoff import write_tool_handoff  # noqa: E402
 
 #: Tiers this will write without further argument. "1-AGREED" means two or
@@ -82,6 +86,7 @@ def apply_rows(
         "row_not_found": 0,
     }
     log_events = _events_table_exists(conn)
+    register_album_rules(conn)
 
     for row in rows:
         if row.get("confidence") not in tiers:
@@ -95,19 +100,25 @@ def apply_rows(
             tally["skipped_no_proposal"] += 1
             continue
 
-        found = conn.execute("SELECT album FROM archive WHERE id = ?", (archive_id,)).fetchone()
+        found = conn.execute(
+            f"SELECT album FROM archive WHERE id = ? AND {NO_ALBUM_SQL}", (archive_id,)
+        ).fetchone()
         if found is None:
-            tally["row_not_found"] += 1
-            continue
-
-        current = (found[0] or "").strip()
-        if current:
-            # The guard. See the module docstring.
-            tally["skipped_album_already_set"] += 1
+            if conn.execute("SELECT 1 FROM archive WHERE id = ?", (archive_id,)).fetchone():
+                # The guard. See the module docstring.
+                tally["skipped_album_already_set"] += 1
+            else:
+                tally["row_not_found"] += 1
             continue
 
         if live:
-            conn.execute("UPDATE archive SET album = ? WHERE id = ?", (proposed, archive_id))
+            cur = conn.execute(
+                f"UPDATE archive SET album = ? WHERE id = ? AND {NO_ALBUM_SQL}",
+                (proposed, archive_id),
+            )
+            if cur.rowcount == 0:
+                tally["skipped_album_already_set"] += 1
+                continue
             if log_events:
                 conn.execute(
                     "INSERT INTO events (run_id, event_type, file_path, old_value, new_value, note) "
@@ -116,7 +127,7 @@ def apply_rows(
                         run_id,
                         "ALBUM_NAME_APPLIED",
                         row.get("file_path", ""),
-                        "",
+                        (found[0] or "").strip(),
                         proposed,
                         f"{row.get('confidence', '')}; {row.get('note', '')}".strip("; "),
                     ),

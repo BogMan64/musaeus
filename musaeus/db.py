@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS archive (
     duration        REAL,
     bitrate         INTEGER,
     sample_rate     INTEGER,
+    bit_depth       INTEGER,        -- bits per sample from ffprobe (16, 24, 32)
     channels        INTEGER,
     codec           TEXT,
     status          TEXT DEFAULT 'PENDING',
@@ -121,6 +122,7 @@ CREATE TABLE IF NOT EXISTS metadata_cache (
     duration        REAL,
     bitrate         INTEGER,        -- always stored as INTEGER
     sample_rate     INTEGER,
+    bit_depth       INTEGER,
     channels        INTEGER,
     codec           TEXT,
     raw_json        TEXT,
@@ -155,6 +157,11 @@ ALBUM_BEFORE_THE_CHECK = "before the arrival check (2026-10-23)"
 # Each entry: (table, column_name, column_def)
 # Applied in order every time open_db() is called — idempotent.
 _MIGRATIONS: list[tuple[str, str, str]] = [
+    # Bits per sample from ffprobe (scholar), so the Hi-Res playlist can tell
+    # 24-bit at 44.1/48 kHz from 16-bit (Grey, 2026-12-23). Rows probed before
+    # this stay NULL and count as non-Hi-Res unless above 48 kHz.
+    ("archive", "bit_depth", "INTEGER"),
+    ("metadata_cache", "bit_depth", "INTEGER"),
     # The PCM identity of the baselined file. bitrot keys on `path`, but a
     # path is not an identity -- organize, canonicalize, finalize and the
     # LUFS bake all move files, and every move silently orphaned a baseline
@@ -687,6 +694,7 @@ def upsert_archive(conn: sqlite3.Connection, row: dict) -> None:
         "duration",
         "bitrate",
         "sample_rate",
+        "bit_depth",
         "channels",
         "codec",
         "status",

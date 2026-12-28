@@ -7,6 +7,49 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 month, newest first, and name the pull requests. The full record is
 `gh pr list --state merged --limit 500`.
 
+## [Unreleased] - 2026-12-22
+
+### Fixed
+
+- Pre-existing test failures: `discography-gaps` is now in the CLI usage text (CLI inventory test passes); personal folder paths are gone from two changelog entries (personal-paths test passes); the fake OCR rows in `tests/test_cover_ocr.py` use tuples instead of nested lists, so the bracket-regex semgrep rule no longer flags them.
+- Duplicate checks now fold artist act families: backing-group spellings
+  ("Henry Mancini" / "Henry Mancini & His Orchestra", "Isham Jones & His
+  Orchestra" / "Isham Jones Orchestra", "Royal Philharmonic Concert
+  Orchestra" / "Royal Philharmonic Orchestra", "The West End Orchestra &
+  Singers" / "The West End Orchestra") and possessive band names ("Junior
+  Wells" / "Junior Wells' Chicago Blues Band With Buddy Guy") are compared
+  together in NearDupe, possible-dupes and the doctor's "one act, two
+  spellings" check. Person-folder hierarchies are not reported as duplicate
+  folders.
+- NearDupe and possible-dupes catch a shortened title ("Don't Pull Your
+  Love" against "Don't Pull Your Love Out On Me Baby (Rerecorded)") at
+  about one length, a remix bracket naming its remixer ("(Mocean Worker
+  Remix)"), re-recorded labels, and "brokenhearted"/"broken heart" title
+  folds. A "(From ...)" bracket now matches when the song title itself
+  names the work ("The Pink Panther Theme").
+- `folder_artist` now files a comma credit list with an ampersand under its
+  lead act ("Nelly, Paul Wall, Ali & Gipp" -> "Nelly") while keeping band
+  names such as Earth, Wind & Fire and Crosby, Stills & Nash whole.
+
+### Added
+
+- Track and disc numbers stay stripped by default. `musaeus setup` now asks; Yes saves `MUSAEUS_KEEP_TRACK_NUMBERS=yes`, MusicBrainz supplies each song's track and disc number (mb_enrich), and the tagger writes them (`scripts/strip_track.py` then leaves them alone).
+- Album fill now tries the embedded cover art after AcoustID and before the text sources: `album_from_cover` OCRs the cover and takes MusicBrainz's oldest release crediting the artist.
+- New `musaeus discography-gaps` command: runs the discography-gap check through the network gateway and writes `MetaData/Wanted/Discography_Gap.csv` (read-only on the library; `--dry-run` asks nothing online).
+- Cover-art OCR album proposals: `musaeus cover-ocr --propose-albums` asks MusicBrainz about the album-like lines on each cover and prints album name + year (proposal only, read-only). The lookup asks the network gateway for permission for this command only (scoped, restored on exit); a refusal exits 2 with a clear error. Preflight reports the optional `rapidocr-onnxruntime` package as a WARN with the install command, and offers to install it in the interactive dependency prompt.
+- `musaeus setup` now asks the remaining choices as a yes/no list (Step 6, 11 questions; Enter keeps the current behavior). Answers are saved as env keys in `settings.env` (see the env table in README.md). Each one acts now: lossy masters in the Lossless build (`MUSAEUS_LOSSLESS_INCLUDE_LOSSY`), 500 px minimum for artist pictures (`MUSAEUS_ARTIST_PICTURE_MIN_SIZE`), album fill sources (`MUSAEUS_ALBUM_FILL`), 30-day hold (`MUSAEUS_QUARANTINE_HOLD`), curator noise copy (`MUSAEUS_CURATOR_NOISE`), dated batch folders (`MUSAEUS_BATCH_FOLDERS`, read by finalize as before), one genre per artist (`MUSAEUS_ONE_GENRE_PER_ARTIST`), studio-only or all playlists (`MUSAEUS_PLAYLIST_FILTER=studio|live|all`), per-reason wanted playlists (`MUSAEUS_REASON_PLAYLISTS`), per-genre playlists (`MUSAEUS_PLAYLIST_GENRES`), shareable report (`MUSAEUS_SHAREABLE_REPORT`). Questions for features not built yet were cut from setup until those features exist (BPM playlists, custom filter, numbers in lists/names, changed-masters-only editions), so no saved answer does nothing. Duplicates go to trash or wait for review as chosen (`MUSAEUS_DUPLICATE_HANDLING`).
+- Playlist stage now writes `Non_HiRes.m3u8` in the playlists folder: every track that is not Hi-Res by Grey's cutoff. A track is Hi-Res when it is lossless, at 44.1 kHz or higher, and either above 48 kHz or more than 16-bit. Scholar now stores ffprobe's bit depth in the archive (`bit_depth`; existing databases get the column on open), so 24-bit at 44.1/48 kHz counts as Hi-Res. Lossy tracks, anything below 44.1 kHz, 44.1/48 kHz at 16-bit or lower, and tracks with no sample rate and bit depth on record are listed. Rows probed before this have NULL bit depth and count as non-Hi-Res unless above 48 kHz. Nothing is listed (and no file is written) when all tracks are Hi-Res. Dry run names the list and writes nothing.
+- New `musaeus backfill-bit-depth` command: probes each lossless CATALOGUED row that has no bit depth with ffprobe and shows what it would fill. Dry run by default; `--apply` writes the values to the archive. Lossy rows are skipped (never Hi-Res), missing files and files ffprobe cannot read are counted and left NULL. The dry run opens the catalogue read-only and creates nothing.
+- Per-reason wanted lists under `MetaData/Wanted/`, wired to the setup choice `MUSAEUS_REASON_PLAYLISTS` (default yes; `no` turns the files off). Each wanted reason (lossy source, sub-lossless, compressed in the Lossless build, undecodable, multichannel, junk knock-off) gets a `<Reason>.csv` in the same Title,Artist,Album shape as `TuneMyMusic.csv`, and a `<Reason>.m3u8` beside it holding only entries whose vault file exists (relative paths; no absolute lines and nothing outside the vault). Wanted tracks you own stay in the vault and can be played from that list; a track you never owned has no vault file and lives in the CSV only. Sentinel now records its reason (`undecodable`) and file path.
+- Car sound masking is asked under the Car edition in `musaeus setup` (Step 3): on/off (`MUSAEUS_CAR_SOUND_MASKING`) and level as a percent of the current car noise level, 0-200, 100 = the old level, 0 = no noise (`MUSAEUS_CAR_MASKING_PERCENT`). The gain `20*log10(percent/100)` is added to each noise colour gain in `aac_filter`; with masking off, a car track is music only. The bake recipe carries `pct=<level>`, so a changed level rebuilds the car copies. (Commits `c5fb258`, `05b9290`, merge `fd1f8f7`.)
+
+### Changed
+
+- 2026-12-23: Removed the 302 catalogued tracks listed in the Desktop `Remove from Library` sheet from MUSAEUS and deleted all 303 Desktop M4A files (including the unmatched 5th Dimension file). Backups: `_db_backups/musaeus_pre_remove_from_library_20261223.db` and `hash_index_pre_remove_from_library_20261223.db` (both integrity ok). `delete_reviewed_tracks.py --execute`: 302 files, 302 archive rows, 302 hashes denied, 196 emptied folders; archive 7,685 rows (7,684 CATALOGUED), DB and ledger integrity ok. No code changed.
+- `Add2Musaeus` cleanup: deleted 95 M4A duplicates already in Musaeus; embedded covers in the 13 kept M4A files (8 existing square thumbnails, 5 fetched real album covers); converted 11 Opus files to AAC 256 kbps M4A with tags copied and covers attached (5 existing square thumbnails, 6 fetched); verified all 24 final M4A files. Original Opus files and JPGs untouched.
+- `Add2Musaeus` follow-up: deleted 8 converted OPUS M4A duplicates after verifying the existing archive copies are better (ALAC lossless vs AAC 256k); moved the 15 remaining M4A files (12 original + 3 converted OPUS) to `MUSAEUS_VAULT/INBOX` with sha256 verification; all 15 have embedded covers; Add2Musaeus now has 0 audio files.
+- Archive dedupe 2026-12-21: dry-run of 8,014 ALAC-Archival masters found 0 exact hash duplicates; Grey approved 42 removals (37 rule removes + 5 possible-review losers). With DB backups first, `delete_reviewed_tracks.py --execute` deleted 42 files, removed 42 archive rows, denied 42 hashes (12,512 -> 12,554) and removed 32 empty folders; archive 7,972 m4a + 10 jpg, relocked. Built and checksum-verified `<backup drive>/2.-MUSAEUS_ALAC_Archive_20261221` (388,889,495,463-byte tree, 7,982 files; vault_state + BACKUP_VERIFIED_AT.txt), then deleted the four old NUC8TB snapshots. Reports in `<work drive>/claude_work/harmony_dedupe_20261221/`. No code changed.
+
 ## [0.2.1] - 2026-11-29
 
 Eleven pull requests since `v0.2.0` (`5ab1b29`): #331-#340 and this one.
@@ -61,6 +104,8 @@ removes them in reviewed batches. Full detail in the sections below.
   `unrecognized arguments: --only-file`).
 
 ### Changed
+
+- Set the default OpenCode model in `~/.config/opencode/opencode.json` to `openrouter/nvidia/nemotron-3-nano-30b-a3b:free`, and added a general rule to `HANDOVER.md` requiring the relevant handover and changelog notes to be read before any code, data or vault change and notes appended to both afterward.
 
 - The top-level `REVIEW/` folder is gone. Grey no longer wants a separate
   place to check MUSAEUS's decisions. A losing duplicate now goes to the

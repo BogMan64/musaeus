@@ -83,9 +83,13 @@ _COMMANDS = {
     "status": lambda: cli._cmd_status(),
     "runs": lambda: cli._cmd_runs(),
     "health-report": lambda: cli._cmd_health_report(),
+    "cover-ocr": lambda: cli._cmd_cover_ocr(
+        SimpleNamespace(json=False, limit=0, ids=None, min_score=0.5)
+    ),
     "upgrade-check": lambda: cli._cmd_upgrade_check(),
     "spec-scout": lambda: cli._cmd_spec_scout(),
     "report": lambda: cli._cmd_report(SimpleNamespace(json=False, wide=False)),
+    "backfill-bit-depth": lambda: cli._cmd_backfill_bit_depth(SimpleNamespace(apply=False)),
 }
 
 

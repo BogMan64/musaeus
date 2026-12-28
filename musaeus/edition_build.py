@@ -54,7 +54,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import edition_bake, editions
+from . import choices, edition_bake, editions
 from .config import AUDIO_EXTENSIONS, LOSSLESS_CODECS
 from .db import SET_ASIDE_STATUSES
 from .edition_ledger import (
@@ -127,9 +127,10 @@ def _bake_car(
     src: Path, tmp: Path, known: Mapping[str, dict], allow_click: bool = False
 ) -> edition_bake.BakeResult:
     # Passed only when set: tests stand in for bake_aac without it.
+    noise = choices.car_masking_active()
     if allow_click:
-        return edition_bake.bake_aac(src, tmp, noise=True, known=known, allow_click=True)
-    return edition_bake.bake_aac(src, tmp, noise=True, known=known)
+        return edition_bake.bake_aac(src, tmp, noise=noise, known=known, allow_click=True)
+    return edition_bake.bake_aac(src, tmp, noise=noise, known=known)
 
 
 def _bake_iphone(
@@ -147,7 +148,7 @@ CAR_KIND = Kind(
     "car", edition_bake.AAC_TARGET_I, "car_library", _artist_album,
     _bake_car,
     include_lossy=True, label="Car", recipe_family=edition_bake.AAC_RECIPE_FAMILY,
-    settings=lambda: edition_bake.aac_settings(noise=True),
+    settings=lambda: edition_bake.aac_settings(noise=choices.car_masking_active()),
 )  # fmt: skip
 IPHONE_KIND = Kind(
     "iphone", edition_bake.AAC_TARGET_I, "iphone_library", _artist_album,
@@ -386,6 +387,8 @@ def make_plan(
     kind = kind or LOSSLESS_KIND
     if include_lossy is None:
         include_lossy = kind.include_lossy
+        if kind.name == "lossless" and not choices.lossless_include_lossy():
+            include_lossy = False
     plan = Plan(kind_name=kind.name, target_lufs=float(kind.target_i))
     plan.measured = measured_hashes(ledger, kind.recipe_family)
     recorded = copies(ledger, kind.name)

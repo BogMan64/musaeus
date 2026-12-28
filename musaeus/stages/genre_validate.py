@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import logging
 
+from .. import choices
 from ..artist_form import folder_artist
 from ..canon.genre_law import GenreLaw
 from ..context import RunContext, StageResult, elision
@@ -734,6 +735,6 @@ class GenreValidateStage(BaseStage):
         return self._check(ctx, dry_run=True)
 
     def run(self, ctx: RunContext) -> StageResult:
-        if ctx.get("genre_consolidate", False):
+        if ctx.get("genre_consolidate", False) and choices.one_genre_per_artist():
             return self._consolidate(ctx)
         return self._check(ctx, dry_run=False)

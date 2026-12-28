@@ -97,6 +97,31 @@ class TestExtractMeta:
         assert meta["sample_rate"] == 44100
         assert meta["channels"] == 2
         assert meta["codec"] == "flac"
+        assert meta["bit_depth"] is None  # no bit depth in this probe data
+
+    @pytest.mark.parametrize(
+        ("stream", "expected"),
+        [
+            ({"bits_per_raw_sample": "24"}, 24),
+            ({"bits_per_raw_sample": "16"}, 16),
+            ({"bits_per_raw_sample": "24.0"}, 24),
+            ({"bits_per_sample": 24}, 24),
+            ({"bits_per_raw_sample": "24", "bits_per_sample": 16}, 24),
+            ({"bits_per_raw_sample": "0", "bits_per_sample": 16}, 16),
+            ({"bits_per_raw_sample": "0", "sample_fmt": "fltp"}, None),
+            ({"bits_per_raw_sample": "lots"}, None),
+            ({"sample_fmt": "s16p"}, 16),
+            ({"sample_fmt": "s16"}, 16),
+            ({"sample_fmt": "fltp"}, None),
+            ({}, None),
+        ],
+    )
+    def test_bit_depth_is_read_from_the_audio_stream(self, stream, expected):
+        data = {
+            "format": {},
+            "streams": [{"codec_type": "audio", "codec_name": "alac", **stream}],
+        }
+        assert _extract_meta(data)["bit_depth"] == expected
 
     def test_missing_tags_returns_none(self):
         minimal = {"format": {}, "streams": []}

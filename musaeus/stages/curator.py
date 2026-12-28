@@ -29,6 +29,7 @@ import logging
 import shutil
 from pathlib import Path
 
+from .. import choices
 from ..canon.protected_artists import PROTECTED_ARTIST_NAMES
 from ..context import RunContext, StageResult
 from ..exports import (
@@ -213,7 +214,10 @@ class CuratorStage(BaseStage):
         return None if resolved is None else resolved.path
 
     def _get_noise_mode(self, ctx: RunContext) -> str:
-        return str(ctx.get("curator_noise", "dual"))
+        value = ctx.get("curator_noise")
+        if value is None:
+            value = "dual" if choices.curator_noise_enabled() else "clean"
+        return str(value)
 
     def _get_pending(self, ctx: RunContext, force: bool) -> list[dict]:
         cols = {r[1] for r in ctx.conn.execute("PRAGMA table_info(archive)")}

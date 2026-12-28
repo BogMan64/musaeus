@@ -133,6 +133,9 @@ class PreflightStage(BaseStage):
         # state between runs.
         self._missing_apt: dict[str, str] = {}  # cmd -> apt package name
         self._missing_pip: list[str] = []
+        # Optional extras (cover-art OCR). Missing them is a WARN, never a FAIL;
+        # they are offered for install alongside the required packages.
+        self._optional_pip: list[str] = []
         # Unlike the other report-only preflight failures, this one makes it
         # unsafe to let a pipeline alter files. The runner checks this narrow
         # flag after it has printed the report.
@@ -442,6 +445,20 @@ class PreflightStage(BaseStage):
             )
             self._missing_pip.append("rapidfuzz")
 
+        # Optional extra: cover-art OCR (musaeus/cover_ocr.py). Without it the
+        # rest of MUSAEUS runs; only `musaeus cover-ocr` cannot read covers.
+        try:
+            import rapidocr_onnxruntime  # noqa: F401
+
+            ok.append("rapidocr-onnxruntime: available (cover-art OCR)")
+        except ImportError:
+            warn.append(
+                "rapidocr-onnxruntime: not installed -- optional, needed for cover-art OCR "
+                '(reading album names off covers). Fix: pip install -e ".[ocr]" '
+                "or: pip install rapidocr-onnxruntime"
+            )
+            self._optional_pip.append("rapidocr-onnxruntime")
+
     def _check_disk_space(self, ctx: RunContext, ok: list, warn: list, fail: list) -> None:
         try:
             usage = shutil.disk_usage(str(ctx.vault_root))
@@ -533,16 +550,34 @@ class PreflightStage(BaseStage):
         """
         apt_pkgs = sorted(set(self._missing_apt.values()))
         pip_pkgs = sorted(set(self._missing_pip))
-        if not apt_pkgs and not pip_pkgs:
+        optional_pip = sorted(set(getattr(self, "_optional_pip", [])) - set(pip_pkgs))
+        if not apt_pkgs and not pip_pkgs and not optional_pip:
             return
 
-        names = apt_pkgs + pip_pkgs
-        print(
-            f"\n  Preflight found {len(names)} missing dependenc{'y' if len(names) == 1 else 'ies'}: {', '.join(names)}"
-        )
-        if not self._confirm("Install now?", default=True):
-            ok.append("dependency auto-install: declined, left as report-only")
+        if apt_pkgs or pip_pkgs:
+            names = apt_pkgs + pip_pkgs
+            print(
+                f"\n  Preflight found {len(names)} missing dependenc{'y' if len(names) == 1 else 'ies'}: {', '.join(names)}"
+            )
+            if not self._confirm("Install now?", default=True):
+                ok.append("dependency auto-install: declined, left as report-only")
+                apt_pkgs = []
+                pip_pkgs = []
+        install_pip = list(pip_pkgs)
+
+        if optional_pip:
+            print(
+                "\n  Optional: cover-art OCR reads the text off a cover image "
+                f"({', '.join(optional_pip)}). A run does not need it."
+            )
+            if self._confirm(f"Install {', '.join(optional_pip)} now?", default=False):
+                install_pip.extend(optional_pip)
+            else:
+                ok.append("optional OCR auto-install: declined, left as report-only")
+
+        if not apt_pkgs and not install_pip:
             return
+        pip_pkgs = install_pip
 
         if apt_pkgs:
             cmd = ["sudo", "apt-get", "install", "-y", *apt_pkgs]
@@ -579,6 +614,8 @@ class PreflightStage(BaseStage):
         self._dependency_fails.clear()
         self._missing_apt.clear()
         self._missing_pip.clear()
+        if hasattr(self, "_optional_pip"):
+            self._optional_pip.clear()
         self._check_commands(ok, warn, fail)
         self._check_packages(ok, warn, fail)
 

@@ -44,6 +44,7 @@ from ..context import RunContext, StageResult
 from ..only_files import scope_sql
 from ..playlist_album import is_playlist_album
 from ..safe_save import write_beside
+from ..track_numbers import keep_track_numbers
 from .album_fill import CLEARED_BY_CHECK
 from .base import NO_VERIFICATION, BaseStage, StageError, VerifyResult
 from .normalize import _move_article_to_suffix
@@ -240,6 +241,8 @@ def _read_tags(path: Path) -> dict[str, str]:
             # trkn is stored as [(track_num, total)] — extract the number directly.
             _trkn = tags.get("trkn", [])
             track_str = str(_trkn[0][0]) if _trkn and _trkn[0] else ""
+            _disk = tags.get("disk", [])
+            disc_str = str(_disk[0][0]) if _disk and _disk[0] else ""
             return {
                 "artist": _g("\xa9ART"),
                 "albumartist": _g("aART"),
@@ -250,6 +253,7 @@ def _read_tags(path: Path) -> dict[str, str]:
                 "genre": _g("\xa9gen"),
                 "year": _g("\xa9day"),
                 "track": track_str,
+                "disc": disc_str,
             }
 
         if ext == ".flac":
@@ -271,6 +275,7 @@ def _read_tags(path: Path) -> dict[str, str]:
                 "genre": _gf("genre"),
                 "year": _gf("date"),
                 "track": _gf("tracknumber"),
+                "disc": _gf("discnumber"),
             }
 
         if ext == ".mp3":
@@ -295,6 +300,7 @@ def _read_tags(path: Path) -> dict[str, str]:
                 "genre": _gm("genre"),
                 "year": _gm("date"),
                 "track": _gm("tracknumber"),
+                "disc": _gm("discnumber"),
             }
 
     except Exception as exc:
@@ -325,6 +331,9 @@ def _write_tags_in_place(path: Path, changes: dict[str, str], ext: str | None = 
                 "genre": "\xa9gen",
                 "year": "\xa9day",
             }
+            if keep_track_numbers():
+                _map["track"] = "trkn"
+                _map["disc"] = "disk"
             # Every field asked for must be one this branch can store. Until
             # 2026-10-03 "track" was missing here: skipped without a word, the
             # file re-saved anyway, success reported -- 1,983 masters "written"
@@ -337,6 +346,19 @@ def _write_tags_in_place(path: Path, changes: dict[str, str], ext: str | None = 
                 logger.warning("write_tags %s: cannot store %s in MP4", path, unknown)
                 return False
             for field, val in changes.items():
+                if field in ("track", "disc"):
+                    # trkn / disk hold [(number, total)], not a string.
+                    _key = _map[field]
+                    if val == "":
+                        audio.tags.pop(_key, None)
+                    else:
+                        try:
+                            _num = int(str(val).split("/")[0].strip())
+                        except ValueError:
+                            _num = 0
+                        if _num > 0:
+                            audio[_key] = [(_num, 0)]
+                    continue
                 if val == "":
                     audio.tags.pop(_map[field], None)  # "" removes the tag
                 else:
@@ -358,6 +380,9 @@ def _write_tags_in_place(path: Path, changes: dict[str, str], ext: str | None = 
                 "genre": "genre",
                 "year": "date",
             }
+            if keep_track_numbers():
+                _map_f["track"] = "tracknumber"
+                _map_f["disc"] = "discnumber"
             # As the MP4 branch: a field this format cannot store is a
             # failure, not a silent skip with success reported (review of
             # slice A: sort_artist was dropped here, so FLAC and MP3 masters
@@ -394,6 +419,9 @@ def _write_tags_in_place(path: Path, changes: dict[str, str], ext: str | None = 
                 "genre": "genre",
                 "year": "date",
             }
+            if keep_track_numbers():
+                _map_m["track"] = "tracknumber"
+                _map_m["disc"] = "discnumber"
             # As the MP4 branch: a field this format cannot store is a
             # failure, not a silent skip with success reported (review of
             # slice A: sort_artist was dropped here, so FLAC and MP3 masters
@@ -459,11 +487,16 @@ class TaggerStage(BaseStage):
         # album_verified_at belongs to album-fill and may not exist yet.
         cols = {r[1] for r in ctx.conn.execute("PRAGMA table_info(archive)")}
         verified = ", album_verified_at" if "album_verified_at" in cols else ""
+        numbers = (
+            ", mb_track_number, mb_disc_number"
+            if {"mb_track_number", "mb_disc_number"} <= cols
+            else ""
+        )
         # --only-file: a batch writes the rows it named, not the library.
         scope = scope_sql(ctx)
         rows = ctx.conn.execute(
             f"""
-            SELECT file_path, artist, album, title, genre, year, track{verified}
+            SELECT file_path, artist, album, title, genre, year, track{verified}{numbers}
               FROM archive
              WHERE status = 'CATALOGUED'{scope}
              ORDER BY artist, album, track
@@ -511,6 +544,19 @@ class TaggerStage(BaseStage):
             file_val = str(file_tags.get(tag_field) or "").strip()
             if db_val and db_val != file_val:
                 changes[db_field] = db_val
+
+        # Track and disc numbers: stripped by default (Grey, 2026-11-27).
+        # Only when setup says to keep them, and only numbers MusicBrainz
+        # supplied (mb_*), never the old export ids in the `track` column.
+        if keep_track_numbers():
+            for db_field, tag_field in (
+                ("mb_track_number", "track"),
+                ("mb_disc_number", "disc"),
+            ):
+                db_val = str(db_row.get(db_field) or "").strip()
+                file_val = str(file_tags.get(tag_field) or "").strip()
+                if db_val and db_val != file_val:
+                    changes[tag_field] = db_val
 
         # A playlist's name in the ALBUM tag is a source-folder artefact, not an
         # album (Grey, 2026-10-03). Act 1 no longer lets one into the catalogue;

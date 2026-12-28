@@ -1072,6 +1072,122 @@ class TestDupeResolverDryRun:
         assert status == "pending"  # unchanged
 
 
+class TestDuplicateHandlingReview:
+    """MUSAEUS_DUPLICATE_HANDLING=review leaves copies in place for the desktop app."""
+
+    def test_pending_group_is_parked_and_no_file_moves(self, ctx, monkeypatch):
+        monkeypatch.setenv("MUSAEUS_DUPLICATE_HANDLING", "review")
+        high = _make_archive_row(
+            ctx, "high.flac", "Artist", "Album", "Title", bitrate=900_000, size_bytes=500
+        )
+        low = _make_archive_row(
+            ctx, "low.m4a", "Artist", "Album", "Title", bitrate=128_000, size_bytes=200
+        )
+        _stage_duplicate_pair(ctx, "dup_review", high, low)
+
+        result = DupeResolverStage().execute(ctx)
+
+        assert result.success is True
+        assert result.files_changed == 0
+        assert high.exists() and low.exists()
+        statuses = [
+            r["status"]
+            for r in ctx.conn.execute(
+                "SELECT status FROM duplicates WHERE group_id = ? ORDER BY id", ("dup_review",)
+            )
+        ]
+        assert statuses == ["review", "review"]
+        low_row = ctx.conn.execute(
+            "SELECT status, file_path FROM archive WHERE file_path = ?", (str(low),)
+        ).fetchone()
+        assert low_row["status"] == "CATALOGUED"
+        assert low_row["file_path"] == str(low)
+        assert not ctx.conn.execute(
+            "SELECT 1 FROM events WHERE event_type = 'DUPE_MOVED_FOR_REVIEW' AND old_value = ?",
+            (str(low),),
+        ).fetchone()
+        assert any("parked for review" in note for note in result.notes)
+
+    def test_dry_run_in_review_mode_writes_nothing(self, ctx_dry, monkeypatch):
+        monkeypatch.setenv("MUSAEUS_DUPLICATE_HANDLING", "review")
+        high = _make_archive_row(
+            ctx_dry, "high.flac", "Artist", "Album", "Title", bitrate=900_000, size_bytes=500
+        )
+        low = _make_archive_row(
+            ctx_dry, "low.m4a", "Artist", "Album", "Title", bitrate=128_000, size_bytes=200
+        )
+        _stage_duplicate_pair(ctx_dry, "dup_review_dry", high, low)
+
+        result = DupeResolverStage().execute(ctx_dry)
+
+        assert result.dry_run is True
+        assert result.files_changed == 0
+        assert high.exists() and low.exists()
+        statuses = [
+            r["status"]
+            for r in ctx_dry.conn.execute(
+                "SELECT status FROM duplicates WHERE group_id = ?", ("dup_review_dry",)
+            )
+        ]
+        assert statuses == ["pending", "pending"]
+        assert any("DRY RUN" in note for note in result.notes)
+
+    def test_the_preview_names_no_moves_in_review_mode(self, ctx, monkeypatch):
+        monkeypatch.setenv("MUSAEUS_DUPLICATE_HANDLING", "review")
+        high = _make_archive_row(
+            ctx, "high.flac", "Artist", "Album", "Title", bitrate=900_000, size_bytes=500
+        )
+        low = _make_archive_row(
+            ctx, "low.m4a", "Artist", "Album", "Title", bitrate=128_000, size_bytes=200
+        )
+        _stage_duplicate_pair(ctx, "dup_review_preview", high, low)
+
+        actions, reason = DupeResolverStage.plan_actions(ctx.conn, ctx.config)
+
+        assert actions == []
+        assert "review" in reason
+        assert high.exists() and low.exists()
+
+    def test_a_live_exact_cluster_is_not_moved_in_review_mode(self, ctx, monkeypatch):
+        from musaeus.db import upsert_archive
+
+        monkeypatch.setenv("MUSAEUS_DUPLICATE_HANDLING", "review")
+        first = ctx.inbox / "one.flac"
+        first.parent.mkdir(parents=True, exist_ok=True)
+        shared = _tone(first)
+        second = ctx.inbox / "two.m4a"
+        _tone(second)
+        for path, bitrate in ((first, 900_000), (second, 300_000)):
+            upsert_archive(
+                ctx.conn,
+                {
+                    "file_path": str(path),
+                    "status": "CATALOGUED",
+                    "artist": "Artist",
+                    "album": "Album",
+                    "title": "Title",
+                    "codec": "alac",
+                    "bitrate": bitrate,
+                    "size_bytes": bitrate,
+                    "audio_hash": shared,
+                },
+            )
+        ctx.conn.commit()
+
+        result = DupeResolverStage().execute(ctx)
+
+        assert result.success is True
+        assert result.files_changed == 0
+        assert first.exists() and second.exists()
+        assert (
+            ctx.conn.execute(
+                "SELECT COUNT(*) FROM archive WHERE status = 'CATALOGUED'",
+            ).fetchone()[0]
+            == 2
+        )
+        assert any("left in place" in note for note in result.notes)
+
+
 class TestDupeResolverOverlappingGroups:
     """Reproduces the 2026-08-14 real-run failure: a single physical file
     staged as a loser in more than one duplicates-table group (e.g. flagged
