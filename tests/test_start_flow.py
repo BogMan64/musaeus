@@ -291,17 +291,19 @@ def test_the_pipeline_preflight_does_not_ask_the_start_questions_again(monkeypat
     assert asked == [], "the pipeline asked the questions start already asked"
 
 
-def test_remember_refreshes_the_cached_config(settings_file, monkeypatch):
+def test_remember_refreshes_the_cached_config(tmp_path, settings_file, monkeypatch):
     """The pipeline reads get_config(); it must see the saved inbox (CodeRabbit, #369)."""
     from musaeus import config
 
     monkeypatch.setattr(config, "_cached_config", None)
-    monkeypatch.setenv("MUSAEUS_VAULT_ROOT", "/old")
-    assert str(config.get_config().vault_root) == "/old"
+    old = str(tmp_path / "old")
+    new = str(tmp_path / "new")
+    monkeypatch.setenv("MUSAEUS_VAULT_ROOT", old)
+    assert str(config.get_config().vault_root) == old
 
-    start.remember({"MUSAEUS_VAULT_ROOT": "/new"})
+    start.remember({"MUSAEUS_VAULT_ROOT": new})
 
-    assert str(config.get_config().vault_root) == "/new"
+    assert str(config.get_config().vault_root) == new
 
 
 @pytest.mark.parametrize("name", ["lossless", "car", "iphone"])

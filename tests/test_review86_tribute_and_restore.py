@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -191,29 +192,32 @@ def test_restore_script_puts_back_paths_with_shell_characters(ctx, tmp_path):
     ctx.conn.commit()
 
     _, script = DupeResolverStage()._write_manifest_and_restore_script(ctx, "2026-01-15", moves)
-    if os.name == "nt":
-        command = [sys.executable, str(script.with_suffix(".py"))]
-    else:
-        command = ["bash", str(script)]
-    run = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    run = subprocess.run(
+        [sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True
+    )
 
     assert run.returncode == 0, run.stderr
     for m in moves:
         assert Path(m["source"]).read_bytes() == Path(m["source"]).name.encode()
     assert not list(tmp_path.rglob("PWNED*")), "a path ran as a command"
 
-    if os.name != "nt":
-        for m in moves:
-            Path(m["source"]).replace(Path(m["destination"]))
-        run = subprocess.run(
-            [sys.executable, str(script.with_suffix(".py"))],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
+    for m in moves:
+        Path(m["source"]).replace(Path(m["destination"]))
+        # Put the row back where the move left it, as the first run found it.
+        ctx.conn.execute(
+            "UPDATE archive SET status = 'DUPE_REVIEW', file_path = ? WHERE file_path = ?",
+            (m["destination"], m["source"]),
         )
-        assert run.returncode == 0, run.stderr
-        for m in moves:
-            assert Path(m["source"]).read_bytes() == Path(m["source"]).name.encode()
+    ctx.conn.commit()
+    run = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stderr
+    for m in moves:
+        assert Path(m["source"]).read_bytes() == Path(m["source"]).name.encode()
 
 
 def test_python_restore_script_never_overwrites_an_existing_source(ctx, tmp_path):
@@ -226,10 +230,65 @@ def test_python_restore_script_never_overwrites_an_existing_source(ctx, tmp_path
     move = {"source": str(source), "destination": str(destination)}
 
     _, script = DupeResolverStage()._write_manifest_and_restore_script(ctx, "2026-01-15", [move])
-    run = subprocess.run(
-        [sys.executable, str(script.with_suffix(".py"))], capture_output=True, text=True, check=True
-    )
+    run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=True)
 
     assert "skipped (source exists):" in run.stdout
     assert source.read_bytes() == b"original"
     assert destination.read_bytes() == b"replacement"
+
+
+def test_generated_header_move_refuses_an_existing_destination(tmp_path):
+    """The move itself must refuse, not trust an earlier exists() check."""
+    from musaeus.restore_script import PYTHON_RESTORE_HEADER
+
+    ns: dict = {}
+    exec(compile(PYTHON_RESTORE_HEADER, "restore_header", "exec"), ns)
+    source = tmp_path / "REVIEW" / "Song.m4a"
+    destination = tmp_path / "ARCHIVE" / "Song.m4a"
+    source.parent.mkdir(parents=True)
+    destination.parent.mkdir(parents=True)
+    source.write_bytes(b"trash copy")
+    destination.write_bytes(b"newer copy")
+
+    with pytest.raises(FileExistsError):
+        ns["move_without_replace"](source, destination)
+    assert source.read_bytes() == b"trash copy"
+    assert destination.read_bytes() == b"newer copy"
+
+    free = tmp_path / "ARCHIVE" / "free.m4a"
+    ns["move_without_replace"](source, free)
+    assert free.read_bytes() == b"trash copy"
+    assert not source.exists()
+
+
+def test_generated_header_keeps_destination_when_interrupted_after_source_unlink(
+    tmp_path, monkeypatch
+):
+    """A KeyboardInterrupt after source deletion must not clean up the copy."""
+    from musaeus.restore_script import PYTHON_RESTORE_HEADER
+
+    ns: dict = {}
+    exec(compile(PYTHON_RESTORE_HEADER, "restore_header", "exec"), ns)
+    source = tmp_path / "REVIEW" / "Song.m4a"
+    destination = tmp_path / "ARCHIVE" / "Song.m4a"
+    source.parent.mkdir(parents=True)
+    destination.parent.mkdir(parents=True)
+    source.write_bytes(b"trash copy")
+
+    def no_link(*_args, **_kwargs):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    real_unlink = Path.unlink
+
+    def interrupting_unlink(self, *args, **kwargs):
+        real_unlink(self, *args, **kwargs)
+        if self == source:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(ns["os"], "link", no_link)
+    monkeypatch.setattr(Path, "unlink", interrupting_unlink)
+
+    with pytest.raises(KeyboardInterrupt):
+        ns["move_without_replace"](source, destination)
+    assert destination.read_bytes() == b"trash copy"
+    assert not source.exists()

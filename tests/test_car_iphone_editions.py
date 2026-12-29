@@ -812,6 +812,67 @@ def test_a_build_whose_copies_have_gone_missing_stops_and_asks(cfg, monkeypatch,
     assert len(list(cfg.car_library.rglob("*.m4a"))) == 2
 
 
+def test_the_moved_folder_error_names_the_path_the_ledger_records(cfg, monkeypatch, capsys):
+    """The ledger may still name an old vault root; the error must show it."""
+    from musaeus import cli
+
+    _master(cfg, "Rock/Stones/Hits/The Rolling Stones - Angie.m4a", "h1")
+    _master(cfg, "Rock/Stones/Hits/The Rolling Stones - Brown Sugar.m4a", "h2")
+    _build(cfg, eb.CAR_KIND)
+    moved_to = cfg.vault_root / "moved_by_hand"
+    shutil.move(str(cfg.car_library), str(moved_to))
+    old_root = cfg.vault_root / "old_vault" / "Libraries" / "CAR_Library"
+    ledger = open_ledger(ledger_path(cfg))
+    try:
+        for h, c in copies(ledger, "car").items():
+            rel = Path(c.output_path).relative_to(cfg.car_library)
+            ledger.execute(
+                "UPDATE edition_copies SET output_path = ? "
+                "WHERE edition = 'car' AND master_hash = ?",
+                (str(old_root / rel), h),
+            )
+        ledger.commit()
+    finally:
+        ledger.close()
+    monkeypatch.setattr(cli, "get_config", lambda: cfg)
+    monkeypatch.setenv("MUSAEUS_NO_SLEEP_INHIBIT", "1")
+    monkeypatch.setattr(eb, "MOVED_FLOOR", 1, raising=False)
+    args = cli._build_parser().parse_args(["edition-build", "car"])
+    assert cli._cmd_edition_build(args) == 1
+    err = capsys.readouterr().err
+    assert f"The ledger records them under {old_root}." in err, err
+    assert f"are not in {cfg.car_library}." in err, err
+
+
+def test_recorded_root_is_none_when_a_folder_repeats_the_root_name(cfg):
+    """An artist/album folder named CAR_Library must not be called the root."""
+    from musaeus import edition_build as eb
+    from musaeus.edition_ledger import ledger_path, open_ledger
+
+    _master(cfg, "Rock/Stones/Hits/The Rolling Stones - Angie.m4a", "h1")
+    _build(cfg, eb.CAR_KIND)
+    ledger = open_ledger(ledger_path(cfg))
+    try:
+        rows = ledger.execute(
+            "SELECT master_hash, output_path FROM edition_copies WHERE edition = 'car'"
+        ).fetchall()
+        assert rows
+        for h, out in rows:
+            rel = Path(out).relative_to(cfg.car_library)
+            ambiguous = (
+                cfg.vault_root / "old_vault" / "Libraries" / "CAR_Library" / "CAR_Library" / rel
+            )
+            ledger.execute(
+                "UPDATE edition_copies SET output_path = ? "
+                "WHERE edition = 'car' AND master_hash = ?",
+                (str(ambiguous), h),
+            )
+        ledger.commit()
+        assert eb.recorded_root(ledger, eb.CAR_KIND, cfg.car_library) is None
+    finally:
+        ledger.close()
+
+
 def test_copies_stepped_aside_by_a_stopped_move_do_not_look_moved(cfg):
     """Review of #152: an interrupted mass refile leaves copies under their
     temporary names, which the next build puts back; they are not missing."""

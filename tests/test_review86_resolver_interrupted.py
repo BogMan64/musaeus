@@ -6,7 +6,6 @@ committed as it completes, and its restore line is on disk before the file moves
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import subprocess
 import sys
@@ -88,11 +87,37 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
         "AND (file_path = ? OR status = 'DUPE_REVIEW')", (str(moved_from),)).fetchone()  # fmt: skip
     assert status == "DUPE_REVIEW" and Path(path).exists(), "the moved file's row rolled back"
 
-    scripts = list((ctx.config.runs_root / "dupe-moves").rglob("restore_*.sh"))
+    scripts = list((ctx.config.runs_root / "dupe-moves").rglob("restore_*.py"))
     assert scripts, "no restore script for the moves already made"
-    if os.name == "nt":
-        command = [sys.executable, str(scripts[0].with_suffix(".py"))]
-    else:
-        command = ["bash", str(scripts[0])]
-    subprocess.run(command, check=True)
+    subprocess.run([sys.executable, str(scripts[0])], check=True)
     assert moved_from.exists(), "the restore script did not bring the file back"
+
+
+def test_an_interrupt_after_the_move_keeps_the_row_at_the_trash(ctx, monkeypatch):
+    """KeyboardInterrupt after the file reached the trash must not roll the row back."""
+    keep = _row(ctx, ctx.alac_library / "S9" / "keep.m4a", artist="S9", album="B",
+                title="T", codec="alac", bitrate=900_000)  # fmt: skip
+    lose = _row(ctx, ctx.alac_library / "S9" / "lose.m4a", artist="S9", album="B",
+                title="T", codec="aac", bitrate=256_000)  # fmt: skip
+    _dup(ctx, "near_9aaaaaaa", keep)
+    _dup(ctx, "near_9aaaaaaa", lose)
+
+    real_move = dupe_resolver.trash._move
+
+    def move_then_interrupt(src, dst):
+        real_move(src, dst)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(dupe_resolver.trash, "_move", move_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        DupeResolverStage().run(ctx)
+
+    assert not lose.exists()
+    fresh = sqlite3.connect(ctx.config.db_path)
+    row = fresh.execute(
+        "SELECT status, file_path FROM archive WHERE file_path NOT LIKE '%keep.m4a'"
+    ).fetchone()
+    assert row is not None
+    status, path = row
+    assert status == "DUPE_REVIEW", "the moved row was rolled back to a missing path"
+    assert Path(path).exists(), "the row does not point at the trashed file"

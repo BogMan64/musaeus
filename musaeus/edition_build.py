@@ -372,8 +372,13 @@ def make_plan(
     rebake_compressed: bool = False,
     allowed: set[str] | None = None,
     click_allowed: frozenset[str] | None = None,
+    extra_masters: tuple[Path, ...] = (),
 ) -> Plan:
     """Decide what the build does. Reads only; changes nothing.
+
+    *extra_masters*: more masters folders to read beside *masters_root* (a
+    locked old archive kept beside the new finalize target). Each master is
+    placed by its path relative to the folder it lives in.
 
     *click_allowed*: the masters on the click allow list for this edition.
     None (a preview that did not read it): a copy kept for the list counts as
@@ -385,6 +390,7 @@ def make_plan(
     space is a reason, where "not in this build" alone is not.
     """
     kind = kind or LOSSLESS_KIND
+    master_roots = (masters_root, *extra_masters)
     if include_lossy is None:
         include_lossy = kind.include_lossy
         if kind.name == "lossless" and not choices.lossless_include_lossy():
@@ -415,7 +421,8 @@ def make_plan(
         if h:
             live_hashes.add(h)
         path = Path(r["file_path"])
-        if not path.is_relative_to(masters_root):
+        owner = next((root for root in master_roots if path.is_relative_to(root)), None)
+        if owner is None:
             plan.outside_masters.append(r["file_path"])
             continue
         mtime = _mtime_ns(path)
@@ -447,7 +454,7 @@ def make_plan(
         elif h in selected or h in over_budget_hashes:
             plan.same_audio.append(m)
         else:
-            target = kind.place(masters_root, edition_root, path)
+            target = kind.place(owner, edition_root, path)
             holder = place_holder.get(str(target))
             if holder is not None:
                 # Two masters, one place: the AAC layout drops the genre
@@ -659,6 +666,12 @@ def _size(path: Path) -> int:
         return 0
 
 
+def archive_extras(config: object) -> tuple[Path, ...]:
+    """The masters folders beside the finalize target (MusicConfig.archive_roots)."""
+    roots = tuple(getattr(config, "archive_roots", ()) or ())
+    return tuple(Path(r) for r in roots[1:])
+
+
 def selection(
     conn: sqlite3.Connection,
     ledger: sqlite3.Connection,
@@ -669,6 +682,7 @@ def selection(
     *,
     genres: set[str] | None = None,
     artists: set[str] | None = None,
+    extra_masters: tuple[Path, ...] = (),
 ) -> editions.Selection:
     """What an edition holds, filled only from masters this build can make.
 
@@ -679,8 +693,9 @@ def selection(
     here, so the preview and the build cannot disagree (cloud review of #53).
     """
     whole, sel = plan_and_selection(
-        conn, ledger, masters_root, edition_root, kind, budget_bytes, genres=genres, artists=artists
-    )
+        conn, ledger, masters_root, edition_root, kind, budget_bytes,
+        genres=genres, artists=artists, extra_masters=extra_masters,
+    )  # fmt: skip
     return sel
 
 
@@ -695,6 +710,7 @@ def plan_and_selection(
     genres: set[str] | None = None,
     artists: set[str] | None = None,
     click_allowed: frozenset[str] | None = None,
+    extra_masters: tuple[Path, ...] = (),
 ) -> tuple[Plan, editions.Selection]:
     """The build's plan and the selection behind it, from one plan.
 
@@ -702,8 +718,9 @@ def plan_and_selection(
     about a copy that changed between them (2026-12-10 review).
     """
     whole = make_plan(
-        conn, ledger, masters_root, edition_root, kind=kind, click_allowed=click_allowed
-    )
+        conn, ledger, masters_root, edition_root, kind=kind, click_allowed=click_allowed,
+        extra_masters=extra_masters,
+    )  # fmt: skip
     if budget_bytes is not None:
         # What stays on the device whatever the budget: copies kept for
         # masters not in this catalogue, and the copies of masters that
@@ -731,6 +748,7 @@ def budgeted(
     rebake_compressed: bool = False,
     click_allowed: frozenset[str] | None = None,
     genres: set[str] | None = None,
+    extra_masters: tuple[Path, ...] = (),
 ) -> tuple[Plan, editions.Selection]:
     """The plan for a budgeted edition, and the selection that fills it.
 
@@ -739,8 +757,9 @@ def budgeted(
     costs hours of baking to get the others back (Grey, 2026-11-10).
     """
     whole, sel = plan_and_selection(
-        conn, ledger, masters_root, edition_root, kind, budget_bytes, genres=genres
-    )
+        conn, ledger, masters_root, edition_root, kind, budget_bytes,
+        genres=genres, extra_masters=extra_masters,
+    )  # fmt: skip
     # The masters that cannot be placed are let through the budget: blocked
     # again below, their copies kept -- not dropped "for space".
     allowed = {str(t.file_path) for t in sel.included} | set(whole.cannot_place)
@@ -759,7 +778,7 @@ def budgeted(
     plan = make_plan(
         conn, ledger, masters_root, edition_root,
         kind=kind, allowed=allowed, rebake_compressed=rebake_compressed,
-        click_allowed=click_allowed,
+        click_allowed=click_allowed, extra_masters=extra_masters,
     )  # fmt: skip
     return plan, sel
 
@@ -1471,6 +1490,36 @@ def missing_copies(ledger: sqlite3.Connection, kind: Kind) -> tuple[int, int]:
     return missing, len(recorded)
 
 
+def recorded_root(ledger: sqlite3.Connection, kind: Kind, edition_root: Path) -> Path | None:
+    """The edition folder named in the ledger's output paths, for messages.
+
+    A moved vault leaves the ledger's output paths under its old root. Name
+    that root beside the current edition root, so the message shows where
+    the ledger says the copies are.
+    """
+    recorded = copies(ledger, kind.name)
+    if not recorded:
+        return None
+    paths = [Path(c.output_path) for c in recorded.values()]
+    root_name = Path(edition_root).name
+    roots = set()
+    for path in paths:
+        parts = path.parts
+        matches = [i for i, part in enumerate(parts) if part == root_name]
+        if len(matches) > 1:
+            return None  # an artist or album folder repeats the root name
+        if matches:
+            roots.add(Path(*parts[: matches[0] + 1]))
+    if len(roots) == 1:
+        return next(iter(roots))
+    if not roots:
+        return None
+    try:
+        return Path(os.path.commonpath([str(p.parent) for p in paths]))
+    except ValueError:
+        return paths[0].parent
+
+
 def looks_moved(missing: int, recorded: int) -> bool:
     return missing > MOVED_FLOOR and missing > recorded * MOVED_SHARE
 
@@ -1496,6 +1545,7 @@ class Preflight:
     aside: int
     missing: int
     recorded: int
+    recorded_root: Path | None = None
     limit: int | None = None
     rebuild_missing: bool = False
 
@@ -1545,6 +1595,7 @@ def preflight(
         aside=stepped_aside(edition_root, ledger, kind),
         missing=missing,
         recorded=recorded,
+        recorded_root=recorded_root(ledger, kind, edition_root),
         limit=limit,
         rebuild_missing=rebuild_missing,
     )

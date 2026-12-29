@@ -54,7 +54,9 @@ def main() -> int:
         print(f"NOT RUN: {args.root} is not mounted")
         return 2
     copies = dated_copies(args.root)
-    print(f"masters: {vault / 'Libraries' / 'ALAC-Archival'}")
+    roots = list(cfg.archive_roots)
+    for root in roots:
+        print(f"masters: {root}")
     print(
         f"copies on {args.root}: {', '.join(c.name for c in copies) or 'none'}; free {shutil.disk_usage(args.root).free // 10**9} GB"
     )
@@ -63,8 +65,9 @@ def main() -> int:
               f"check it, then keep the newest {args.keep}")  # fmt: skip
         return 0
     report = run(
-        vault, args.root, args.keep, allow_shrink=args.allow_shrink, db_path=Path(cfg.db_path)
-    )
+        vault, args.root, args.keep, allow_shrink=args.allow_shrink,
+        db_path=Path(cfg.db_path), masters_roots=roots,
+    )  # fmt: skip
     if report.problems:
         print(
             f"BACKUP NOT CONFIRMED -- nothing removed. {report.dest.name}: "

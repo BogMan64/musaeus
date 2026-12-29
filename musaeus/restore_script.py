@@ -13,6 +13,7 @@ from __future__ import annotations
 PYTHON_RESTORE_HEADER = """#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -21,6 +22,41 @@ import shutil
 
 def display(path):
     return json.dumps(str(path))  # ASCII: an old Windows console cannot fail on it
+
+
+def move_without_replace(source, destination):
+    # Move the file back without ever replacing a file at the destination.
+    # os.link is atomic and refuses an existing target; where a hard link is
+    # not possible (another filesystem, or no link support), an exclusive
+    # create refuses too. The destination is removed if the copy fails.
+    source_path = Path(source)
+    destination_path = Path(destination)
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    if not source_path.exists():
+        raise FileNotFoundError(f"source missing: {display(source_path)}")
+    try:
+        os.link(source_path, destination_path)
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+    else:
+        source_path.unlink()
+        return
+    fd = os.open(destination_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out, source_path.open("rb") as inp:
+            shutil.copyfileobj(inp, out)
+            out.flush()
+            os.fsync(out.fileno())
+        shutil.copystat(source_path, destination_path)
+    except BaseException:
+        try:
+            destination_path.unlink()
+        except OSError:
+            pass
+        raise
+    source_path.unlink()
 
 
 def forget_trash_info(path):
@@ -49,7 +85,10 @@ def restore(source, destination, db_path):
         print(f"skipped (destination missing): {display(destination_path)}")
         return
     try:
-        shutil.move(str(destination_path), str(source_path))
+        move_without_replace(destination_path, source_path)
+    except FileExistsError:
+        print(f"skipped (source exists): {display(source_path)}")
+        return
     except OSError as exc:
         print(f"ERROR: could not move {display(destination_path)} back: {exc}")
         sys.exit(1)

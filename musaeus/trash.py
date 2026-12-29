@@ -40,6 +40,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from .publish import publish_without_replace as _publish_without_replace
+from .safe_save import fsync_file
 
 #: The uid names the per-device trash. Windows has no topdir trash; the
 #: value only has to keep the module importable there.
@@ -305,11 +306,9 @@ def _move(source: Path, destination: Path) -> None:
     landed = False
     try:
         shutil.copy2(source, part)
-        fd = os.open(part, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        # safe_save.fsync_file: opens O_RDWR on Windows, where fsync on a
+        # read-only handle raised Bad file descriptor (Windows port).
+        fsync_file(part)
         _publish_without_replace(part, destination)
         # Windows publish renamed the part away; elsewhere the part is a
         # second name for the published copy and goes now. If it cannot go,

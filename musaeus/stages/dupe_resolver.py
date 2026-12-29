@@ -64,8 +64,8 @@ Every move is recorded in a per-run manifest CSV (source, destination,
 group_id, duplicate_type, moved_codec, moved_bitrate, kept_path,
 kept_codec, kept_bitrate -- the codec/bitrate columns exist so a human
 reviewing the CSV can see the actual signal behind each decision at a
-glance, not just the decision itself) plus an auto-generated bash
-restore script (mkdir -p + mv -n pairs, chmod +x) -- ORPHEUS's own
+glance, not just the decision itself) plus an auto-generated Python
+restore script (moves the file back and the row with it) -- ORPHEUS's own
 move_lesser_dedupe_candidates.py pattern, ported directly: never
 destructive, always reversible from one file.
 
@@ -86,8 +86,7 @@ import csv
 import logging
 import os
 import re
-import shlex
-import stat
+import sqlite3
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1120,7 +1119,6 @@ class _MoveLog:
         self.stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         self.manifest_path: Path | None = None
         self.restore_path: Path | None = None
-        self.python_restore_path: Path | None = None
 
     def _open(self) -> None:
         if self.restore_path is not None:
@@ -1129,11 +1127,11 @@ class _MoveLog:
         self.manifest_path = self.review_dir / f"moved_manifest_{self.stamp}.csv"
         with open(self.manifest_path, "w", newline="", encoding="utf-8") as fh:
             csv.DictWriter(fh, fieldnames=_MANIFEST_FIELDS).writeheader()
-        self.restore_path = self.review_dir / f"restore_{self.stamp}.sh"
-        self.restore_path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n\n", encoding="utf-8")
-        self.restore_path.chmod(self.restore_path.stat().st_mode | stat.S_IEXEC)
-        self.python_restore_path = self.review_dir / f"restore_{self.stamp}.py"
-        self.python_restore_path.write_text(PYTHON_RESTORE_HEADER, encoding="utf-8")
+        # One Python restore script for every platform: no bash and no `mv`.
+        # It moves the file back, drops the .trashinfo, and puts the row back.
+        restore_path = self.review_dir / f"restore_{self.stamp}.py"
+        restore_path.write_text(PYTHON_RESTORE_HEADER, encoding="utf-8")
+        self.restore_path = restore_path
 
     @staticmethod
     def _append(path: Path, text: str) -> None:
@@ -1144,22 +1142,9 @@ class _MoveLog:
 
     def before_move(self, source: str, destination: str) -> None:
         self._open()
-        assert self.restore_path is not None and self.python_restore_path is not None
-        # shlex.quote: a path is data, never shell (review of #86, finding 4).
-        src, dst = shlex.quote(source), shlex.quote(destination)
-        # The trash spec makes Restore remove its .trashinfo. A leftover keeps
-        # naming a file that is back, and pushes the next same-named move to
-        # "<name>.1"; remove it only after mv really moved the file. The info
-        # directory is next to files in every trash root: the home trash, or
-        # the per-device trash a vault file went to.
-        info = '"$(dirname "$(dirname ' + dst + ')")/info/$(basename ' + dst + ').trashinfo"'
+        assert self.restore_path is not None
         self._append(
             self.restore_path,
-            f"if [ -e {dst} ]; then mkdir -p {shlex.quote(os.path.dirname(source))}; "
-            f"mv -n {dst} {src}; [ -e {dst} ] || rm -f {info}; fi\n",
-        )
-        self._append(
-            self.python_restore_path,
             python_restore_call(source, destination, str(self.db_path)),
         )
 
@@ -1683,11 +1668,11 @@ class DupeResolverStage(BaseStage):
             # bound parameters and have to be interpolated.
             savepoint = f"dupe_item_{item_index}"
             ctx.conn.execute(f"SAVEPOINT {savepoint}")
-            ctx.conn.execute(
-                "UPDATE archive SET status = 'DUPE_REVIEW', file_path = ? WHERE file_path = ?",
-                (str(target), str(source)),
-            )
             try:
+                ctx.conn.execute(
+                    "UPDATE archive SET status = 'DUPE_REVIEW', file_path = ? WHERE file_path = ?",
+                    (str(target), str(source)),
+                )
                 if self._log is not None:
                     self._log.before_move(str(source), str(target))  # on disk first
                 plan.execute()
@@ -1709,6 +1694,30 @@ class DupeResolverStage(BaseStage):
                 result.errors.append(f"{source}: {exc}")
                 logger.warning("[dupe-resolver] move failed %s: %s", source, exc)
                 continue
+            except BaseException:
+                # KeyboardInterrupt or SystemExit: keep the archive row in step
+                # with the disk. If the physical move already finished (the
+                # file is at the trash path and gone from the source), rollback
+                # would restore a CATALOGUED row pointing at the missing
+                # original. Preserve the moved row, mark its duplicate rows and
+                # commit so the catalogue matches the file; otherwise roll the
+                # row back and release the savepoint. Then re-raise.
+                try:
+                    moved_physically = target.exists() and not source.exists()
+                except OSError:
+                    moved_physically = False
+                try:
+                    if moved_physically:
+                        if update_duplicates_table:
+                            _mark(ctx, gids, str(source), "archive")
+                        ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                        ctx.conn.commit()
+                    else:
+                        ctx.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                except sqlite3.Error:
+                    pass
+                raise
 
             # The folder the file left may now be empty -- an album folder in
             # ALAC-Archival is a phantom album in a folder-browsed library
@@ -2044,6 +2053,9 @@ class DupeResolverStage(BaseStage):
                         f"UPDATE duplicates SET status = 'stale' WHERE group_id = ? AND {ACTED_ON_SQL}",
                         [(gid,) for gid in component],
                     )
+                    # Commit now: an open write transaction here would hold the
+                    # catalogue locked for the groups that follow.
+                    ctx.conn.commit()
                 result.notes.append(f"group {group_id}: one copy, nothing to keep it against: left")
                 continue
             pool = members
@@ -2076,6 +2088,8 @@ class DupeResolverStage(BaseStage):
                 if not dry_run:
                     for m in members:
                         _mark(ctx, component, m["file_path"], "keep" if m in live else "stale")
+                    # Commit the marks before the next group (see keeper mark below).
+                    ctx.conn.commit()
                 result.notes.append(
                     f"group {group_id}: every copy kept in `musaeus dedupe`: left alone"
                 )
@@ -2097,6 +2111,11 @@ class DupeResolverStage(BaseStage):
             # later run (batch 2 reruns #2 and #3).
             if keeper and not dry_run and _is_there(keeper):
                 _mark(ctx, component, keeper["file_path"], "keep")
+                # Commit per group: this mark opened a write transaction that
+                # stayed open across the next group's moves. A killed run then
+                # lost the mark, and the same process held the catalogue locked
+                # (the generated restore script got "database is locked").
+                ctx.conn.commit()
 
         # ── Source 2: live EXACT-hash clusters, derived directly from
         # archive.audio_hash -- catches both the historical backlog left

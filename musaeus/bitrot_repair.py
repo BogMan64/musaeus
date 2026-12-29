@@ -56,26 +56,39 @@ def backup_roots() -> list[Path]:
     return [Path(p) for p in (raw.split(os.pathsep) if raw else DEFAULT_BACKUP_ROOTS) if p]
 
 
-def backup_copies(roots: list[Path]) -> list[Path]:
-    """Every backed-up ALAC-Archival folder on a mounted root, newest first.
+def _masters_folders(parent: Path) -> list[Path]:
+    """The masters folders inside one dated copy: every folder but vault_state."""
+    return sorted(
+        d for d in parent.iterdir()
+        if d.is_dir() and d.name != "vault_state"
+    )  # fmt: skip
 
-    Dated copies (…MUSAEUS_ALAC_Archive_YYYYMMDD/ALAC-Archival) by their date; a
-    plain ALAC-Archival folder at a root (USB2's first copy) after them.
+
+def backup_copies(roots: list[Path]) -> list[Path]:
+    """Every backed-up masters folder on a mounted root, newest first.
+
+    Dated copies (…MUSAEUS_ALAC_Archive_YYYYMMDD/<folder>) by their date, each
+    masters folder the copy holds (named after the configured masters folder,
+    whatever its name); a plain ALAC-Archival folder at a root (USB2's first
+    copy) after them. A vault with two masters folders backs each into its own
+    folder of the same name inside the dated copy.
     """
     dated: list[tuple[str, Path]] = []
     plain: list[Path] = []
     for root in roots:
         if not root.is_dir():
             continue  # unplugged: normal
-        for d in root.glob("*MUSAEUS_ALAC_Archive_*/ALAC-Archival"):
-            stamp = d.parent.name.rsplit("_", 1)[-1]
+        for d in sorted(root.glob("*MUSAEUS_ALAC_Archive_*")):
+            stamp = d.name.rsplit("_", 1)[-1]
             # Exactly a date: a copy that failed its check is left as
             # <name>.partial and is never a repair source (review of #87, 3).
             if d.is_dir() and len(stamp) == 8 and stamp.isdigit():
-                dated.append((stamp, d))
-        if (root / "ALAC-Archival").is_dir():
-            plain.append(root / "ALAC-Archival")
-    return [d for _, d in sorted(dated, reverse=True)] + plain
+                dated.extend((stamp, folder) for folder in _masters_folders(d))
+        legacy_plain = root / "ALAC-Archival"
+        if legacy_plain.is_dir():
+            plain.append(legacy_plain)
+    # Stable sort: newest date first; within a date, folder name order.
+    return [d for _, d in sorted(dated, key=lambda x: x[0], reverse=True)] + plain
 
 
 def good_copy(rel: Path, want_audio: str, copies: list[Path]) -> Path | None:
@@ -212,7 +225,12 @@ def repair(path: Path, archive_root: Path, baseline_audio: str, copies: list[Pat
     file, then one atomic rename. A kill at any point leaves a master at *path*.
     """
     rel = path.relative_to(archive_root)
-    source = good_copy(rel, baseline_audio, copies)
+    # Prefer the copy of the same folder (ALAC-Archival_new vs ALAC-Archival),
+    # then any other copy: a matching folder that lacks this file, or holds a
+    # damaged one, must not hide a good copy in the other folder.
+    same = [c for c in copies if c.name == archive_root.name]
+    rest = [c for c in copies if c.name != archive_root.name]
+    source = good_copy(rel, baseline_audio, same + rest)
     if source is None:
         where = ", ".join(str(c) for c in copies) or "no backup drive mounted"
         return Repair(str(path), False, f"no backup copy with the original audio ({where})")

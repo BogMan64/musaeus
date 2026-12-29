@@ -2,7 +2,7 @@
 """
 MUSAEUS — Selective Duplicate-Move Restore
 
-DupeResolver's own restore_<timestamp>.sh (written alongside every
+DupeResolver's own restore_<timestamp>.py (written alongside every
 moved_manifest_<timestamp>.csv in RUNS/dupe-moves/<date>/) is
 all-or-nothing: running it reverses every move in that batch. This tool
 works off the SAME manifest CSV but restores only the rows matching a
@@ -24,10 +24,9 @@ Usage:
 
 Safety:
   - Dry run (no --execute) by default -- prints exactly what would run.
-  - Uses the same non-destructive pattern as DupeResolver's own restore
-    script: mkdir -p + mv -n (mv -n refuses to overwrite an existing
-    file at the source, so a since-recreated file at the original path
-    is never silently clobbered).
+  - Uses the same non-destructive pattern as DupeResolver's own Python
+    restore script: the file is moved back only when nothing exists at the
+    original path, so a since-recreated file there is never clobbered.
   - Never touches the DB. This only reverses the physical file move;
     the corresponding archive/duplicates rows are left as DupeResolver
     set them. Re-run DupeResolver (or fix the rows by hand) if you also
@@ -38,7 +37,8 @@ from __future__ import annotations
 
 import argparse
 import csv
-import subprocess
+import os
+import shutil
 import sys
 from collections import Counter
 from pathlib import Path
@@ -46,6 +46,41 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from musaeus import trash  # noqa: E402
+
+
+def _move_without_replace(source: Path, destination: Path) -> None:
+    """Move *source* to *destination* without ever replacing a file there.
+
+    ``os.link`` is atomic and refuses an existing destination. Where a hard
+    link is not possible (another filesystem, or no link support), an
+    exclusive-create copy refuses too; that copy is removed if it fails.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not source.exists():
+        raise FileNotFoundError(f"source missing: {source}")
+    try:
+        os.link(source, destination)
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+    else:
+        source.unlink()
+        return
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out, source.open("rb") as inp:
+            shutil.copyfileobj(inp, out)
+            out.flush()
+            os.fsync(out.fileno())
+        shutil.copystat(source, destination)
+    except BaseException:
+        try:
+            destination.unlink()
+        except OSError:
+            pass
+        raise
+    source.unlink()
 
 
 def _load_manifest(manifest_path: Path) -> list[dict]:
@@ -143,7 +178,7 @@ def main() -> int:
 
         src_path = Path(src)
         # exists() follows the link: a dangling symlink at the target answers
-        # "nothing here" while `mv -n` still refuses to clobber it (M14).
+        # "nothing here", and a move would replace it (M14).
         if src_path.exists() or src_path.is_symlink():
             print(
                 f"    ⚠ SKIPPED — something already exists at the restore target {src}",
@@ -154,13 +189,19 @@ def main() -> int:
 
         try:
             src_path.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["mv", "-n", str(dst_path), str(src_path)], check=True)
-        except (OSError, subprocess.CalledProcessError) as exc:
+            _move_without_replace(dst_path, src_path)
+        except FileExistsError:
+            print(
+                f"    ⚠ SKIPPED — something already exists at the restore target {src}",
+                file=sys.stderr,
+            )
+            errors += 1
+            continue
+        except OSError as exc:
             print(f"    ✗ FAILED: {exc}", file=sys.stderr)
             errors += 1
             continue
 
-        # `mv -n` exits 0 when it refuses, so the exit code proves nothing.
         # A restore is reported only when the file is at the restore path and
         # gone from the review path (audit 2026-12-01, M14).
         if not src_path.is_file() or dst_path.is_file() or dst_path.is_symlink():

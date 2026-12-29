@@ -106,7 +106,7 @@ def test_execute_moves_the_removed_copy_and_marks_the_kept_one(cfg, tmp_path):
     conn.close()
     assert moved is not None and Path(moved[0]).is_file(), "the loser is not in the trash"
     assert Path(moved[0]).parent == _trash()
-    assert list((cfg.runs_root / "dupe-moves").rglob("restore_*.sh")), "no restore script"
+    assert list((cfg.runs_root / "dupe-moves").rglob("restore_*.py")), "no restore script"
     (status, kept_mark), pending = _row(cfg, k)
     assert status == "CATALOGUED" and kept_mark and pending == 0
     assert _row(cfg, r)[0][0] == "DUPE_REVIEW"
