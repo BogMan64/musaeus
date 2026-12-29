@@ -213,11 +213,11 @@ class AuditStage(BaseStage):
         final_roots = [
             r.resolve()
             for r in (
-                ctx.config.alac_archive,
+                *ctx.config.archive_roots,
                 trash.files_dir(),
                 # A vault file goes to a trash on the vault's disk: the row
                 # points there, so that trash is a final home too.
-                trash.files_dir_for(ctx.config.alac_archive),
+                *(trash.files_dir_for(root) for root in ctx.config.archive_roots),
                 # Holds from before 2026-12-06 still on disk: their rows are
                 # legitimately placed until those trees are emptied.
                 ctx.config.legacy_dupes_review_dir,
@@ -257,7 +257,11 @@ class AuditStage(BaseStage):
         # Both tiers since 2026-09-25: finalize files MASTERS into ALAC-Archival
         # and the row points there. Scanning ALAC-Library alone left an
         # orphaned master invisible to the gate that guards the DB wipe.
-        disk_files = _scan_alac_library_files(ctx.config.alac_archive)
+        # Both masters folders when a second one is configured (Grey,
+        # 2026-12-26): the locked archive and the new finalize target.
+        disk_files: set[Path] = set()
+        for masters_root in ctx.config.archive_roots:
+            disk_files |= _scan_alac_library_files(masters_root)
         orphans = disk_files - db_side_paths
         for orphan in sorted(orphans):
             problems.append(

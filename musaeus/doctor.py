@@ -874,13 +874,25 @@ def _archive_lock_state(cfg: MusicConfig, rep: Report) -> None:
     Measured 2026-11-25: 7,975 of 7,975 masters locked. The fault it hid was
     silent -- write_beside swallowed the refused rename and the stage printed
     a bare error count (see safe_save.MastersLocked).
+
+    Reads every masters folder (config.archive_roots): the new writable one
+    and the older locked one, so the 7,670 locked masters are still seen.
     """
-    archive = getattr(cfg, "alac_archive", None)
-    if archive is None or not Path(archive).is_dir():
+    roots = getattr(cfg, "archive_roots", None) or (getattr(cfg, "alac_archive", None),)
+    roots = [Path(r) for r in roots if r is not None and Path(r).is_dir()]
+    if not roots:
         return
     from .immutability import lock_hint, locked_in, unlock_hint
 
-    n, examples = locked_in(archive)
+    n = 0
+    examples = []
+    locked_roots = []
+    for root in roots:
+        count, found = locked_in(root)
+        if count:
+            locked_roots.append(root)
+            n += count
+            examples.extend(found)
     if not n:
         # An unreadable file counts as unlocked, so the scan cannot promise
         # that a write will succeed -- only that it found no lock.
@@ -890,12 +902,14 @@ def _archive_lock_state(cfg: MusicConfig, rep: Report) -> None:
             "no immutable files detected: tag changes were not blocked by one",
         )
         return
+    unlock = "; ".join(unlock_hint(r) for r in locked_roots)
+    lock = "; ".join(lock_hint(r) for r in locked_roots)
     rep.add(
         "warn",
         "archive lock flag",
         f"{n:,} master file(s) are immutable, so tagger, forge, bpm, "
         f"identity_tags and albumart cannot write them (e.g. {examples[0].name}). "
-        f"To change tags: {unlock_hint(archive)}, run, then {lock_hint(archive)}",
+        f"To change tags: {unlock}, run, then {lock}",
         n,
     )
 
@@ -1170,8 +1184,9 @@ def _catalogued_tracks_reach_the_car(cfg: MusicConfig, rep: Report) -> None:
         ledger = open_for_reading(ledger_path(cfg))
         try:
             plan = eb.make_plan(
-                conn, ledger, Path(cfg.alac_archive), eb.CAR_KIND.root(cfg), kind=eb.CAR_KIND
-            )
+                conn, ledger, Path(cfg.alac_archive), eb.CAR_KIND.root(cfg), kind=eb.CAR_KIND,
+                extra_masters=eb.archive_extras(cfg),
+            )  # fmt: skip
         except sqlite3.OperationalError as exc:
             # A catalogue that predates the edition build's columns has no
             # car edition to be incomplete: skipped, as before. No catalogue

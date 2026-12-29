@@ -43,7 +43,7 @@ from ..artist_form import ampersand, has_article, sort_form, tag_artist
 from ..context import RunContext, StageResult
 from ..only_files import scope_sql
 from ..playlist_album import is_playlist_album
-from ..safe_save import write_beside
+from ..safe_save import MastersLocked, write_beside
 from ..track_numbers import keep_track_numbers
 from .album_fill import CLEARED_BY_CHECK
 from .base import NO_VERIFICATION, BaseStage, StageError, VerifyResult
@@ -711,6 +711,8 @@ class TaggerStage(BaseStage):
         changed_count = 0
         skip_count = 0
         error_count = 0
+        locked_count = 0
+        locked_reason = ""
 
         for i, row in enumerate(pending, 1):
             fp = row["file_path"]
@@ -731,19 +733,31 @@ class TaggerStage(BaseStage):
                 skip_count += 1
                 continue
 
-            ok = _write_tags(path, changes)
-            if ok:
-                result.files_changed += 1
-                changed_count += 1
-                ctx.log_event(
-                    "TAGGER_WRITE",
-                    file_path=fp,
-                    new_value=str(changes),
-                    stage="tagger",
-                )
+            try:
+                ok = _write_tags(path, changes)
+            except MastersLocked as exc:
+                # A master in a locked archive (+i) cannot be changed. That is
+                # the archive's protection, not a fault: skip it, report it,
+                # and go on with the rest of the library. Before 2026-12-26
+                # this stopped the stage at file 5,150 of 15,108.
+                result.files_skipped += 1
+                locked_count += 1
+                if not locked_reason:
+                    locked_reason = str(exc)
+                logger.info("tagger: skipped locked master %s", path.name)
             else:
-                result.files_errored += 1
-                error_count += 1
+                if ok:
+                    result.files_changed += 1
+                    changed_count += 1
+                    ctx.log_event(
+                        "TAGGER_WRITE",
+                        file_path=fp,
+                        new_value=str(changes),
+                        stage="tagger",
+                    )
+                else:
+                    result.files_errored += 1
+                    error_count += 1
 
             if i % _COMMIT_EVERY == 0:
                 ctx.conn.commit()
@@ -753,6 +767,10 @@ class TaggerStage(BaseStage):
 
         result.notes.append(f"  tags written  : {changed_count}")
         result.notes.append(f"  already clean : {skip_count}")
+        if locked_count:
+            result.notes.append(f"  locked (+i)   : {locked_count} (skipped, file unchanged)")
+            if locked_reason:
+                result.notes.append(f"    reason: {locked_reason}")
         if error_count:
             result.notes.append(f"  errors        : {error_count}")
             result.success = False

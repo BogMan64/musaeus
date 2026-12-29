@@ -5,8 +5,11 @@ music vault on FORGE2TB was backed up by hand, and those copies quietly went a
 week stale. This makes a dated copy every month, the way the hand-made ones were
 laid out, so the bit-rot repair (musaeus/bitrot_repair.py) finds it:
 
-    <root>/2.-MUSAEUS_ALAC_Archive_YYYYMMDD/ALAC-Archival/...      the masters
+    <root>/2.-MUSAEUS_ALAC_Archive_YYYYMMDD/<masters folder>/...  the masters
     <root>/2.-MUSAEUS_ALAC_Archive_YYYYMMDD/vault_state/...        catalogue, ledger, MetaData
+
+<masters folder> is each masters folder by its own name: ALAC-Archival, or
+both ALAC-Archival_new and ALAC-Archival when MUSAEUS_ALAC_ARCHIVE_EXTRA is set.
 
 Unchanged songs are hard-linked to the previous copy (rsync --link-dest), so a
 month costs only what changed. Linked copies share disk blocks: they protect
@@ -41,6 +44,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -90,13 +94,45 @@ def _databases(vault: Path, db_path: Path | None = None) -> tuple[tuple[str, Pat
     )
 
 
+def _masters_roots(vault: Path, masters_roots: Sequence[Path] | None = None) -> tuple[Path, ...]:
+    """The masters folders a backup copies, each into <dest>/<folder name>.
+
+    Default: the one folder a vault has always used. A vault with a second
+    folder (MUSAEUS_ALAC_ARCHIVE_EXTRA) passes both, so the copy holds the
+    locked archive and the new finalize target beside each other.
+    """
+    roots = tuple(masters_roots) if masters_roots else (vault / "Libraries" / "ALAC-Archival",)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for r in roots:
+        rp = Path(r).resolve()
+        if rp not in seen:
+            seen.add(rp)
+            unique.append(Path(r))
+    by_name: dict[str, Path] = {}
+    for r in unique:
+        if r.name in by_name:
+            raise ValueError(
+                f"two masters folders share the folder name {r.name!r}: "
+                f"{by_name[r.name]} and {r}; a dated backup copy would put "
+                "both in the same folder"
+            )
+        by_name[r.name] = r
+    return tuple(unique)
+
+
 def dated_copies(root: Path) -> list[Path]:
     """This root's monthly copies, newest first (by the date in the name)."""
     found = [
         d for d in root.iterdir()
-        if d.is_dir() and _NAME_RE.match(d.name) and (d / "ALAC-Archival").is_dir()
+        if d.is_dir() and _NAME_RE.match(d.name) and _has_masters(d)
     ] if root.is_dir() else []  # fmt: skip
     return sorted(found, key=lambda d: d.name, reverse=True)
+
+
+def _has_masters(d: Path) -> bool:
+    """True when a dated copy holds at least one masters folder."""
+    return any(c.is_dir() and c.name.startswith("ALAC-Archival") for c in d.iterdir())
 
 
 def to_remove(copies: list[Path], keep: int = KEEP) -> list[Path]:
@@ -136,7 +172,11 @@ def _replace(work: Path, final: Path) -> None:
 
 
 def make_copy(
-    vault: Path, root: Path, today: str, db_path: Path | None = None
+    vault: Path,
+    root: Path,
+    today: str,
+    db_path: Path | None = None,
+    masters_roots: Sequence[Path] | None = None,
 ) -> tuple[Path, list[str]]:
     """Copy the masters and the vault's state into <root>/<PREFIX><today>.partial.
 
@@ -144,22 +184,24 @@ def make_copy(
     (F7); the .partial is this run's own, so files that have left the masters
     are deleted from it.
     """
+    roots = _masters_roots(vault, masters_roots)
     _recover(root)
     dest = root / f"{PREFIX}{today}{PARTIAL}"
     previous = next(iter(dated_copies(root)), None)
     (dest / "vault_state").mkdir(parents=True, exist_ok=True)
     problems: list[str] = []
-    link = [f"--link-dest={previous / 'ALAC-Archival'}"] if previous else []
-    r = _rsync(
-        "--delete",
-        *link,
-        f"{vault / 'Libraries' / 'ALAC-Archival'}/",
-        f"{dest / 'ALAC-Archival'}/",
-    )
-    if r.returncode:
-        problems.append(
-            f"copying the masters failed (rsync {r.returncode}): {r.stderr.strip()[:200]}"
+    for src in roots:
+        link = (
+            [f"--link-dest={previous / src.name}"]
+            if previous and (previous / src.name).is_dir()
+            else []
         )
+        r = _rsync("--delete", *link, f"{src}/", f"{dest / src.name}/")
+        if r.returncode:
+            problems.append(
+                f"copying the masters ({src.name}) failed (rsync {r.returncode}): "
+                f"{r.stderr.strip()[:200]}"
+            )
     for name, src in _databases(vault, db_path):
         if src.is_file():
             s = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
@@ -175,7 +217,12 @@ def make_copy(
     return dest, problems
 
 
-def _baseline_problems(vault: Path, dest: Path, db_path: Path | None = None) -> list[str]:
+def _baseline_problems(
+    vault: Path,
+    dest: Path,
+    db_path: Path | None = None,
+    masters_roots: Sequence[Path] | None = None,
+) -> list[str]:
     """Masters that no longer hold the bytes they were baselined with.
 
     `verify_copy`'s only reference is the archive as it is now, so it proves
@@ -223,38 +270,41 @@ def _baseline_problems(vault: Path, dest: Path, db_path: Path | None = None) -> 
         ]
     if not rows:
         return []
-    src_root = vault / "Libraries" / "ALAC-Archival"
-    copy_root = dest / "ALAC-Archival"
+    roots = _masters_roots(vault, masters_roots)
     compared = 0
     bad: list[str] = []
     unreadable: list[str] = []
-    for p in copy_root.rglob("*"):
-        if not p.is_file():
+    for src_root in roots:
+        copy_root = dest / src_root.name
+        if not copy_root.is_dir():
             continue
-        rel = p.relative_to(copy_root)
-        row = rows.get(str(src_root / rel))
-        if row is None:
-            continue
-        compared += 1
-        stored_sha, stored_audio = row
-        try:
-            if stored_sha and file_hash(p) == stored_sha:
-                continue  # the copy is the master exactly as it was baselined
-        except OSError:
-            unreadable.append(str(rel))
-            continue
-        if not stored_audio:
-            # Bytes differ and there is no audio baseline to judge it by.
-            # Migrated vaults carry such rows (db.py adds the column empty).
-            bad.append(str(rel))
-            continue
-        try:
-            current = audio_hash(p, strict=True)
-        except Exception:  # noqa: BLE001 -- undecodable: that is not "verified"
-            unreadable.append(str(rel))
-            continue
-        if current != stored_audio:
-            bad.append(str(rel))
+        for p in copy_root.rglob("*"):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(copy_root)
+            row = rows.get(str(src_root / rel))
+            if row is None:
+                continue
+            compared += 1
+            stored_sha, stored_audio = row
+            try:
+                if stored_sha and file_hash(p) == stored_sha:
+                    continue  # the copy is the master exactly as it was baselined
+            except OSError:
+                unreadable.append(str(rel))
+                continue
+            if not stored_audio:
+                # Bytes differ and there is no audio baseline to judge it by.
+                # Migrated vaults carry such rows (db.py adds the column empty).
+                bad.append(str(rel))
+                continue
+            try:
+                current = audio_hash(p, strict=True)
+            except Exception:  # noqa: BLE001 -- undecodable: that is not "verified"
+                unreadable.append(str(rel))
+                continue
+            if current != stored_audio:
+                bad.append(str(rel))
     problems: list[str] = []
     if bad:
         problems.append(
@@ -269,33 +319,41 @@ def _baseline_problems(vault: Path, dest: Path, db_path: Path | None = None) -> 
             f"the baseline, so they are not verified: {', '.join(unreadable[:3])}"
         )
     if not compared:
+        looked = ", ".join(str(r) for r in roots)
         problems.append(
             "not one file in the copy matched a baselined path, so the baseline "
-            f"check compared nothing (it looked under {src_root}). The archive "
+            f"check compared nothing (it looked under {looked}). The archive "
             "has moved, or the baseline belongs to another vault -- refusing to "
             "rotate on a check that looked at nothing"
         )
     return problems
 
 
-def verify_copy(vault: Path, dest: Path, db_path: Path | None = None) -> tuple[int, list[str]]:
+def verify_copy(
+    vault: Path,
+    dest: Path,
+    db_path: Path | None = None,
+    masters_roots: Sequence[Path] | None = None,
+) -> tuple[int, list[str]]:
     """(files in the copy, problems). No problems means the copy is complete."""
     problems: list[str] = []
-    src = vault / "Libraries" / "ALAC-Archival"
-    # --checksum: size and modification time alone passed a damaged copy that
-    # kept both (review of #87, finding 13). This reads both sides in full.
-    r = _rsync(
-        "--dry-run", "--checksum", "--itemize-changes", f"{src}/", f"{dest / 'ALAC-Archival'}/"
-    )
-    left = [line for line in r.stdout.splitlines() if line.strip()]
-    if r.returncode or left:
-        problems.append(
-            f"the copy differs from the masters ({len(left)} item(s), rsync {r.returncode})"
-        )
-    n_src = sum(1 for p in src.rglob("*") if p.is_file())
-    n_dst = sum(1 for p in (dest / "ALAC-Archival").rglob("*") if p.is_file())
-    if n_src != n_dst:
-        problems.append(f"{n_dst} files in the copy, {n_src} in the masters")
+    n_dst = 0
+    for src in _masters_roots(vault, masters_roots):
+        out = dest / src.name
+        # --checksum: size and modification time alone passed a damaged copy that
+        # kept both (review of #87, finding 13). This reads both sides in full.
+        r = _rsync("--dry-run", "--checksum", "--itemize-changes", f"{src}/", f"{out}/")
+        left = [line for line in r.stdout.splitlines() if line.strip()]
+        if r.returncode or left:
+            problems.append(
+                f"the copy of {src.name} differs from the masters "
+                f"({len(left)} item(s), rsync {r.returncode})"
+            )
+        n_src = sum(1 for p in src.rglob("*") if p.is_file())
+        n_out = sum(1 for p in out.rglob("*") if p.is_file()) if out.is_dir() else 0
+        if n_src != n_out:
+            problems.append(f"{n_out} files in the copy of {src.name}, {n_src} in the masters")
+        n_dst += n_out
     for name, src_db in _databases(vault, db_path):
         if not src_db.is_file():
             continue
@@ -306,12 +364,20 @@ def verify_copy(vault: Path, dest: Path, db_path: Path | None = None) -> tuple[i
             ok = str(exc)
         if ok != "ok":
             problems.append(f"{name} copy failed its integrity check: {ok}")
-    problems.extend(_baseline_problems(vault, dest, db_path))
+    problems.extend(_baseline_problems(vault, dest, db_path, masters_roots))
     return n_dst, problems
 
 
 def _files(copy: Path) -> int:
-    return sum(1 for p in (copy / "ALAC-Archival").rglob("*") if p.is_file())
+    if not copy.is_dir():
+        return 0
+    return sum(
+        1
+        for d in copy.iterdir()
+        if d.is_dir() and d.name.startswith("ALAC-Archival")
+        for p in d.rglob("*")
+        if p.is_file()
+    )
 
 
 def run(
@@ -321,6 +387,7 @@ def run(
     today: str | None = None,
     allow_shrink: bool = False,
     db_path: Path | None = None,
+    masters_roots: Sequence[Path] | None = None,
 ) -> Report:
     """Make, check, and only then rotate. Never removes anything after a problem.
 
@@ -335,7 +402,10 @@ def run(
             try_lock(fd, exclusive=True)
         except BlockingIOError:
             return Report(root, ["another backup run is using this drive"])
-        return _run(vault, root, keep, today, allow_shrink, db_path)
+        try:
+            return _run(vault, root, keep, today, allow_shrink, db_path, masters_roots)
+        except ValueError as exc:
+            return Report(root, [str(exc)])
     finally:
         os.close(fd)
 
@@ -347,6 +417,7 @@ def _run(
     today: str | None,
     allow_shrink: bool,
     db_path: Path | None = None,
+    masters_roots: Sequence[Path] | None = None,
 ) -> Report:
     today = today or date.today().strftime("%Y%m%d")
     _recover(root)  # before counting: a copy set aside is still the last copy
@@ -356,14 +427,13 @@ def _run(
     # was meant needs --allow-shrink until the big copy has rotated out.
     newest = max(dated_copies(root), key=_files, default=None)
     had = _files(newest) if newest else 0
-    # Only pass db_path when configured: tests and callers substitute
-    # verify_copy with a two-argument function.
-    if db_path is None:
-        work, problems = make_copy(vault, root, today)
-        files, more = verify_copy(vault, work)
-    else:
-        work, problems = make_copy(vault, root, today, db_path=db_path)
-        files, more = verify_copy(vault, work, db_path=db_path)
+    # Pass db_path and masters_roots only when set: tests and callers
+    # substitute verify_copy with a two-argument function.
+    kw: dict[str, object] = {
+        k: v for k, v in (("db_path", db_path), ("masters_roots", masters_roots)) if v is not None
+    }
+    work, problems = make_copy(vault, root, today, **kw)  # type: ignore[arg-type]
+    files, more = verify_copy(vault, work, **kw)  # type: ignore[arg-type]
     if files == 0:
         more.append("the masters folder holds no files: not a backup")
     elif had and files < had * SHRINK_FLOOR and not allow_shrink:

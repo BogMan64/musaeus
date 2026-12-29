@@ -113,7 +113,25 @@ def _scan_archive_files(alac_archive: Path) -> list[Path]:
     )
 
 
-def _lost_masters(conn: sqlite3.Connection, alac_archive: Path) -> list[str]:
+def _archive_roots(cfg) -> tuple[Path, ...]:
+    """Every masters folder to check: the finalize target, then any extra.
+
+    A vault can keep two masters folders (MUSAEUS_ALAC_ARCHIVE_EXTRA): a new
+    writable one and the older locked one. Both hold masters, so the check
+    reads both (Grey, 2026-12-26).
+    """
+    roots = getattr(cfg, "archive_roots", None) or (getattr(cfg, "alac_archive", None),)
+    return tuple(r for r in roots if r is not None)
+
+
+def _scan_roots(roots) -> list[Path]:
+    files: list[Path] = []
+    for root in roots:
+        files.extend(_scan_archive_files(root))
+    return files
+
+
+def _lost_masters(conn: sqlite3.Connection, alac_archive) -> list[str]:
     """Catalogued masters in the archive that are not on disk.
 
     The 10-15 check reported success with every master gone from the vault:
@@ -130,14 +148,17 @@ def _lost_masters(conn: sqlite3.Connection, alac_archive: Path) -> list[str]:
 
     Real paths on both sides: the configured archive is resolved through
     symlinks, and a row written through a linked path would otherwise be
-    skipped -- a loss missed (re-review of #196, point 2)."""
-    root = Path(os.path.realpath(alac_archive))
+    skipped -- a loss missed (re-review of #196, point 2).
+    Accepts one folder or a group of folders: every masters folder counts."""
+    roots = alac_archive if isinstance(alac_archive, (tuple, list)) else (alac_archive,)
+    roots = [Path(os.path.realpath(r)) for r in roots]
     lost = []
     for (fp,) in conn.execute(
         "SELECT file_path FROM archive WHERE status = 'CATALOGUED' "
         "AND COALESCE(file_path, '') != '' ORDER BY file_path"
     ):
-        if root in Path(os.path.realpath(fp)).parents and not Path(fp).exists():
+        parents = Path(os.path.realpath(fp)).parents
+        if any(root in parents for root in roots) and not Path(fp).exists():
             lost.append(fp)
     return lost
 
@@ -213,10 +234,11 @@ class BitRotStage(BaseStage):
         Walks the archive (~16k files, ~1 s). Read-only, and cheap against the
         hours it exists to let you avoid.
         """
-        files = _scan_archive_files(cfg.alac_archive)
+        roots = _archive_roots(cfg)
+        files = _scan_roots(roots)
         total = len(files)
         if not total:
-            return 0, f"no audio files under {cfg.alac_archive}"
+            return 0, f"no audio files under {' or '.join(str(r) for r in roots)}"
 
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "archive_tier_hashes" not in tables:
@@ -307,7 +329,7 @@ class BitRotStage(BaseStage):
 
     def _rebaseline(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
-        scanned = _scan_archive_files(ctx.config.alac_archive)
+        scanned = _scan_roots(_archive_roots(ctx.config))
         files = scanned
 
         missing = ctx.get("bitrot_missing", False)
@@ -472,8 +494,8 @@ class BitRotStage(BaseStage):
 
     def _verify(self, ctx: RunContext, dry_run: bool) -> StageResult:
         result = self._make_result(dry_run=dry_run)
-        alac_archive = ctx.config.alac_archive
-        files = _scan_archive_files(alac_archive)
+        archive_roots = _archive_roots(ctx.config)
+        files = _scan_roots(archive_roots)
 
         limit = ctx.get("bitrot_limit", 0)
         if limit:
@@ -490,7 +512,7 @@ class BitRotStage(BaseStage):
         # The reverse index is what makes a moved file recognisable. PCM
         # identity survives a move; a path does not.
         by_audio = {r["audio_hash"]: r["path"] for r in rows if r["audio_hash"]}
-        lost = _lost_masters(ctx.conn, alac_archive)
+        lost = _lost_masters(ctx.conn, archive_roots)
 
         # A baselined file can be missing on disk even when the current
         # scan finds nothing at all (e.g. every baselined file was
@@ -611,7 +633,7 @@ class BitRotStage(BaseStage):
             if i % _COMMIT_EVERY == 0:
                 logger.info("bitrot: verify checkpoint %d/%d", i, len(files))
 
-        replaced, repaired, unrepaired = self._repair(ctx, alac_archive, rotted, baselined_at)
+        replaced, repaired, unrepaired = self._repair(ctx, archive_roots, rotted, baselined_at)
         if replaced:
             corrupt = [c for c in corrupt if c[0] not in replaced]
 
@@ -642,7 +664,7 @@ class BitRotStage(BaseStage):
         # script that moves masters without the lock commits its rows at the
         # end; a check that began part-way through would call every master it
         # had moved so far missing (re-review of #196, point 1).
-        lost = sorted(set(lost) & set(_lost_masters(ctx.conn, alac_archive)))
+        lost = sorted(set(lost) & set(_lost_masters(ctx.conn, archive_roots)))
         self._report_lost(ctx, result, lost, baseline, dry_run=False)
         # The number that decides whether a clean run means anything. A
         # verify whose corpus is mostly unbaselined compared almost nothing,
@@ -720,9 +742,12 @@ class BitRotStage(BaseStage):
                 )
 
     def _repair(
-        self, ctx: RunContext, archive_root: Path, rotted: list, baselined_at: dict | None = None
+        self, ctx: RunContext, archive_roots, rotted: list, baselined_at: dict | None = None
     ) -> tuple[set, list, list]:
         """Repair rot from a backup; a deliberate replacement only moves the baseline."""
+        if isinstance(archive_roots, (str, Path)):
+            archive_roots = (archive_roots,)
+        archive_roots = tuple(archive_roots)
         from ..bitrot_repair import Repair, backup_copies, backup_roots, is_rot, repair
 
         replaced: set[str] = set()
@@ -741,6 +766,9 @@ class BitRotStage(BaseStage):
                     (file_hash(Path(path_str)), current_pcm, key),
                 )
                 continue
+            archive_root = next(
+                (r for r in archive_roots if Path(path_str).is_relative_to(r)), archive_roots[0]
+            )
             try:
                 r = repair(
                     Path(path_str),
@@ -812,7 +840,7 @@ class BitRotStage(BaseStage):
         """
         if not result.files_changed:
             return NO_VERIFICATION
-        files = _scan_archive_files(ctx.config.alac_archive)[:: max(1, result.files_changed // 20)]
+        files = _scan_roots(_archive_roots(ctx.config))[:: max(1, result.files_changed // 20)]
         missing = [
             p.name
             for p in files[:20]

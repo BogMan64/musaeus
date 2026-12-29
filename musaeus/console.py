@@ -1543,6 +1543,7 @@ class Console:
                 eb.CAR_KIND.root(cfg),
                 eb.CAR_KIND,
                 click_allowed=click_allowed,
+                extra_masters=eb.archive_extras(cfg),
             )
         finally:
             ledger.close()
@@ -1603,6 +1604,8 @@ class Console:
                 f"{pre.missing:,} of the {pre.recorded:,} copies the Car ledger records are "
                 f"not in {root}."
             )
+            if pre.recorded_root is not None and pre.recorded_root != root:
+                _warn(f"The ledger records them under {pre.recorded_root}.")
             _warn("Was the folder moved? Put it back: the files are there.")
             if not plan.bake:
                 # A rebuild with no bakes would only move, remove or forget
@@ -1753,9 +1756,14 @@ class Console:
         masters, root = Path(cfg.alac_archive), eb.IPHONE_KIND.root(cfg)
         ledger = open_for_reading(ledger_path(cfg))
         try:
+            extra = eb.archive_extras(cfg)
             if budget is not None:
-                return eb.budgeted(conn, ledger, masters, root, eb.IPHONE_KIND, budget)
-            plan = eb.make_plan(conn, ledger, masters, root, kind=eb.IPHONE_KIND)
+                return eb.budgeted(
+                    conn, ledger, masters, root, eb.IPHONE_KIND, budget, extra_masters=extra
+                )
+            plan = eb.make_plan(
+                conn, ledger, masters, root, kind=eb.IPHONE_KIND, extra_masters=extra
+            )
             return plan, select_edition(conn, EDITIONS["iphone"], makeable=plan.makeable)
         finally:
             ledger.close()
@@ -1785,7 +1793,10 @@ class Console:
             return
         ledger = open_for_reading(ledger_path(cfg))
         try:
-            plan = eb.make_plan(conn, ledger, Path(cfg.alac_archive), Path(cfg.alac_library))
+            plan = eb.make_plan(
+                conn, ledger, Path(cfg.alac_archive), Path(cfg.alac_library),
+                extra_masters=eb.archive_extras(cfg),
+            )  # fmt: skip
         finally:
             conn.close()
             ledger.close()

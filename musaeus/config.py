@@ -22,6 +22,8 @@ Key env vars:
                          (default: VAULT_ROOT/Libraries/ALAC_Library)
   MUSAEUS_ALAC_ARCHIVE — the masters, never baked
                          (default: VAULT_ROOT/Libraries/ALAC-Archival)
+  MUSAEUS_ALAC_ARCHIVE_EXTRA — a second masters folder, read-only: editions,
+                         backups and audit read it too (default: none)
 
 Mind the two spellings; they are not a typo and they are not interchangeable.
 The library directory is **ALAC_Library** (underscore) and the masters
@@ -147,6 +149,9 @@ class MusicConfig:
     db_path: Path
     libraries: Path = None  # type: ignore[assignment]
     alac_archive: Path = None  # type: ignore[assignment]
+    # A second masters folder (for example a locked archive kept beside the new
+    # finalize target). Read by editions, backups and audit; nothing writes here.
+    alac_archive_extra: Path | None = None
     car_library: Path = None  # type: ignore[assignment]
     iphone_library: Path = None  # type: ignore[assignment]
     playlists: Path = None  # type: ignore[assignment]
@@ -198,6 +203,8 @@ class MusicConfig:
         libraries = _p("MUSAEUS_LIBRARIES", vault_root / "Libraries")
         alac_library = _p("MUSAEUS_ALAC_LIBRARY", libraries / "ALAC_Library")
         alac_archive = _p("MUSAEUS_ALAC_ARCHIVE", libraries / "ALAC-Archival")
+        extra_raw = os.environ.get("MUSAEUS_ALAC_ARCHIVE_EXTRA", "").strip()
+        alac_archive_extra = _expand(extra_raw, "MUSAEUS_ALAC_ARCHIVE_EXTRA") if extra_raw else None
         car_library = _p("MUSAEUS_CAR_LIBRARY", libraries / "CAR_Library")
         iphone_library = _p("MUSAEUS_IPHONE_LIBRARY", libraries / "iPHONE_Library")
         playlists = _p("MUSAEUS_PLAYLISTS", libraries / "Playlists")
@@ -214,6 +221,7 @@ class MusicConfig:
             libraries=libraries,
             alac_library=alac_library,
             alac_archive=alac_archive,
+            alac_archive_extra=alac_archive_extra,
             car_library=car_library,
             iphone_library=iphone_library,
             playlists=playlists,
@@ -241,6 +249,20 @@ class MusicConfig:
             self.iphone_library = self.libraries / "iPHONE_Library"
         if self.playlists is None:
             self.playlists = self.libraries / "Playlists"
+
+    @property
+    def archive_roots(self) -> tuple[Path, ...]:
+        """Every masters folder, the finalize target first.
+
+        A vault with one masters folder returns just `alac_archive`. When
+        `MUSAEUS_ALAC_ARCHIVE_EXTRA` names a second folder (Grey, 2026-12-26),
+        editions, backups and audit read both, so the locked old archive and
+        the new target are seen together.
+        """
+        roots = [self.alac_archive]
+        if self.alac_archive_extra is not None and self.alac_archive_extra != self.alac_archive:
+            roots.append(self.alac_archive_extra)
+        return tuple(roots)
 
     # ── ALAC-Library derived paths ───────────────────────────────────────────
     # Everything here lives under alac_archive itself (not the vault DB) so

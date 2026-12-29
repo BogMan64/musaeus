@@ -1802,6 +1802,7 @@ def _cmd_edition_build_inner(args) -> int:
                 conn, ledger, masters_root, edition_root, kind,
                 budget, rebake_compressed=args.rebake_compressed, click_allowed=click_allowed,
                 genres=set(args.genre) if args.genre else None,
+                extra_masters=eb.archive_extras(cfg),
             )  # fmt: skip
         else:
             plan = eb.make_plan(
@@ -1813,6 +1814,7 @@ def _cmd_edition_build_inner(args) -> int:
                 include_lossy={"alac": True, "leave-out": False}.get(args.lossy),
                 rebake_compressed=args.rebake_compressed,
                 click_allowed=click_allowed,
+                extra_masters=eb.archive_extras(cfg),
             )
         pre = eb.preflight(
             plan, ledger, edition_root, kind, limit=args.limit, rebuild_missing=args.rebuild_missing
@@ -1854,9 +1856,14 @@ def _cmd_edition_build_inner(args) -> int:
                         fh.write(f"\n{title} ({len(items)})\n" + "\n".join(items) + "\n")
 
         if pre.moved:
+            recorded = (
+                f"\n  The ledger records them under {pre.recorded_root}."
+                if pre.recorded_root is not None and pre.recorded_root != edition_root
+                else ""
+            )
             print(
                 f"\n  {pre.missing:,} of the {pre.recorded:,} copies the {label} ledger records "
-                f"are not in {edition_root}.\n  Was the folder moved? Put it back: this build "
+                f"are not in {edition_root}.{recorded}\n  Was the folder moved? Put it back: this build "
                 f"would make them all again. To make them again on purpose, add "
                 f"--rebuild-missing.",
                 file=sys.stderr if not args.dry_run else sys.stdout,
@@ -1952,7 +1959,10 @@ def _print_lossless_plan(cfg) -> int:
     conn.row_factory = sqlite3.Row
     ledger = open_for_reading(ledger_path(cfg))
     try:
-        plan = eb.make_plan(conn, ledger, Path(cfg.alac_archive), Path(cfg.alac_library))
+        plan = eb.make_plan(
+            conn, ledger, Path(cfg.alac_archive), Path(cfg.alac_library),
+            extra_masters=eb.archive_extras(cfg),
+        )  # fmt: skip
     finally:
         conn.close()
         ledger.close()
@@ -2019,6 +2029,7 @@ def _cmd_edition(args) -> int:
                 sel = eb.selection(
                     conn, ledger, Path(cfg.alac_archive), kind.root(cfg), kind, budget,
                     genres=genres, artists=artists,
+                    extra_masters=eb.archive_extras(cfg),
                 )  # fmt: skip
             finally:
                 ledger.close()

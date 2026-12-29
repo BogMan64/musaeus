@@ -29,7 +29,9 @@ def test_audit_counts_the_review_queues_among_its_final_roots():
     # A hold left in REVIEW/DUPES_MOVED by an older version is still a
     # legitimate final home until that tree is emptied.
     assert "legacy_dupes_review_dir" in block
-    assert "alac_archive" in block
+    # Every masters folder: the finalize target (alac_archive) first, then
+    # any extra folder from MUSAEUS_ALAC_ARCHIVE_EXTRA.
+    assert "archive_roots" in block
     # Not ALAC_Library since 2026-09-27: it holds the Lossless edition, and a
     # row pointing there is a copy posing as a master (the retired bake's
     # drift), which the audit must fail -- see test_audit.py,
