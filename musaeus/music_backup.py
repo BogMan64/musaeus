@@ -111,6 +111,11 @@ def _masters_roots(vault: Path, masters_roots: Sequence[Path] | None = None) -> 
             unique.append(Path(r))
     by_name: dict[str, Path] = {}
     for r in unique:
+        if r.name == "vault_state":
+            raise ValueError(
+                "a masters folder cannot be named 'vault_state': the backup "
+                "reserves that folder for the catalogue and metadata"
+            )
         if r.name in by_name:
             raise ValueError(
                 f"two masters folders share the folder name {r.name!r}: "

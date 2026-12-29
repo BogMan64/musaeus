@@ -153,6 +153,21 @@ def test_backup_refuses_two_masters_folders_with_the_same_name(tmp_path):
     assert not list(nuc.iterdir()), "a refused backup left something in the backup root"
 
 
+def test_backup_refuses_a_masters_folder_named_vault_state(tmp_path):
+    """vault_state is reserved for the catalogue and metadata copy."""
+    cfg = _two_root_cfg(tmp_path)
+    reserved = cfg.vault_root / "Libraries" / "vault_state"
+    reserved.mkdir(parents=True)
+    nuc = tmp_path / "NUC"
+    nuc.mkdir()
+
+    with pytest.raises(ValueError, match="vault_state"):
+        mb._masters_roots(cfg.vault_root, [reserved])
+    with pytest.raises(ValueError, match="vault_state"):
+        mb.make_copy(cfg.vault_root, nuc, "20261201", masters_roots=[reserved])
+    assert not list(nuc.iterdir())
+
+
 @pytest.mark.skipif(not shutil.which("rsync"), reason="requires rsync")
 def test_custom_masters_folder_name_is_discovered_and_counted(tmp_path):
     cfg = _two_root_cfg(tmp_path)
