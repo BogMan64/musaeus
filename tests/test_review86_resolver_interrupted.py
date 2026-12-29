@@ -6,7 +6,6 @@ committed as it completes, and its restore line is on disk before the file moves
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import subprocess
 import sys
@@ -88,11 +87,7 @@ def test_a_killed_run_leaves_its_moves_recorded_and_restorable(ctx):
         "AND (file_path = ? OR status = 'DUPE_REVIEW')", (str(moved_from),)).fetchone()  # fmt: skip
     assert status == "DUPE_REVIEW" and Path(path).exists(), "the moved file's row rolled back"
 
-    scripts = list((ctx.config.runs_root / "dupe-moves").rglob("restore_*.sh"))
+    scripts = list((ctx.config.runs_root / "dupe-moves").rglob("restore_*.py"))
     assert scripts, "no restore script for the moves already made"
-    if os.name == "nt":
-        command = [sys.executable, str(scripts[0].with_suffix(".py"))]
-    else:
-        command = ["bash", str(scripts[0])]
-    subprocess.run(command, check=True)
+    subprocess.run([sys.executable, str(scripts[0])], check=True)
     assert moved_from.exists(), "the restore script did not bring the file back"

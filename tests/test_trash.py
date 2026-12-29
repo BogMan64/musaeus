@@ -76,7 +76,9 @@ def test_execute_moves_the_file_and_records_where_it_came_from(home: Path) -> No
     assert not source.exists()
     info = (trash.info_dir() / "low.m4a.trashinfo").read_text(encoding="utf-8")
     assert info.startswith("[Trash Info]\n")
-    assert f"Path={source}" in info
+    # The path is URL-quoted: on Windows the drive colon and backslashes are
+    # %-encoded (C%3A%5C...), on Linux the slashes stay.
+    assert "Path=" + quote(str(source), safe="/") in info
     assert "DeletionDate=" in info
 
 
@@ -247,6 +249,7 @@ def test_a_file_that_took_the_planned_name_is_never_deleted(home: Path) -> None:
     assert source.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_the_trash_directories_are_private(home: Path) -> None:
     """0700: another local user must not be able to list the trash."""
     source = _source(home)
@@ -412,7 +415,7 @@ def test_a_stale_record_for_the_same_file_frees_its_name(home: Path) -> None:
     assert plan.name == "low.m4a"
     destination = plan.execute()
     assert destination.name == "low.m4a"
-    assert f"Path={source}" in plan.info_path.read_text(encoding="utf-8")
+    assert "Path=" + quote(str(source), safe="/") in plan.info_path.read_text(encoding="utf-8")
 
 
 def test_a_stale_record_for_another_file_keeps_its_name(home: Path) -> None:

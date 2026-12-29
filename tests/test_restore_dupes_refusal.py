@@ -20,6 +20,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "musaeus_restore_dupes.py"
 _spec = importlib.util.spec_from_file_location("musaeus_restore_dupes", _SCRIPT)
 restore = importlib.util.module_from_spec(_spec)
@@ -117,6 +119,21 @@ def test_a_real_restore_still_reports_restored(tmp_path, monkeypatch, capsys):
     assert rc == 0, out.err
     assert "✓ restored" in out.out
     assert target.is_file() and not moved.exists()
+
+
+def test_the_move_helper_never_replaces_a_file(tmp_path):
+    """A target created after the exists() check must not be clobbered."""
+    moved = tmp_path / "REVIEW" / "Song.m4a"
+    moved.parent.mkdir(parents=True)
+    moved.write_bytes(b"the only copy")
+    target = tmp_path / "ARCHIVE" / "A" / "Song.m4a"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"newer copy")
+
+    with pytest.raises(FileExistsError):
+        restore._move_without_replace(moved, target)
+    assert moved.read_bytes() == b"the only copy"
+    assert target.read_bytes() == b"newer copy"
 
 
 def test_a_per_device_restore_drops_the_vault_record(tmp_path, monkeypatch, capsys):

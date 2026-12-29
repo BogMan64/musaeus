@@ -135,3 +135,27 @@ def test_corrupted_exemption_uses_resolved_path(tmp_path, monkeypatch):
     assert close is True
     assert not deny, "corrupted exemption must apply via resolved path"
     assert why == "corrupted: replacement wanted", why
+
+
+def test_corrupted_exemption_matches_both_path_separators(tmp_path, monkeypatch):
+    """The `corrupted` folder must match with `/` and with `\\`.
+
+    The old check was `"/corrupted/" in str(path)`, so on Windows (backslash
+    paths) the exemption never applied and the audio hash was denied.
+    """
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    script = _script(tmp_path, monkeypatch)
+    assert script._is_under_corrupted(PurePosixPath("/vault/QUARANTINE/corrupted/bad.m4a"))
+    assert script._is_under_corrupted(PureWindowsPath(r"C:\vault\QUARANTINE\corrupted\bad.m4a"))
+    assert not script._is_under_corrupted(PureWindowsPath(r"C:\vault\QUARANTINE\other\bad.m4a"))
+    assert not script._is_under_corrupted(PurePosixPath("/vault/QUARANTINE/other/bad.m4a"))
+
+    # The whole plan path, with the native separator of this machine.
+    conn = _rows_for(script, str(tmp_path / "QUARANTINE" / "corrupted" / "bad.m4a"))
+    plan = script.plan_for(conn, script.still_gone(conn), set())
+    assert len(plan) == 1
+    _, close, deny, why = plan[0]
+    assert close is True
+    assert not deny
+    assert why == "corrupted: replacement wanted", why

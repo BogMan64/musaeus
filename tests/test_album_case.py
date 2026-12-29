@@ -100,6 +100,9 @@ def test_a_tilde_path_in_the_environment_is_expanded(tmp_path, monkeypatch):
     assert stored_album("Never A Dull Moment") == "Never a Dull Moment"
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid"), reason="chmod 000 is POSIX-only; Windows has no geteuid"
+)
 def test_an_unreadable_metadata_dir_is_an_error_not_a_missing_file(tmp_path, monkeypatch):
     """An authority that cannot be read must stop the run, not vanish."""
     if os.geteuid() == 0:  # pragma: no cover - root ignores the mode bits

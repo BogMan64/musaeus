@@ -173,6 +173,16 @@ def audio_on_disk() -> set[str]:
     return present
 
 
+def _is_under_corrupted(path: Path) -> bool:
+    """True when a folder named ``corrupted`` holds the entry.
+
+    The resolved path uses the platform separator (``\\`` on Windows, ``/``
+    elsewhere). Comparing the path parts works for both, so the corrupted
+    exemption applies on Windows too.
+    """
+    return "corrupted" in path.parent.parts
+
+
 def plan_for(
     conn: sqlite3.Connection, closing: list[sqlite3.Row], present: set[str]
 ) -> list[tuple]:
@@ -187,7 +197,7 @@ def plan_for(
         h = r["audio_hash"]
         why = ""
         close = True
-        if "/corrupted/" in str(_resolved_entry(r["file_path"])):
+        if _is_under_corrupted(_resolved_entry(r["file_path"])):
             why = "corrupted: replacement wanted"
         elif not h:
             why = "no audio hash"

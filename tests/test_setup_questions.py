@@ -84,6 +84,7 @@ def test_saved_choices_are_the_next_defaults(tmp_path, monkeypatch):
     config = _config_dir(tmp_path, monkeypatch)
     config.mkdir(parents=True, exist_ok=True)
     vault = tmp_path / "vault"
+    backup = tmp_path / "backups"
     settings = config / "settings.env"
     settings.write_text(
         "\n".join(
@@ -92,7 +93,7 @@ def test_saved_choices_are_the_next_defaults(tmp_path, monkeypatch):
                 f"MUSAEUS_INBOX={vault / 'INBOX'}",
                 f"{start.EDITIONS_KEY}=car,iphone",
                 f"{DUPLICATE_KEY}={REVIEW}",
-                f"{BACKUP_KEY}=/backups",
+                f"{BACKUP_KEY}={backup}",
             ]
         )
         + "\n",
@@ -106,7 +107,7 @@ def test_saved_choices_are_the_next_defaults(tmp_path, monkeypatch):
     assert saved[start.EDITIONS_KEY] == "car,iphone"
     assert saved[start.SCOPE_KEY] == start.ARCHIVE_ONLY
     assert saved[DUPLICATE_KEY] == REVIEW
-    assert saved[BACKUP_KEY] == "/backups"
+    assert saved[BACKUP_KEY] == str(backup)
 
 
 def test_an_old_lossless_scope_now_offers_all_editions(tmp_path, monkeypatch):

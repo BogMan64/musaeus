@@ -10,7 +10,6 @@ mock would hide exactly the kind of bug a real move can produce.
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import sys
@@ -376,10 +375,6 @@ class TestDupeResolverSameBatchGroup:
         assert info.exists(), "another file's .trashinfo was deleted"
         assert lose.exists(), "the file that could not move must stay put"
 
-    @pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="Windows does not preserve the POSIX executable bit asserted here.",
-    )
     def test_manifest_and_restore_script_written(self, ctx):
         high = _make_archive_row(
             ctx, "high.flac", "Artist", "Album", "Title", bitrate=900_000, size_bytes=500
@@ -393,12 +388,10 @@ class TestDupeResolverSameBatchGroup:
 
         review_dir = _move_log_dir(ctx)
         manifests = list(review_dir.glob("moved_manifest_*.csv"))
-        scripts = list(review_dir.glob("restore_*.sh"))
-        python_scripts = list(review_dir.glob("restore_*.py"))
+        scripts = list(review_dir.glob("restore_*.py"))
         assert len(manifests) == 1
         assert len(scripts) == 1
-        assert len(python_scripts) == 1
-        assert scripts[0].stat().st_mode & 0o100  # executable bit set
+        assert not list(review_dir.glob("restore_*.sh")), "a bash restore script was written"
 
         content = manifests[0].read_text(encoding="utf-8")
         assert "source,destination,group_id,duplicate_type" in content
@@ -417,8 +410,7 @@ class TestDupeResolverSameBatchGroup:
         assert not low.exists()
 
         review_dir = _move_log_dir(ctx)
-        restore_script = next(review_dir.glob("restore_*.sh"))
-        python_restore_script = restore_script.with_suffix(".py")
+        restore_script = next(review_dir.glob("restore_*.py"))
         moved_path = _moved(ctx, low)
         from musaeus import trash
 
@@ -426,29 +418,18 @@ class TestDupeResolverSameBatchGroup:
 
         import subprocess
 
-        if os.name == "nt":
-            subprocess.run(
-                [sys.executable, str(python_restore_script)], check=True, capture_output=True
-            )
-        else:
-            python_run = subprocess.run(
-                [sys.executable, str(python_restore_script)],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            assert "restored:" in python_run.stdout
-            assert low.exists()
-            assert not info_path.exists(), "the Python restore left its .trashinfo behind"
-            low.replace(moved_path)
-            info_path.write_text("[Trash Info]\n", encoding="utf-8")
-            subprocess.run(["bash", str(restore_script)], check=True, capture_output=True)
-            assert not info_path.exists(), "the bash restore left its .trashinfo behind"
-
+        run = subprocess.run(
+            [sys.executable, str(restore_script)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "restored:" in run.stdout
         assert low.exists()  # back where it started
+        assert not info_path.exists(), "the restore left its .trashinfo behind"
 
-    def test_the_shell_restore_drops_a_per_device_trash_record(self, tmp_path):
-        """The generated shell must find the info for a vault file's trash."""
+    def test_the_python_restore_drops_a_per_device_trash_record(self, tmp_path):
+        """The generated Python restore must find the info for a vault file's trash."""
         import shutil
         import subprocess
 
@@ -464,16 +445,38 @@ class TestDupeResolverSameBatchGroup:
         info.parent.mkdir()
         info.write_text("[Trash Info]\n", encoding="utf-8")
 
-        log = _MoveLog(tmp_path / "run", tmp_path / "musaeus.db")
+        import sqlite3
+
+        # The Python restore moves the row back too, so it needs the row.
+        db_path = tmp_path / "musaeus.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            "CREATE TABLE archive (file_path TEXT PRIMARY KEY, status TEXT, finalized_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO archive (file_path, status) VALUES (?, 'DUPE_REVIEW')",
+            (str(destination),),
+        )
+        conn.commit()
+        conn.close()
+
+        log = _MoveLog(tmp_path / "run", db_path)
         log.before_move(str(source), str(destination))
         shutil.move(str(source), str(destination))
         assert log.restore_path is not None
+        assert log.restore_path.suffix == ".py"
 
-        subprocess.run(["bash", str(log.restore_path)], check=True, capture_output=True)
+        run = subprocess.run(
+            [sys.executable, str(log.restore_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert "restored:" in run.stdout
 
         assert source.read_bytes() == b"audio"
         assert not destination.exists()
-        assert not info.exists(), "the shell restore left the per-device record"
+        assert not info.exists(), "the restore left the per-device record"
 
 
 class TestDupeResolverCodecPriority:
