@@ -16,6 +16,7 @@ this standalone script did not.
 from __future__ import annotations
 
 import csv
+import errno
 import importlib.util
 import sys
 from pathlib import Path
@@ -134,6 +135,33 @@ def test_the_move_helper_never_replaces_a_file(tmp_path):
         restore._move_without_replace(moved, target)
     assert moved.read_bytes() == b"the only copy"
     assert target.read_bytes() == b"newer copy"
+
+
+def test_the_move_helper_keeps_destination_when_interrupted_after_source_unlink(
+    tmp_path, monkeypatch
+):
+    moved = tmp_path / "REVIEW" / "Song.m4a"
+    moved.parent.mkdir(parents=True)
+    moved.write_bytes(b"the only copy")
+    target = tmp_path / "ARCHIVE" / "A" / "Song.m4a"
+
+    def no_link(*_args, **_kwargs):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    real_unlink = Path.unlink
+
+    def interrupting_unlink(self, *args, **kwargs):
+        real_unlink(self, *args, **kwargs)
+        if self == moved:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(restore.os, "link", no_link)
+    monkeypatch.setattr(Path, "unlink", interrupting_unlink)
+
+    with pytest.raises(KeyboardInterrupt):
+        restore._move_without_replace(moved, target)
+    assert target.read_bytes() == b"the only copy"
+    assert not moved.exists()
 
 
 def test_a_per_device_restore_drops_the_vault_record(tmp_path, monkeypatch, capsys):

@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -257,4 +258,37 @@ def test_generated_header_move_refuses_an_existing_destination(tmp_path):
     free = tmp_path / "ARCHIVE" / "free.m4a"
     ns["move_without_replace"](source, free)
     assert free.read_bytes() == b"trash copy"
+    assert not source.exists()
+
+
+def test_generated_header_keeps_destination_when_interrupted_after_source_unlink(
+    tmp_path, monkeypatch
+):
+    """A KeyboardInterrupt after source deletion must not clean up the copy."""
+    from musaeus.restore_script import PYTHON_RESTORE_HEADER
+
+    ns: dict = {}
+    exec(compile(PYTHON_RESTORE_HEADER, "restore_header", "exec"), ns)
+    source = tmp_path / "REVIEW" / "Song.m4a"
+    destination = tmp_path / "ARCHIVE" / "Song.m4a"
+    source.parent.mkdir(parents=True)
+    destination.parent.mkdir(parents=True)
+    source.write_bytes(b"trash copy")
+
+    def no_link(*_args, **_kwargs):
+        raise OSError(errno.EXDEV, "cross-device")
+
+    real_unlink = Path.unlink
+
+    def interrupting_unlink(self, *args, **kwargs):
+        real_unlink(self, *args, **kwargs)
+        if self == source:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(ns["os"], "link", no_link)
+    monkeypatch.setattr(Path, "unlink", interrupting_unlink)
+
+    with pytest.raises(KeyboardInterrupt):
+        ns["move_without_replace"](source, destination)
+    assert destination.read_bytes() == b"trash copy"
     assert not source.exists()

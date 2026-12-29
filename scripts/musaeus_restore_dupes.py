@@ -74,13 +74,13 @@ def _move_without_replace(source: Path, destination: Path) -> None:
             out.flush()
             os.fsync(out.fileno())
         shutil.copystat(source, destination)
-        source.unlink()
     except BaseException:
         try:
             destination.unlink()
         except OSError:
             pass
         raise
+    source.unlink()
 
 
 def _load_manifest(manifest_path: Path) -> list[dict]:

@@ -1506,10 +1506,14 @@ def recorded_root(ledger: sqlite3.Connection, kind: Kind, edition_root: Path) ->
     for path in paths:
         parts = path.parts
         matches = [i for i, part in enumerate(parts) if part == root_name]
+        if len(matches) > 1:
+            return None  # an artist or album folder repeats the root name
         if matches:
-            roots.add(Path(*parts[: matches[-1] + 1]))
+            roots.add(Path(*parts[: matches[0] + 1]))
     if len(roots) == 1:
         return next(iter(roots))
+    if not roots:
+        return None
     try:
         return Path(os.path.commonpath([str(p.parent) for p in paths]))
     except ValueError:

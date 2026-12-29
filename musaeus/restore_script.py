@@ -50,13 +50,13 @@ def move_without_replace(source, destination):
             out.flush()
             os.fsync(out.fileno())
         shutil.copystat(source_path, destination_path)
-        source_path.unlink()
     except BaseException:
         try:
             destination_path.unlink()
         except OSError:
             pass
         raise
+    source_path.unlink()
 
 
 def forget_trash_info(path):

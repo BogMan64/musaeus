@@ -151,3 +151,58 @@ def test_backup_refuses_two_masters_folders_with_the_same_name(tmp_path):
     with pytest.raises(ValueError, match="share the folder name"):
         mb.make_copy(cfg.vault_root, nuc, "20261201", masters_roots=roots)
     assert not list(nuc.iterdir()), "a refused backup left something in the backup root"
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="requires rsync")
+def test_custom_masters_folder_name_is_discovered_and_counted(tmp_path):
+    cfg = _two_root_cfg(tmp_path)
+    custom = cfg.vault_root / "Libraries" / "LockedMasters"
+    _write(custom, "Artist/Album/one.m4a", b"ONE")
+    _write(cfg.alac_archive, "Artist/Album/two.m4a", b"TWO")
+    nuc = tmp_path / "NUC"
+    nuc.mkdir()
+    report = mb.run(cfg.vault_root, nuc, today="20261201", masters_roots=[custom, cfg.alac_archive])
+    assert report.problems == [] and report.files == 2
+    assert (report.dest / "LockedMasters" / "Artist/Album/one.m4a").is_file()
+    assert mb._files(report.dest) == 2
+    assert mb.dated_copies(nuc) == [report.dest]
+    copies = bitrot_repair.backup_copies([nuc])
+    assert {c.parent.name for c in copies} == {report.dest.name}
+    assert {c.name for c in copies} == {"LockedMasters", "ALAC-Archival_new"}
+
+
+@pytest.mark.skipif(not shutil.which("rsync"), reason="requires rsync")
+def test_custom_named_masters_shrink_is_still_caught(tmp_path):
+    cfg = _two_root_cfg(tmp_path)
+    custom = cfg.vault_root / "Libraries" / "LockedMasters"
+    _write(custom, "Artist/Album/one.m4a", b"ONE")
+    _write(custom, "Artist/Album/two.m4a", b"TWO")
+    nuc = tmp_path / "NUC"
+    nuc.mkdir()
+    first = mb.run(cfg.vault_root, nuc, today="20261201", masters_roots=[custom]).dest
+    (custom / "Artist/Album/one.m4a").unlink()
+    report = mb.run(cfg.vault_root, nuc, today="20261202", masters_roots=[custom])
+    assert report.problems and "allow-shrink" in report.problems[-1]
+    assert mb.dated_copies(nuc) == [first]
+
+
+def test_repair_prefers_same_folder_then_falls_back_to_other_copies(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        bitrot_repair, "audio_hash",
+        lambda p, **k: hashlib.sha256(Path(p).read_bytes()).hexdigest(),
+    )  # fmt: skip
+    cfg = _two_root_cfg(tmp_path)
+    nuc = tmp_path / "NUC"
+    dated = nuc / f"{mb.PREFIX}20261201"
+    master = _write(cfg.alac_archive, "Rock/A/Album/song.m4a", b"good")
+    baseline = bitrot_repair.audio_hash(master)
+    # The matching folder exists but lacks the file; an older folder has a good copy.
+    (dated / cfg.alac_archive.name).mkdir(parents=True)
+    _write(dated / cfg.alac_archive_extra.name, "Rock/A/Album/song.m4a", b"good")
+    master.write_bytes(b"ROT")
+    copies = bitrot_repair.backup_copies([nuc])
+
+    result = bitrot_repair.repair(master, cfg.alac_archive, baseline, copies, cfg.quarantine)
+
+    assert result.repaired, result.detail
+    assert master.read_bytes() == b"good"

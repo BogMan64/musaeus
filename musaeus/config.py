@@ -22,8 +22,10 @@ Key env vars:
                          (default: VAULT_ROOT/Libraries/ALAC_Library)
   MUSAEUS_ALAC_ARCHIVE — the masters, never baked
                          (default: VAULT_ROOT/Libraries/ALAC-Archival)
-  MUSAEUS_ALAC_ARCHIVE_EXTRA — a second masters folder, read-only: editions,
-                         backups and audit read it too (default: none)
+  MUSAEUS_ALAC_ARCHIVE_EXTRA — a second masters folder, excluded from
+                         finalize (default: none); editions, backups, audit
+                         and doctor read it; live bit-rot repair may replace
+                         files in it like any masters folder
 
 Mind the two spellings; they are not a typo and they are not interchangeable.
 The library directory is **ALAC_Library** (underscore) and the masters
@@ -150,7 +152,8 @@ class MusicConfig:
     libraries: Path = None  # type: ignore[assignment]
     alac_archive: Path = None  # type: ignore[assignment]
     # A second masters folder (for example a locked archive kept beside the new
-    # finalize target). Read by editions, backups and audit; nothing writes here.
+    # finalize target), excluded from finalize. Editions, backups, audit and
+    # doctor read it; live bit-rot repair may replace files in it too.
     alac_archive_extra: Path | None = None
     car_library: Path = None  # type: ignore[assignment]
     iphone_library: Path = None  # type: ignore[assignment]
@@ -256,8 +259,9 @@ class MusicConfig:
 
         A vault with one masters folder returns just `alac_archive`. When
         `MUSAEUS_ALAC_ARCHIVE_EXTRA` names a second folder (Grey, 2026-12-26),
-        editions, backups and audit read both, so the locked old archive and
-        the new target are seen together.
+        editions, backups, audit and doctor read both, so the locked old
+        archive and the new target are seen together. The extra folder is
+        excluded from finalize; bit-rot repair can still replace files in it.
         """
         roots = [self.alac_archive]
         if self.alac_archive_extra is not None and self.alac_archive_extra != self.alac_archive:

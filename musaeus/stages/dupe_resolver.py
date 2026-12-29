@@ -1695,15 +1695,26 @@ class DupeResolverStage(BaseStage):
                 logger.warning("[dupe-resolver] move failed %s: %s", source, exc)
                 continue
             except BaseException:
-                # KeyboardInterrupt or SystemExit: undo this item's row and
-                # give the write lock back, so an interrupted run leaves no
-                # half-applied row and no open transaction on the catalogue.
-                # Before this, the open savepoint made the generated restore
-                # script fail with "database is locked" (test on Windows).
-                # The move has already finished or cleaned up after itself.
+                # KeyboardInterrupt or SystemExit: keep the archive row in step
+                # with the disk. If the physical move already finished (the
+                # file is at the trash path and gone from the source), rollback
+                # would restore a CATALOGUED row pointing at the missing
+                # original. Preserve the moved row, mark its duplicate rows and
+                # commit so the catalogue matches the file; otherwise roll the
+                # row back and release the savepoint. Then re-raise.
                 try:
-                    ctx.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
-                    ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                    moved_physically = target.exists() and not source.exists()
+                except OSError:
+                    moved_physically = False
+                try:
+                    if moved_physically:
+                        if update_duplicates_table:
+                            _mark(ctx, gids, str(source), "archive")
+                        ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                        ctx.conn.commit()
+                    else:
+                        ctx.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        ctx.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
                 except sqlite3.Error:
                     pass
                 raise

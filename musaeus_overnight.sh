@@ -64,18 +64,68 @@ set -uo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The vault: each MUSAEUS version owns its vault. If MUSAEUS_VAULT_ROOT is
-# already set in the environment it is honoured; otherwise this script defaults
-# to the vault co-located with it (../MUSAEUS_VAULT). settings.env is not
-# consulted here so that one version cannot accidentally point at the other's
-# vault. Cron sets neither, so the co-located default is what runs unattended.
+# The vault: each MUSAEUS version owns its vault. MUSAEUS_VAULT_ROOT from the
+# environment is honoured (expanded and resolved as musaeus does); otherwise
+# this script defaults to the vault co-located with it (../MUSAEUS_VAULT).
+# settings.env is not consulted for the vault choice, and the other path
+# settings below must resolve inside the chosen vault, so one version cannot
+# scan another version's inbox into its own database.
+PY_EXPAND='from musaeus.config import _expand; import sys; print(_expand(sys.argv[1], "vault path"))'
 if [ -n "${MUSAEUS_VAULT_ROOT:-}" ]; then
-    VAULT_ROOT="$MUSAEUS_VAULT_ROOT"
+    VAULT_ROOT="$(cd "$SCRIPT_DIR" && python3 -c "$PY_EXPAND" "$MUSAEUS_VAULT_ROOT")" || {
+        echo "ERROR: MUSAEUS_VAULT_ROOT is not a usable absolute path: $MUSAEUS_VAULT_ROOT" >&2
+        exit 1
+    }
 else
-    VAULT_ROOT="$(cd "$SCRIPT_DIR" && pwd)/../MUSAEUS_VAULT"
+    VAULT_ROOT="$(cd "$SCRIPT_DIR" && python3 -c "$PY_EXPAND" "$SCRIPT_DIR/../MUSAEUS_VAULT")" || exit 1
 fi
 VAULT_ROOT="${VAULT_ROOT:?not set: vault root not found}"
+if [ ! -d "$VAULT_ROOT" ]; then
+    echo "ERROR: vault root does not exist: $VAULT_ROOT (create it with 'musaeus setup')" >&2
+    exit 1
+fi
 export MUSAEUS_VAULT_ROOT="$VAULT_ROOT"  # the stages it starts see the same vault
+(cd "$SCRIPT_DIR" && python3 - "$VAULT_ROOT" <<'PY'
+import sys
+from pathlib import Path
+from musaeus.config import get_config
+
+root = Path(sys.argv[1]).resolve()
+cfg = get_config()
+local = {
+    "inbox": cfg.inbox,
+    "db_path": cfg.db_path,
+    "staging": cfg.staging,
+    "quarantine": cfg.quarantine,
+    "runs_root": cfg.runs_root,
+    "meta_dir": cfg.meta_dir,
+    "libraries": cfg.libraries,
+    "alac_library": cfg.alac_library,
+    "alac_archive": cfg.alac_archive,
+    "car_library": cfg.car_library,
+    "iphone_library": cfg.iphone_library,
+    "playlists": cfg.playlists,
+}
+outside = []
+for name, value in local.items():
+    try:
+        Path(value).resolve().relative_to(root)
+    except ValueError:
+        outside.append(f"{name}={value}")
+if Path(cfg.vault_root).resolve() != root:
+    outside.append(f"vault_root={cfg.vault_root}")
+if outside:
+    print(
+        "ERROR: these settings point outside the selected vault "
+        f"{root}: {', '.join(outside)}; fix settings.env or set the environment",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
+PY
+) || {
+    echo "ERROR: refusing to run: path settings do not match the selected vault" >&2
+    exit 1
+}
 LOG_DIR="${VAULT_ROOT}/RUNS/LOGS"
 MIN_FREE_GB=50          # minimum free GB required to run the canonical chain
 CURATOR_MIN_FREE_GB=400 # minimum free GB required to run Curator

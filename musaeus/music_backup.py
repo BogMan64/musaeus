@@ -131,8 +131,12 @@ def dated_copies(root: Path) -> list[Path]:
 
 
 def _has_masters(d: Path) -> bool:
-    """True when a dated copy holds at least one masters folder."""
-    return any(c.is_dir() and c.name.startswith("ALAC-Archival") for c in d.iterdir())
+    """True when a dated copy holds at least one masters folder.
+
+    A dated copy holds the masters folders (whatever the configured folder
+    names are) plus vault_state; everything except vault_state counts.
+    """
+    return any(c.is_dir() and c.name != "vault_state" for c in d.iterdir())
 
 
 def to_remove(copies: list[Path], keep: int = KEEP) -> list[Path]:
@@ -374,7 +378,7 @@ def _files(copy: Path) -> int:
     return sum(
         1
         for d in copy.iterdir()
-        if d.is_dir() and d.name.startswith("ALAC-Archival")
+        if d.is_dir() and d.name != "vault_state"
         for p in d.rglob("*")
         if p.is_file()
     )
