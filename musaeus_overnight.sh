@@ -64,11 +64,17 @@ set -uo pipefail
 
 # ── Config ────────────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The vault: what MUSAEUS itself reads (the environment, else settings.env),
-# through its own parser, so the wrapper and the stages cannot disagree. Cron
-# sets neither; there is no built-in default: unset, the run stops here.
-VAULT_ROOT="$(cd "$SCRIPT_DIR" && python3 -c 'from musaeus.config import get_config; print(get_config().vault_root)' 2>/dev/null)"
-VAULT_ROOT="${VAULT_ROOT:?not set: put MUSAEUS_VAULT_ROOT in ~/.config/musaeus/settings.env}"
+# The vault: each MUSAEUS version owns its vault. If MUSAEUS_VAULT_ROOT is
+# already set in the environment it is honoured; otherwise this script defaults
+# to the vault co-located with it (../MUSAEUS_VAULT). settings.env is not
+# consulted here so that one version cannot accidentally point at the other's
+# vault. Cron sets neither, so the co-located default is what runs unattended.
+if [ -n "${MUSAEUS_VAULT_ROOT:-}" ]; then
+    VAULT_ROOT="$MUSAEUS_VAULT_ROOT"
+else
+    VAULT_ROOT="$(cd "$SCRIPT_DIR" && pwd)/../MUSAEUS_VAULT"
+fi
+VAULT_ROOT="${VAULT_ROOT:?not set: vault root not found}"
 export MUSAEUS_VAULT_ROOT="$VAULT_ROOT"  # the stages it starts see the same vault
 LOG_DIR="${VAULT_ROOT}/RUNS/LOGS"
 MIN_FREE_GB=50          # minimum free GB required to run the canonical chain
